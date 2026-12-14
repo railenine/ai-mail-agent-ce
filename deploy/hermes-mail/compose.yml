@@ -1,0 +1,45 @@
+services:
+  agent:
+    image: ${MAIL_HERMES_IMAGE:-mail-hermes:v0.23.6}
+    container_name: hermes-mail
+    init: true
+    restart: unless-stopped
+    entrypoint: ["/opt/hermes/.venv/bin/python", "/mail-service/start.py"]
+    environment:
+      HERMES_HOME: /opt/data
+      HOME: /opt/data/provider-home
+      PYTHONPATH: /opt/hermes
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_PORT: "8642"
+      TERMINAL_CWD: /workspace
+    env_file: ${MAIL_HERMES_ENV_FILE:-/etc/ai-mail-hermes/api.env}
+    user: "10000:10000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 640m
+    cpus: 1.0
+    logging: {driver: none}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=96m,uid=10000,gid=10000
+      - /opt/data/logs:rw,nosuid,nodev,size=24m,uid=10000,gid=10000
+      - /opt/data/sessions:rw,nosuid,nodev,size=32m,uid=10000,gid=10000
+    volumes:
+      - ${MAIL_HERMES_PROFILE:-/etc/ai-mail-hermes/profile}:/opt/data
+      - ./AGENTS.md:/workspace/AGENTS.md:ro
+      - ./start.py:/mail-service/start.py:ro
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8642/health',timeout=3).close()"]
+      start_period: 60s
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    networks:
+      agent_link:
+        aliases: [hermes-mail]
+networks:
+  agent_link:
+    external: true
+    name: ${MAIL_HERMES_NETWORK:?Set MAIL_HERMES_NETWORK to the panel network shown by setup}

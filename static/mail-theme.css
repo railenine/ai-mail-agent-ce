@@ -1,0 +1,58 @@
+/* The light palette follows the desktop and phone mail prototypes. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: #182131;
+  --muted: #465772;
+  --faint: #52637d;
+  --line: #d6deea;
+  --panel: #fff;
+  --rail: #f4f6fa;
+  --reader: #f4f6fa;
+  --navigation: #edf1f7;
+  --surface-hover: #e8edf5;
+  --control-border: #9caac0;
+  --brand: #224d9a;
+  --primary: #2855b0;
+  --primary-hover: #234896;
+  --primary-ink: #fff;
+  --accent-bg: #e5edfc;
+  --accent-border: #7997c9;
+  --shadow: 0 12px 40px #26355025;
+}
+
+:root[data-theme="light"] :is(.mast, .sidebar, #sourcePicker) { background: var(--navigation); }
+:root[data-theme="light"] .menu-surface,
+:root[data-theme="light"] dialog:not(.mail-assistant) { box-shadow: var(--shadow); }
+:root[data-theme="light"] dialog::backdrop { background: rgb(0 0 0 / 24%); }
+:root[data-theme="light"] .skeleton { background: var(--line); }
+:root[data-theme="light"] .skeleton::after { background: linear-gradient(90deg, transparent, #ffffff80, transparent); }
+:root[data-theme="light"] .dot { background: var(--brand); }
+:root[data-theme="light"] .message-headers dd.address-chip,
+:root[data-theme="light"] .message-headers dd .address-chip { background: var(--surface-hover); }
+:root[data-theme="light"] .tree-status .archive-status[data-state="ready"]::before { color: #216548; }
+:root[data-theme="light"] .tree-status .archive-status[data-state="error"]::before { color: #9e2934; }
+:root[data-theme="light"] .mail-flag-state[data-follow-up="todo"] { --flag-color: #854500; }
+:root[data-theme="light"] .mail-flag-state[data-follow-up="in_progress"] { --flag-color: #165c93; }
+:root[data-theme="light"] .mail-flag-state[data-follow-up="done"] { --flag-color: #316844; }
+
+:root[data-theme="light"] .notification-card { --notice-accent: var(--muted); background: var(--panel); }
+:root[data-theme="light"] .notification-card[data-type="info"] { --notice-accent: var(--brand); }
+:root[data-theme="light"] .notification-card[data-type="warning"] { --notice-accent: #755018; }
+:root[data-theme="light"] .notification-card[data-type="error"] { --notice-accent: #9e2934; }
+:root[data-theme="light"] .notification-dismiss:hover { background: var(--surface-hover); }
+
+:root[data-theme="light"] .letter { color: var(--ink); }
+/* Normalize the sender's inline colors on the sanitized preview, including nested tables. */
+:root[data-theme="light"] .mail-content,
+:root[data-theme="light"] .mail-content * {
+  color: var(--ink) !important;
+  background-color: transparent !important;
+}
+:root[data-theme="light"] .mail-content :is(th, td) {
+  border-color: var(--control-border);
+  background: var(--panel) !important;
+}
+:root[data-theme="light"] .mail-content th,
+:root[data-theme="light"] .mail-content tr:nth-child(even) td { background: var(--surface-hover) !important; }
+:root[data-theme="light"] .letter a[href],
+:root[data-theme="light"] .letter a[href] * { color: var(--brand) !important; }

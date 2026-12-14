@@ -1,0 +1,44 @@
+name: Release rehearsal
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rehearsal.yml"
+      - "scripts/rehears*"
+      - "deploy/hermes-mail/**"
+      - "src/__init__.py"
+      - "docker-compose.yml"
+      - "Dockerfile"
+      - "alembic/**"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Full commit ID of the previous trusted Community release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: rehearsal-${{ matrix.case }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [postgres, hermes]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+      - name: Run on an isolated GitHub machine with synthetic data
+        env:
+          BASELINE: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          SCENARIO: ${{ matrix.case }}
+        run: bash scripts/rehearse.sh "$SCENARIO" "$BASELINE"

@@ -1,0 +1,197 @@
+"""Main FastAPI application with email monitoring service."""
+
+import asyncio
+import hmac
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+
+from src import __version__
+from src.api.panel_login import COOKIE as PANEL_COOKIE
+from src.api.archive_assist import complete as hermes_complete
+from src.api.mail_chat_jobs import close_jobs
+from src.api.compose import close_deliveries
+from src.api.router import api_router
+from src.api.security import protect_panel, validate_panel_auth
+from src.config import settings
+from src.db import AsyncSessionLocal, init_db, close_db_connection, engine
+from src.mail.imap_client import IMAPClient
+from src.mail.monitor import EmailMonitor
+from src.mail.events import mail_events
+from src.mail.archive import archive_worker
+from src.mail.filing_worker import filing_worker
+from src.mail.hermes_learning import enabled as learning_enabled, learning_worker
+
+logging.basicConfig(
+    level=logging.INFO if not settings.debug else logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+# Protocol debug logs include raw message data.
+logging.getLogger("aioimaplib").setLevel(logging.INFO)
+
+
+class _RedactAttachmentURL(logging.Filter):
+    """Uvicorn access records must not retain short-lived attachment bindings."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path = args[2]
+            for prefix in ("/api/workspace/folders/attachments/", "/api/workspace/folders/pdf/"):
+                if path.startswith(prefix):
+                    record.args = (*args[:2], prefix + "[redacted]", *args[3:])
+                    break
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactAttachmentURL())
+
+logger = logging.getLogger(__name__)
+
+# Global instances
+email_monitor: EmailMonitor | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan: startup and shutdown."""
+    global email_monitor
+
+    logger.info("Starting AI Mail Agent...")
+    validate_panel_auth()
+
+    # Local SQLite is bootstrapped here; PostgreSQL is managed by Alembic.
+    if engine.dialect.name == "sqlite":
+        await init_db()
+        logger.info("Local database initialized")
+
+    email_monitor = None
+    archive_task = None
+    filing_task = None
+    learning_task = None
+    try:
+        if learning_enabled():
+            learning_task = asyncio.create_task(learning_worker(AsyncSessionLocal, hermes_complete))
+        if settings.imap_enabled:
+            imap_client = IMAPClient(
+                host=settings.imap_host,
+                port=settings.imap_port,
+                username=settings.imap_user,
+                password=settings.imap_password,
+                use_ssl=True,
+            )
+
+            archive_wakeup = asyncio.Event() if settings.mail_sync_on_start else None
+            app.state.archive_wakeup = archive_wakeup
+            email_monitor = EmailMonitor(imap_client, archive_wakeup=archive_wakeup)
+            app.state.mail_monitor = email_monitor
+            if settings.mail_sync_on_start:
+                archive_client = IMAPClient(settings.imap_host, settings.imap_port, settings.imap_user, settings.imap_password)
+                filing_ready = asyncio.Event() if settings.imap_move_enabled else None
+                if filing_ready is not None:
+                    filing_task = asyncio.create_task(filing_worker(filing_ready))
+                app.state.sync_settings_changed = asyncio.Event()
+                archive_task = asyncio.create_task(archive_worker(
+                    archive_client, settings.mail_storage_path, archive_wakeup, filing_ready=filing_ready,
+                    settings_changed=app.state.sync_settings_changed,
+                ))
+            await email_monitor.start()
+        else:
+            logger.info("IMAP monitor is disabled")
+
+        yield
+    finally:
+        try:
+            tasks = [task for task in (archive_task, filing_task, learning_task) if task is not None]
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if email_monitor:
+                await email_monitor.stop()
+        finally:
+            email_monitor = None
+            app.state.mail_monitor = None
+            await close_jobs()
+            await close_deliveries()
+            await close_db_connection()
+
+
+app = FastAPI(
+    title="AI Mail Agent",
+    version=__version__,
+    debug=settings.debug,
+    lifespan=lifespan,
+)
+
+app.middleware("http")(protect_panel)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.app_allowed_hosts, www_redirect=False)
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.app_trusted_proxies)
+
+# Include API routes
+app.include_router(api_router)
+
+# Keep bookmarks to the retired panel working behind the normal sign-in.
+@app.get("/static/index.html", include_in_schema=False)
+async def old_panel_bookmark():
+    return RedirectResponse("/", status_code=307)
+
+
+# Serve static files
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+_workspace_path = Path(__file__).resolve().parents[1] / "design/mail-workspace.html"
+_workspace_html = _workspace_path.read_text(encoding="utf-8")
+
+
+@app.get("/")
+async def root(request: Request):
+    if getattr(request.state, "panel_cookie_authenticated", False):
+        logout = '<form class="session-logout" method="post" action="/logout"><button class="tab" type="submit">Выйти</button></form>'
+        # A non-authorizing namespace lets drafts survive reloads in this tab only.
+        scope = hmac.digest(request.cookies[PANEL_COOKIE].encode(), b"mail-draft-storage/v1", "sha256").hex()
+        meta = f'<meta name="mail-draft-scope" content="{scope}">'
+        html = _workspace_html.replace("<!-- session-controls -->", logout)
+        return HTMLResponse(html.replace("</head>", meta + "</head>", 1))
+    return FileResponse(_workspace_path, media_type="text/html")
+
+
+@app.get("/mail/thread/{email_id}")
+async def linked_thread_panel(email_id: str, request: Request):
+    if not (email_id.isascii() and email_id.isdigit() and len(email_id) <= 10
+            and not email_id.startswith("0") and int(email_id) <= 2_147_483_647):
+        raise HTTPException(404, detail="Invalid archive link")
+    return await root(request)
+
+
+@app.get("/workspace")
+async def workspace(request: Request):
+    return RedirectResponse("/" + ("?" + request.url.query if request.url.query else ""), status_code=307)
+
+
+@app.get("/api/workspace/events")
+async def workspace_events():
+    return StreamingResponse(mail_events.stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/workspace/events/revision")
+async def workspace_event_revision():
+    return JSONResponse({"revision": mail_events.revision}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/health")
+async def health():
+    return {
+        "status": "healthy",
+        "version": app.version,
+        "monitor_running": email_monitor is not None and email_monitor.is_running,
+        "imap_connected": email_monitor is not None and email_monitor.imap.is_connected,
+    }

@@ -1,0 +1,221 @@
+#mailSettingsDialog {
+  width: min(776px, calc(100vw - 32px));
+  height: min(600px, calc(100dvh - 32px));
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  font-size: var(--font-sm);
+}
+#mailSettingsDialog[open] { display: flex; flex-direction: column; }
+#mailSettingsDialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+#mailSettingsDialog h2 { margin: 0; font-size: 1.125rem; }
+#mailSettingsDialog h3 { margin: 0 0 6px; font-size: 1.0625rem; }
+.settings-body {
+  display: grid;
+  grid-template-columns: 218px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: auto;
+  padding: 12px 9px;
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+}
+.settings-tabs button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  background: transparent;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.settings-tabs span, #signatureSettings span { display: flex; }
+.settings-tabs button:hover { color: var(--ink); background: var(--surface-hover); }
+.settings-tabs button[aria-selected=true] {
+  border-color: var(--accent-border);
+  color: var(--brand);
+  background: var(--accent-bg);
+  font-weight: 600;
+}
+[data-settings-section] { padding: 18px 24px; overflow: auto; overflow-wrap: anywhere; scrollbar-width: thin; }
+[data-settings-section]:focus-visible { outline: 2px solid var(--brand); outline-offset: -3px; }
+.settings-row, .settings-keys > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-row > span { min-width: 0; }
+.settings-help, .settings-status, .search-settings small {
+  display: block;
+  margin: 3px 0 0;
+  font-size: var(--font-xs);
+  color: var(--muted);
+}
+.settings-status { margin-top: 14px; }
+.settings-status:empty { display: none; }
+#mailSettingsDialog select, #mailSettingsDialog input:not([type=checkbox],[type=radio]), #mailSettingsDialog textarea {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  border: 1px solid var(--control-border);
+  background: var(--rail);
+  color: var(--ink);
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+#mailSettingsDialog .button {
+  border: 1px solid var(--control-border);
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: var(--font-xs);
+}
+#mailSettingsDialog :disabled:not(fieldset) { opacity: .55; cursor: default; }
+
+[data-settings-section="filing"] { padding: 0; min-width: 0; }
+#filingForm {
+  height: 100%;
+  min-height: 245px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+  --filing-inset: clamp(12px, 3vw, 24px);
+}
+.filing-scroll { overflow: auto; padding: 18px var(--filing-inset); scrollbar-width: thin; }
+.filing-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+#mailSettingsDialog .filing-heading h3 { margin: 0; }
+#filingForm .threading-note { margin: 6px 0; }
+#filingForm .filing-destination { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+#filingForm .filing-destination .check { align-self: center; }
+#filingForm .filing-recovery, #filingEditor, #filingForm .threading-preview { margin-top: 12px; }
+#filingForm footer { border-top: 1px solid var(--line); padding: 10px var(--filing-inset); }
+#filingStatus { flex-basis: 100%; color: var(--muted); font-size: var(--font-xs); }
+#filingStatus:empty { display: none; }
+@media (max-width: 700px) {
+  #mailSettingsDialog [data-settings-section="filing"] { padding: 0; }
+  #filingForm footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  #filingForm footer .button { flex: 1 1 auto; }
+}
+.settings-editor { margin-top: 16px; }
+.settings-editor + .settings-editor { border-top: 1px solid var(--line); padding-top: 16px; }
+.settings-editor h4 { font-size: var(--font-sm); margin: 0 0 4px; }
+.settings-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.settings-editor fieldset > .settings-help { margin: 6px 0; }
+.settings-editor .button { margin-top: 8px; }
+.settings-editor .settings-row:has(input[type=text],textarea) {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  border: 0;
+  padding-block: 5px;
+}
+.settings-editor textarea { resize: vertical; }
+.settings-editor select { flex: none; }
+#settingsConnection { margin: 10px 0 0; }
+#settingsConnection + #settingsLastScan { margin-top: 0; }
+#mailSettingsDialog input:is([type=checkbox],[type=radio]) {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--brand);
+  flex: none;
+  margin: 0;
+}
+#themeToggle {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 42px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#themeToggle span { width: 100%; padding: 3px; border-radius: 20px; background: var(--control-border); }
+#themeToggle span::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: white; }
+#themeToggle[aria-pressed=true] span { background: var(--primary); }
+#themeToggle[aria-pressed=true] span::before { margin-left: auto; }
+#settingsResetWidths { flex: none; }
+#signatureSettings { margin-top: 16px; }
+.search-settings { display: grid; min-width: 0; padding: 0; margin: 16px 0 0; border: 0; gap: 8px; }
+.search-settings legend { padding: 0; margin-bottom: 8px; }
+.search-settings label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.search-settings label:hover { background: var(--surface-hover); }
+.search-settings label:has(:checked) { border-color: var(--accent-border); background: var(--accent-bg); }
+.search-settings label:has(:checked) strong { color: var(--brand); }
+#mailSettingsDialog .search-settings input[type=radio] { margin-top: 3px; }
+.settings-keys { margin: 0; }
+.settings-keys > div { padding-block: 9px; }
+.settings-keys dd { margin: 0; flex: none; color: var(--muted); font-size: var(--font-xs); }
+.settings-keys kbd {
+  display: inline-block;
+  min-width: 23px;
+  text-align: center;
+  padding: 1px 5px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font: inherit;
+  color: var(--ink);
+}
+
+:root[data-density=compact] .thread { padding-block: 6px; gap: 2px; }
+:root[data-density=compact] .thread .dot { top: 28px; }
+:root[data-density=compact] .tree-scroll .folder { min-height: 28px; padding-block: 2px; }
+
+@media (max-width: 700px) {
+  #mailSettingsDialog {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    border-radius: 0;
+    border: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+  #mailSettingsDialog header { padding: 4px 8px 4px 16px; }
+  .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-tabs {
+    flex-direction: row;
+    padding: 7px 16px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
+    font-size: var(--font-xs);
+  }
+  .settings-tabs button { gap: 6px; padding-inline: 8px; -webkit-tap-highlight-color: transparent; }
+  .settings-tabs .icon { width: 16px; height: 16px; }
+  [data-settings-section] { padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); }
+  #mailSettingsDialog :is(input,textarea,select) { font-size: 1rem; }
+  .settings-editor .settings-row:has(input[type=text],textarea) { grid-template-columns: 1fr; gap: 4px; }
+  .settings-row:has(select) { flex-wrap: wrap; gap: 6px; }
+  .settings-keys > div { gap: 6px; }
+  :root[data-density=compact] .tree-scroll .folder { min-height: 32px; }
+}

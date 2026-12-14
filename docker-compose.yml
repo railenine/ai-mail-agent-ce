@@ -1,0 +1,60 @@
+x-postgres-env: &postgres-env
+  POSTGRES_DB: ${POSTGRES_DB:-mailagent}
+  POSTGRES_USER: ${POSTGRES_USER:-mailuser}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the environment file}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: *postgres-env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app:
+    build: .
+    networks: [default, hermes]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - ${APP_ENV_FILE:-.env}
+    environment:
+      <<: *postgres-env
+      DATABASE_USE_POSTGRES: "true"
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      APP_AUTH_ENABLED: "true"
+      APP_AUTH_USERNAME: ${APP_AUTH_USERNAME:-admin}
+      APP_TOTP_REQUIRED: ${APP_TOTP_REQUIRED:-false}
+      APP_TOTP_SECRET: ${APP_TOTP_SECRET:-}
+      APP_AUTH_PASSWORD: ${APP_AUTH_PASSWORD:?Set APP_AUTH_PASSWORD in the environment file}
+      APP_ALLOWED_HOSTS: ${APP_ALLOWED_HOSTS:-["127.0.0.1","localhost"]}
+      MAIL_SYNC_ON_START: "true"
+    command:
+      - /bin/sh
+      - -ec
+      - python -m alembic upgrade head && exec python -m uvicorn src.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    volumes:
+      - mail_archive:/app/mail-storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  mail_archive:
+
+networks:
+  hermes: {}

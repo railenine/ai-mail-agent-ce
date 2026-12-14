@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Почта</title>
+<script src="/static/mail-theme.js?v=settings-10"></script>
+<link rel="icon" type="image/svg+xml" href="/static/mail-logo.svg">
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #f1f1f1; --muted: #b8b8b8; --faint: #a0a0a0; --line: #303030;
+    --panel: #181818; --rail: #111; --reader: #111111; --surface-hover: #242424;
+    --control-border: #484848;
+    --brand: #9bbdff; --primary: #2c52bc; --primary-hover: #365fce; --primary-ink: #fff;
+    --accent-bg: #15233d; --accent-border: #35517e;
+    --shadow: 0 1px 2px #000a, 0 4px 14px #0004;
+    --font-xs: .8125rem; --font-sm: .875rem; --font-md: .9375rem;
+    font: 100%/1.5 "Segoe UI", system-ui, sans-serif; color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--rail); }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .icon-library { position: absolute; width: 0; height: 0; pointer-events: none; }
+  svg.icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .mast { min-height: 68px; display: flex; align-items: center; padding: 10px 24px; gap: 22px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 173px; font-size: 1.1875rem; font-weight: 750; letter-spacing: -.3px; }
+  .brand-icon { width: 34px; height: 34px; }
+  .tabs { display: flex; gap: 4px; }
+  .tab, .button, .folder, .close { border: 0; background: transparent; border-radius: 8px; }
+  .tab { padding: 8px 12px; color: var(--muted); font-weight: 650; white-space: nowrap; }
+  .tab[aria-pressed="true"] { background: var(--accent-bg); color: var(--brand); }
+  .tab:hover, .folder:hover { background: var(--surface-hover); }
+  .archive-status { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--font-sm); font-weight: 600; color: var(--muted); }
+  .archive-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .archive-status[data-state="ready"], .archive-status[data-state="starting"] { color: var(--brand); background: var(--accent-bg); border-color: var(--accent-border); font-weight: 700; }
+  .archive-status[data-state="error"] { color: #9d333d; background: #fff0ef; border-color: #edcdcf; }
+  body { height: 100dvh; display: flex; flex-direction: column; }
+  .mast { flex: none; }
+  .shell { display: grid; grid-template-columns: clamp(170px, 15vw, 212px) clamp(260px, 24vw, 360px) minmax(0, 1fr); flex: 1; min-height: 0; }
+  .pane-nav { display: none; }
+  .shell > * { min-width: 0; }
+  .messages { grid-template-columns: minmax(0, 1fr); }
+  .reader-inner { overflow-wrap: anywhere; }
+  .person { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (min-width: 1001px) {
+  }
+  .sidebar { display: flex; flex-direction: column; padding: 24px 12px; border-right: 1px solid var(--line); overflow: auto; }
+  small { color: var(--muted); font-size: var(--font-sm); }
+  .eyebrow { margin: 0; font-size: var(--font-xs); text-transform: uppercase; letter-spacing: .09em; font-weight: 750; color: var(--faint); }
+  .sidebar .eyebrow { padding: 0 10px; margin-bottom: 8px; }
+  .folder { width: 100%; text-align: left; display: flex; align-items: center; padding: 8px 10px; margin-bottom: 3px; gap: 9px; color: var(--muted); }
+  .folder[aria-pressed="true"] { background: var(--accent-bg); color: var(--brand); font-weight: 700; }
+  .folder .counter { margin-left: auto; font-size: var(--font-xs); color: inherit; background: #ffffff14; min-width: 21px; text-align: center; border-radius: 6px; padding: 1px 4px; }
+  .server-folder .counter, .list-title .counter { flex: none; color: var(--brand); background: var(--accent-bg); }
+  .list-title .counter { display: inline-block; vertical-align: middle; margin-left: 7px; border-radius: 6px; padding: 1px 7px; font-size: var(--font-md); letter-spacing: normal; }
+  .sidebar hr { border: 0; border-top: 1px solid var(--line); margin: 17px 8px 16px; }
+  .server-folders { margin: 15px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+  .server-folders summary { padding: 3px 6px; font-size: var(--font-sm); color: var(--muted); cursor: pointer; }
+  .server-folder-list { list-style: none; margin: 6px 0 0; padding: 0; }
+  .server-folder { display: flex; align-items: center; padding-left: calc(11px * var(--depth)); }
+  .server-folder .folder { flex: 1; min-width: 0; padding-left: 4px; }
+  .folder-chevron { flex: none; width: 12px; height: 12px; margin-right: -3px; display: grid; place-items: center; color: var(--faint); }
+  .folder-chevron .icon { width: 12px; height: 12px; stroke-width: 2.2; transition: transform .15s ease; }
+  .folder[aria-expanded="true"] .folder-chevron .icon { transform: rotate(90deg); }
+  .folder:hover .folder-chevron, .folder[aria-pressed="true"] .folder-chevron { color: inherit; }
+  @media (prefers-reduced-motion: reduce) { .folder-chevron .icon { transition: none; } }
+  .server-folder .folder:disabled { cursor: default; opacity: .65; background: transparent; }
+  .server-folder .folder.mail-drop-target { outline: 2px solid var(--brand); background: var(--accent-bg); color: var(--brand); }
+  .server-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .catalog-note { display: block; margin: 5px 6px; font-size: var(--font-xs); }
+  .server-folders .tab { margin-left: 1px; }
+  .list { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-height: 0; }
+  .list-top { padding: 22px 16px 13px; border-bottom: 1px solid var(--line); }
+  .list-header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .list-header h2 { overflow-wrap: anywhere; }
+  .folder-window { display: block; margin-top: 8px; }
+  .list-title { margin: 0 0 12px; font-size: 1.5625rem; letter-spacing: -.65px; }
+  .search { display: flex; align-items: center; gap: 8px; background: var(--rail); border: 1px solid var(--line); padding: 8px 10px; border-radius: 8px; color: var(--faint); }
+  .search input { width: 100%; border: 0; outline: none; background: none; min-width: 0; }
+  .search input::placeholder { color: var(--faint); opacity: 1; }
+  .search:focus-within { border-color: var(--brand); }
+  .search input:focus-visible { outline: 0; }
+  #folderSearch { container-type: inline-size; min-width: 0; }
+  @container (max-width: 330px) { #folderSearch kbd { display: none; } }
+  @container (max-width: 250px) { #folderSearch > :is(.icon, [data-icon]) { display: none; } }
+  @media (max-width: 700px) { .mast.is-searching #mailboxHermes { display: none; } }
+  .tabs { margin-top: 11px; flex-wrap: wrap; }
+  .tab { padding: 5px 9px; font-size: var(--font-sm); }
+  .rows { overflow: auto; padding: 9px 8px; }
+  .skeleton { position: relative; overflow: hidden; background: #262626; border-radius: 6px; }
+  .skeleton::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, #ffffff12, transparent); animation: skeleton-shimmer 1.25s infinite; }
+  .skeleton-line { height: 10px; margin: 7px 10px; }
+  .skeleton-line.short { width: 42%; }
+  .skeleton-line.medium { width: 68%; }
+  .skeleton-thread { height: 82px; margin: 7px 0; border: 1px solid var(--line); }
+  .skeleton-message { height: 116px; margin: 8px 0; border: 1px solid var(--line); }
+  @keyframes skeleton-shimmer { 100% { transform: translateX(100%); } }
+  .group-label { padding: 4px 9px 7px; display: flex; justify-content: space-between; }
+  .thread { width: 100%; display: block; text-align: left; border: 1px solid transparent; border-bottom-color: var(--line); background: transparent; padding: 12px 9px; border-radius: 6px; }
+  .thread:hover { background: var(--surface-hover); }
+  .thread[draggable="true"] { cursor: grab; }
+  .thread[draggable="true"]:active { cursor: grabbing; }
+  @media (max-width: 700px) {
+    .thread[draggable="true"] { -webkit-touch-callout: none; -webkit-user-drag: none; user-select: none; cursor: pointer; }
+  }
+  .thread[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent-border); border-left: 3px solid var(--brand); padding-left: 7px; }
+  .row-top { display: flex; align-items: center; gap: 6px; }
+  .row-top time { margin-left: auto; font-size: var(--font-xs); color: var(--faint); white-space: nowrap; }
+  .person { font-weight: 460; }
+  .dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #8bb2ff; }
+  .subject, .snippet { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .subject { margin-top: 2px; font-weight: 440; color: var(--muted); }
+  .thread.unread .person, .thread.unread .subject { color: var(--ink); font-weight: 680; }
+  .snippet { margin-top: 2px; color: var(--muted); font-size: var(--font-sm); }
+  .msg-count { display: flex; align-items: center; gap: 4px; margin-left: auto; font-size: var(--font-xs); color: var(--muted); }
+  .msg-count .icon { width: 14px; height: 14px; }
+  .reader { min-width: 0; min-height: 0; overflow: auto; padding: 24px clamp(16px, 3vw, 42px) 0; background: var(--reader); }
+  .reader[data-representative-reader] { scrollbar-gutter: stable; }
+  .reader-inner { max-width: 950px; margin-inline: auto; display: flex; flex-direction: column; }
+  .crumb { display: flex; align-items: center; gap: 5px; margin-bottom: 10px; color: var(--muted); font-size: var(--font-sm); }
+  .crumb .icon { width: 14px; height: 14px; }
+  h1 { margin: 0 0 5px; font-size: clamp(1.5rem, .1875rem + 2.3vw, 2.25rem); line-height: 1.2; letter-spacing: -.035em; }
+  .thread-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); margin-bottom: 18px; font-size: var(--font-sm); }
+  /* Reserve the same space for loading, completion and retry above the open letter. */
+  .history-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
+    block-size: 3.25rem; margin-bottom: 8px; padding-inline: 10px; background: var(--rail); border: 1px solid var(--line);
+    border-radius: 8px; color: var(--muted); font-size: var(--font-sm); }
+  .history-status { display: flex; align-items: center; gap: 8px; }
+  .history-spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--line); border-top-color: var(--brand);
+    border-radius: 50%; animation: history-spin .8s linear infinite; }
+  @keyframes history-spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .history-spinner { animation: none; } }
+  .history-retry[aria-disabled="true"]:not(:focus) { visibility: hidden; }
+  .history-retry[aria-disabled="true"]:focus { opacity: .65; }
+  .history-heading { margin: 8px 0 0; font-size: 1.0625rem; }
+  .messages { display: grid; gap: 8px; margin-bottom: 12px; }
+  .message { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
+  .message > summary { display: flex; align-items: center; gap: 9px; padding: 10px 13px; cursor: pointer; list-style: none; }
+  .message > summary::-webkit-details-marker { display: none; }
+  .message > summary[draggable="true"] { cursor: grab; }
+  .message > summary[draggable="true"]:active { cursor: grabbing; }
+  .avatar { display: grid; place-items: center; background: #2e2e2e; color: #ddd; width: 2rem; height: 2rem; flex: none; border-radius: 50%; font-size: var(--font-xs); font-weight: 750; }
+  .avatar.own { background: var(--accent-bg); color: var(--brand); }
+   .msg-heading { min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+   .msg-heading > strong { font-weight: 480; }
+   .message.unread .msg-heading > strong { font-weight: 680; }
+   /* Keep the visually hidden label inside the reader's scroll container. */
+   .msg-subject { position: relative; font-weight: 650; color: var(--ink); }
+   .msg-subject-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .message .date { color: var(--faint); margin-left: auto; text-align: right; font-size: var(--font-xs); }
+   .message .arrow { flex: none; width: 14px; height: 14px; color: var(--faint); }
+  .message[open] .arrow { transform: rotate(90deg); }
+  .message[open] .msg-preview, .message:not([open]) .msg-role { display: none; }
+   .msg-preview, .message:not([open]) .msg-subject { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .message-headers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin: 0; padding: 0 15px 10px 54px; font-size: var(--font-sm); }
+  .message:not([open]) > .message-headers, .message-headers:empty { display: none; }
+  .message-headers dt { color: var(--muted); }
+  .message-headers dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .letter { padding: 0 15px 13px 54px; white-space: normal; color: #dedede; overflow-wrap: anywhere; }
+  .letter-body { white-space: pre-wrap; tab-size: 4; }
+  .mail-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .mail-controls .button { padding: 4px 8px; font-size: var(--font-sm); }
+  .mail-image-status { color: var(--muted); font-size: var(--font-sm); }
+  .mail-content { width: 100%; min-width: 0; overflow: visible; overflow-wrap: anywhere; color: #dedede; }
+  .mail-content > p:first-child { margin-block-start: 0; }
+  .mail-content > p:last-child { margin-block-end: 0; }
+  .mail-content * { color: #f1f1f1 !important; }
+  .mail-content table { width: fit-content !important; max-width: 100%; border-collapse: collapse; table-layout: auto; }
+  .mail-table-scroll { width: 100%; min-width: 0; overflow-x: auto; }
+  .message, .letter { min-width: 0; }
+  .mail-content :is(div, p, blockquote, pre) { max-width: 100% !important; }
+  .mail-content th, .mail-content td { padding: 9px 12px; border: 1px solid #666; color: #f1f1f1 !important; background: #181818 !important; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+  .mail-content th { background: #2a2a2a; font-weight: 700; text-align: left; }
+  .mail-content tr:nth-child(even) td { background: #202020 !important; }
+  .mail-content p, .mail-content li, .mail-content div, .mail-content span { color: #f1f1f1 !important; }
+  .letter a[href], .letter a[href] * { color: #8fb7ff !important; text-decoration: underline !important; }
+  .mail-content img { max-width: 100%; height: auto; }
+  .mail-content .mail-image-frame { max-width: 100%; border: 0; vertical-align: middle; pointer-events: none; }
+  .mail-content pre { white-space: pre-wrap; tab-size: 4; }
+  .mail-content :is(.mail-quote, .mail-signature) { margin: 8px 0; min-width: 0; }
+  .mail-content :is(.mail-quote, .mail-signature) > summary { cursor: pointer; font-size: var(--font-sm); }
+  .letter summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .mail-empty { color: var(--muted); font-size: var(--font-md); }
+  .letter-body + .letter-body, .quote + .letter-body { margin-top: 9px; }
+  .attachment { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; margin-top: 9px; background: var(--rail); font-size: var(--font-sm); }
+  .attachment .icon { width: 14px; height: 14px; }
+  a.attachment:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .attachment-manifest { margin-top: 9px; }
+  .attachment-manifest [aria-disabled="true"] { cursor: wait; }
+  [data-attachment-status] { color: var(--muted); font-size: var(--font-sm); }
+  .button { display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px; font-weight: 650; border: 1px solid var(--control-border); background: var(--panel); text-align: left; }
+  .button:hover { background: var(--surface-hover); }
+  .button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  .button.primary:hover { background: var(--primary-hover); }
+  .button .icon { width: 16px; height: 16px; }
+  .form input, .form select { border: 1px solid var(--control-border); background: var(--reader); border-radius: 7px; width: 100%; padding: 8px 10px; }
+  .form label.check { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .form .check input { width: auto; }
+  .rule { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr) auto; gap: 6px; align-items: center; }
+  .rule button { padding: 8px; }
+  dialog.wide { width: min(640px, calc(100vw - 30px)); }
+  .empty { color: var(--muted); padding: 25px 10px; text-align: center; }
+  .list-more { display: flex; justify-content: center; padding: 10px 0; }
+  dialog { width: min(440px, calc(100vw - 30px)); color: var(--ink); background: var(--panel); border: 1px solid var(--control-border); border-radius: 14px; padding: 20px; box-shadow: 0 16px 60px #000a; }
+  dialog::backdrop { background: #000a; }
+  @media (min-width: 701px) and (max-width: 850px) {
+    header.mast { padding-inline: 12px; gap: 8px; }
+    .mast .brand span { display: none; }
+  }
+  @media (max-width: 410px) {
+    header.mast { padding-inline: 5px; gap: 2px; }
+    .mast .mast-icon { width: 40px; }
+  }
+  @media (max-width: 370px) {
+    .mast .brand { display: none; }
+    .mast .mast-icon { width: 36px; }
+  }
+  .form { display: grid; gap: 12px; }
+  .form h2 { margin: 0; }
+  .form label { display: grid; gap: 4px; }
+  #signatureText { width: 100%; min-height: 7em; max-height: 40dvh; resize: vertical; font: inherit; color: inherit; padding: 8px 10px; background: var(--reader); border: 1px solid var(--control-border); border-radius: 7px; }
+  #signatureEnabled { width: auto; }
+  .form footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+  #messageTrashForm fieldset { margin: 0; min-width: 0; border: 0; padding: 0; }
+  #messageTrashForm legend { font-weight: 650; margin-bottom: 5px; }
+  #messageTrashItems { max-height: min(28dvh, 190px); overflow-y: auto; }
+  #messageTrashForm .check { padding: 5px 2px; min-height: 32px; overflow-wrap: anywhere; color: var(--ink); }
+  #messageTrashForm input { flex: 0 0 auto; accent-color: var(--brand); }
+  #messageTrashForm .check span { display: grid; gap: 2px; }
+  #messageTrashForm small { color: var(--muted); }
+  #messageTrashStatus { white-space: pre-line; }
+  #messageTrashProblems { margin: 0; padding-left: 1.3em; font-size: .88em; max-height: 18dvh; overflow-y: auto; overflow-wrap: anywhere; }
+  .notifications {
+    --notice-gap: clamp(8px, 2vw, 16px);
+    --notice-right: max(var(--notice-gap), env(safe-area-inset-right));
+    --notice-left: max(var(--notice-gap), env(safe-area-inset-left));
+    position: fixed; z-index: 2;
+    right: var(--notice-right); bottom: max(var(--notice-gap), env(safe-area-inset-bottom));
+    width: min(25rem, calc(100% - var(--notice-left) - var(--notice-right)));
+    max-height: min(72dvh, 42rem); display: flex; flex-direction: column; gap: 8px;
+    pointer-events: none;
+  }
+  body:has(dialog:modal) .notifications { visibility: hidden; }
+  .notification-stack { min-height: 0; overflow: auto; display: grid; gap: 8px; border-radius: 10px; }
+  .notification-stack:empty { display: none; }
+  .notification-card {
+    --notice-accent: #c5c5c5;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 5px 10px;
+    align-items: start; padding: 8px 9px 10px 11px;
+    background: #242424; border: 1px solid var(--control-border); border-inline-start: 3px solid var(--notice-accent);
+    border-radius: 10px; box-shadow: var(--shadow); overflow-wrap: anywhere; pointer-events: auto;
+  }
+  .notification-card[data-type="success"],
+  .notification-card[data-type="info"] { --notice-accent: var(--brand); }
+  .notification-card[data-type="warning"] { --notice-accent: #ffd183; }
+  .notification-card[data-type="error"] { --notice-accent: #ffadae; }
+  .notification-card.is-entering { animation: notice-enter .18s ease-out both; }
+  .notification-card.is-leaving { animation: notice-leave .18s ease-in both; pointer-events: none; }
+  @keyframes notice-enter {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes notice-leave {
+    from { opacity: 1; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(6px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .notification-card.is-entering, .notification-card.is-leaving { animation: none; }
+  }
+  .notification-icon { grid-column: 1; margin-top: 6px; color: var(--notice-accent); }
+  .notification-content { grid-column: 2; margin-block: 4px 0; }
+  .notification-title { display: block; color: var(--notice-accent); }
+  .notification-text { display: block; color: var(--ink); }
+  .notification-dismiss {
+    grid-column: 3; display: grid; place-items: center; min-width: 32px; min-height: 32px;
+    padding: 3px; color: var(--muted);
+  }
+  .notification-dismiss:hover { color: var(--ink); background: #ffffff12; }
+  .notification-dismiss:disabled { opacity: .45; cursor: default; }
+  .notification-card :focus-visible { outline-offset: -2px; }
+  .move-notice { flex-shrink: 0; max-height: min(60dvh, 26rem); overflow: auto; }
+  .move-result-details { grid-column: 2 / -1; }
+  .move-result-details summary { cursor: pointer; color: var(--brand); }
+  .move-result-details ul { margin: 4px 0; padding-inline-start: 18px; }
+  #retryMoveReads { grid-column: 2 / -1; justify-self: start; }
+  .notification-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
+  #moveDialog { overflow-wrap: anywhere; }
+  #moveDialog p { margin: 0; }
+  #moveDialog footer { display: flex; flex-wrap: wrap; gap: 8px; }
+  .move-checklist { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 7px; }
+  .move-scope { display: flex; flex-wrap: wrap; gap: 6px; }
+  .move-scope .button[aria-pressed="true"] { color: var(--brand); background: var(--accent-bg); border-color: var(--accent-border); }
+  .move-rows { display: grid; max-height: min(38vh, 350px); overflow-y: auto; }
+  .form label.move-check { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; padding: 6px; border-bottom: 1px solid var(--line); }
+  .move-check strong, .move-check small { display: block; }
+  .move-check small { color: var(--muted); }
+  .form .move-check input { width: auto; accent-color: var(--brand); }
+  [hidden] { display: none !important; }
+  @media (max-width: 1000px) {
+    .mast { flex-wrap: wrap; }
+    .pane-nav { display: flex; flex-wrap: wrap; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+    .pane-nav button { min-height: 40px; }
+    .shell { grid-template-columns: minmax(220px, 30%) minmax(0, 1fr); }
+    body[data-pane="reader"] .shell { grid-template-columns: minmax(0, 1fr); }
+    body[data-pane="reader"] .list { display: none; }
+    body:not([data-pane="folders"]) .sidebar, body[data-pane="folders"] .list { display: none; }
+    .reader { padding: 12px; }
+    .message-headers { padding-inline: 12px; }
+    .letter { padding: 0 12px 12px; }
+    .list-top { padding: 10px; }
+  }
+  @media (max-width: 700px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    body:not([data-pane="reader"]) .reader { display: none; }
+    .reader { padding: 8px; }
+    .mail-content th, .mail-content td { padding: 4px; }
+    .mast { flex-wrap: wrap; gap: 6px 9px; min-height: 55px; }
+    .brand { min-width: auto; }
+    .brand-icon { width: 28px; height: 28px; }
+    .notification-dismiss { min-width: 44px; min-height: 44px; margin-block: -5px; }
+  }
+  @media (max-width: 480px) {
+    .rule { grid-template-columns: minmax(0, 1fr) auto; }
+    .rule > select { grid-column: 1 / -1; }
+  }
+  .compose-editor { width: 100%; min-height: 120px; padding: 8px; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink); background: var(--reader); border: 1px solid var(--control-border); border-radius: 7px; }
+  .compose-editor:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+  .compose-format [aria-pressed=true] { background: var(--brand); color: var(--reader); }
+  .compose-quote-note { color: var(--muted); }
+  .hermes-draft { margin: 12px; padding: 12px; border: 1px solid var(--accent-border); border-radius: 8px; }
+  .hermes-draft label { display: grid; gap: 6px; }
+  .hermes-draft small { display: block; margin-block: 4px; }
+  .hermes-draft footer { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .mark-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 6px; margin-top: 3px; }
+  .mark-preview .snippet { flex: 1 1 6em; min-width: 0; margin: 0; }
+  .mark-set { display: inline-flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+  .mail-mark { display: inline-flex; width: fit-content; align-items: center; justify-content: center; gap: 3px; border-radius: 4px; padding: 1px 5px; font-size: var(--font-xs); line-height: 1.45; font-weight: 550; white-space: nowrap; color: var(--mark-ink); background: color-mix(in srgb, currentColor 11%, transparent); }
+  .mail-mark .icon { width: 12px; height: 12px; }
+  .msg-heading .mark-set { margin-top: 3px; }
+  [data-mark="todo"] { --mark-ink: #efb575; }
+  [data-mark="in_progress"] { --mark-ink: #8ec9ff; }
+  [data-mark="done"] { --mark-ink: #91c7a2; }
+  [data-mark="favorite"], [data-action="favorite"][aria-pressed="true"] { --mark-ink: #f0c358; }
+  [data-mark="draft"] { --mark-ink: var(--brand); }
+  :root[data-theme="light"] [data-mark="todo"] { --mark-ink: #854500; }
+  :root[data-theme="light"] [data-mark="in_progress"] { --mark-ink: #165c93; }
+  :root[data-theme="light"] [data-mark="done"] { --mark-ink: #316844; }
+  :root[data-theme="light"] [data-mark="favorite"], :root[data-theme="light"] [data-action="favorite"][aria-pressed="true"] { --mark-ink: #805c0a; }
+  .message-tool[data-action="favorite"][aria-pressed="true"] { color: var(--mark-ink); }
+  [data-action="favorite"][aria-pressed="true"] .icon, [data-mark="favorite"] .icon { fill: currentColor; }
+</style>
+<link rel="stylesheet" href="/static/mail-reader-loading.css?v=reader-2">
+<link rel="stylesheet" href="/static/mail-reading.css?v=community-1-inbox-filing">
+<link rel="stylesheet" href="/static/mail-theme.css?v=1">
+<link rel="stylesheet" href="/static/mail-assistant.css?v=presets-1">
+<link rel="stylesheet" href="/static/mail-settings.css?v=inbox-filing">
+</head>
+<body>
+<svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l2 3h4l2-3h5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="4.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19.5" cy="12" r="1.7"/></g></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M5 9a7.5 7.5 0 0 1 12-4l3 3m-1 7a7.5 7.5 0 0 1-12 4l-3-3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h6l2 2h10v12H3z"/></symbol>
+  <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3 11V5h6l2 2h10v12h-8M2 16h9m-3-3 3 3-3 3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m3 11 18-7-7 17-3-7-8-3zM11 14l10-10"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 8v12h16V8M3 4h18v4H3zM9 12h6"/></symbol>
+  <symbol id="i-draft" viewBox="0 0 24 24"><path d="M13 3H5v18h14v-8M13 3v5h5m-5-5 5 5m-8 9 1-4 7-7 3 3-7 7-4 1z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-thread" viewBox="0 0 24 24"><path d="M20 5H4v12h4v3l4-3h8zM8 9h8m-8 4h6"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2zM19 3v4m-2-2h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-order" viewBox="0 0 24 24"><path d="M5 4v15m-3-3 3 3 3-3M11 6h10m-10 5h7m-7 5h4"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a4 4 0 0 1-6-6l9-9m-5 11 7-7"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9z"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m4 20 4.5-1 12-12a2.1 2.1 0 0 0-3.5-3.5l-12 12L4 20zm11-14 3 3"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="m12 3 10 17H2L12 3Zm0 6v4m0 3v.1"/></symbol>
+  <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
+  <symbol id="i-progress" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-dismiss" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+  <symbol id="i-appearance" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10 2h4l.6 2.5 2 .8 2.2-1.2 2.8 2.8-1.2 2.2.8 2 2.5.6v4l-2.5.6-.8 2 1.2 2.2-2.8 2.8-2.2-1.2-2 .8-.6 2.5h-4l-.6-2.5-2-.8-2.2 1.2-2.8-2.8 1.2-2.2-.8-2-2.5-.6v-4l2.5-.6.8-2-1.2-2.2 2.8-2.8 2.2 1.2 2-.8z" transform="translate(1.74 .29) scale(.855)"/><circle cx="12" cy="12" r="3.3"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="m10 5-7 6 7 6m-6-6h8c6 0 8 3 8 8"/></symbol>
+  <symbol id="i-reply_all" viewBox="0 0 24 24"><path d="m7 6-5 5 5 5m6-11-6 6 6 6m-5-6h5c6 0 8 3 8 8"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 5 7 6-7 6m6-6h-8c-6 0-8 3-8 8"/></symbol>
+</svg>
+<header class="mast">
+  <div class="brand"><img class="brand-icon" src="/static/mail-logo.svg" alt=""><span>Почта</span></div>
+  <div id="workspaceSource" class="workspace-source" hidden>
+    <div id="sourceSegments" role="group" aria-label="Источник писем">
+      <button type="button" data-read-source="archive" aria-pressed="true">Архив</button>
+      <button type="button" data-read-source="server" aria-pressed="false">Сервер (IMAP)</button>
+    </div>
+    <select id="sourcePicker" aria-label="Источник писем">
+      <option value="archive">Архив</option><option value="server">Сервер (IMAP)</option>
+    </select>
+  </div>
+  <button type="button" id="toggleFolderSearch" class="mast-icon" aria-label="Поиск писем" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" aria-expanded="false" aria-controls="folderSearch"><span data-icon="search"></span></button>
+  <div class="search mast-search" id="folderSearch" role="search"><span data-icon="search"></span>
+    <input id="search" type="search" maxlength="200" placeholder="Поиск писем" aria-label="Поиск писем" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="Поиск писем (Ctrl+Shift+F)" enterkeyhint="search" autocomplete="off">
+    <select id="searchScope" aria-label="Где искать"><option value="folder">Текущая папка</option><option value="archive">Весь архив</option><option value="imap">Сервер (IMAP)</option></select>
+    <kbd aria-hidden="true">Ctrl+Shift+F</kbd>
+  </div>
+  <button class="mast-icon" type="button" id="mailboxHermes" aria-label="Чат Hermes по почте" aria-haspopup="dialog" aria-controls="mailAssistant" aria-expanded="false" title="Спросить Hermes по почте" hidden><img src="/static/ai-mark.svg" width="22" height="22" alt=""></button>
+  <button class="mast-icon" type="button" id="mailSettingsButton" aria-label="Настройки" title="Настройки" aria-haspopup="dialog" aria-controls="mailSettingsDialog"><span data-icon="settings"></span></button>
+  <!-- session-controls -->
+</header>
+<nav class="pane-nav" aria-label="Области почты">
+  <button class="tab" data-pane-target="folders" aria-label="К папкам"><span class="phone-nav-icon" data-icon="chevron"></span><span class="pane-name">Папки</span></button>
+  <button class="tab" data-pane-target="list" aria-label="К списку веток"><span class="phone-nav-icon" data-icon="chevron"></span><span class="pane-name">Ветки</span><span class="phone-back-label">К списку</span></button>
+  <button class="tab" data-pane-target="reader" aria-label="К открытой переписке"><span class="pane-name">Чтение</span><span class="phone-nav-icon" data-icon="thread"></span></button>
+</nav>
+<main class="shell">
+  <aside class="sidebar" aria-label="Папки почты">
+    <div class="tree-heading"><h2>Папки</h2>
+      <button class="tab tree-create" id="newFolder" type="button" aria-label="Создать папку" title="Создать папку" hidden>Создать папку</button>
+    </div>
+    <div class="tree-scroll">
+    <div class="compose-launchers" data-new-mail-controls hidden>
+      <button type="button" class="button primary" data-new-mail><span data-icon="pencil"></span>Написать письмо</button>
+      <button type="button" class="tab" data-new-mail-drafts>Черновики новых писем</button>
+    </div>
+    <nav id="folders" aria-label="Папки"></nav>
+    <details class="server-folders" id="serverFolders" open hidden>
+      <summary>Серверные папки</summary>
+      <ul class="server-folder-list" id="serverFolderList" aria-label="Папки на IMAP-сервере"></ul>
+      <small class="catalog-note" id="catalogNote" role="status"></small>
+      <small class="catalog-note" id="folderConflictNotice" role="status" hidden></small>
+    </details>
+    <details class="server-folders" id="agentFolders" open hidden>
+      <summary>Мои папки</summary>
+      <ul class="server-folder-list" id="agentFolderList" aria-label="Папки агента"></ul>
+      <small class="catalog-note" id="agentNote" role="status"></small>
+    </details>
+    </div>
+    <div class="tree-status"><span class="archive-status" id="modeBadge" role="status">Проверяем архив…</span>
+      <button class="mast-icon" id="refreshCatalog" type="button" aria-label="Обновить папки" title="Обновить папки" hidden><span data-icon="refresh"></span></button>
+    </div>
+  </aside>
+  <div class="column-divider" id="treeDivider" role="separator" aria-controls="folders" aria-label="Ширина столбца папок" aria-orientation="vertical" tabindex="0"></div>
+  <section class="list" aria-labelledby="listTitle">
+    <div class="list-top">
+      <div class="list-header">
+        <h2 class="list-title" id="listTitle">Входящие</h2>
+        <span id="threadTotal" class="thread-total" hidden></span>
+        <button type="button" class="tab list-refresh compose-list-launch" data-new-mail data-new-mail-controls hidden aria-label="Написать письмо" title="Написать письмо"><span data-icon="pencil"></span></button>
+        <button id="searchClose" type="button" class="tab" aria-label="Закрыть поиск и вернуться в папку" title="Вернуться в папку" hidden>×</button>
+        <button class="tab list-refresh" id="refresh" type="button" aria-label="Обновить список" title="Обновить список" hidden><span data-icon="refresh"></span></button>
+        <details class="panel-menu list-menu">
+          <summary class="mast-icon" aria-label="Параметры списка" title="Параметры списка"><span data-icon="more"></span></summary>
+          <div class="menu-surface">
+            <button type="button" class="tab" data-new-mail-drafts data-new-mail-controls hidden><span data-icon="draft"></span>Черновики новых писем</button>
+            <div class="tabs" aria-label="Фильтр списка">
+              <span class="menu-caption"><span data-icon="filter"></span>Фильтры</span>
+              <button class="tab" data-filter="all" aria-pressed="true">Все ветки</button>
+              <button class="tab" data-filter="favorite" aria-pressed="false">Избранное</button>
+              <button class="tab" data-filter="unread" aria-pressed="false">Непрочитанные</button>
+            </div>
+            <button class="tab" id="threadingSettings" hidden><span data-icon="thread"></span>Формирование веток</button>
+            <button type="button" class="tab" id="markFolderRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
+            <button class="tab" id="smartFilingSettings" hidden><span data-icon="spark"></span>Умная сортировка</button>
+            <button class="tab" id="editFolder" hidden><span data-icon="filter"></span>Фильтр папки</button>
+            <small class="folder-window" id="folderWindow" hidden></small>
+          </div>
+        </details>
+      </div>
+      <div class="trash-selection-actions">
+        <button id="trashRestoreSelected" type="button" class="button" hidden>Восстановить выбранные</button>
+        <button id="trashPurgeSelected" type="button" class="button trash-purge" aria-haspopup="dialog" hidden>Удалить навсегда</button>
+      </div>
+    </div>
+    <div class="grouping-notice" id="groupingNotice" hidden>Правила веток действуют в архиве. <button class="tab" id="openGroupedArchive" type="button">Открыть архивную копию</button></div>
+    <div class="rows" id="rows"></div>
+  </section>
+  <div class="column-divider" id="listDivider" role="separator" aria-controls="rows" aria-label="Ширина списка веток" aria-orientation="vertical" tabindex="0"></div>
+  <section class="reader" id="reader" aria-label="Открытая переписка"></section>
+</main>
+<dialog id="mailSettingsDialog" aria-labelledby="mailSettingsTitle">
+  <header>
+    <h2 id="mailSettingsTitle">Настройки</h2>
+    <button class="mast-icon" id="mailSettingsClose" type="button" aria-label="Закрыть настройки" title="Закрыть"><span data-icon="dismiss"></span></button>
+  </header>
+  <div class="settings-body">
+    <div class="settings-tabs" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
+      <button type="button" role="tab" data-settings-nav="appearance"><span data-icon="appearance"></span>Оформление</button>
+      <button type="button" role="tab" data-settings-nav="reading"><span data-icon="mail"></span>Чтение</button>
+      <button type="button" role="tab" data-settings-nav="compose"><span data-icon="pencil"></span>Написание</button>
+      <button type="button" role="tab" data-settings-nav="search"><span data-icon="search"></span>Поиск</button>
+      <button type="button" role="tab" data-settings-nav="folders"><span data-icon="folder"></span>Папки и правила</button>
+      <button type="button" role="tab" data-settings-nav="filing"><span data-icon="folder-move"></span>Автоперенос писем</button>
+      <button type="button" role="tab" data-settings-nav="hermes"><span data-icon="spark"></span>Hermes</button>
+      <button type="button" role="tab" data-settings-nav="shortcuts"><span data-icon="keyboard"></span>Горячие клавиши</button>
+      <button type="button" role="tab" data-settings-nav="sync"><span data-icon="refresh"></span>Синхронизация</button>
+    </div>
+    <section role="tabpanel" data-settings-section="appearance" hidden>
+      <h3 id="appearanceSettingsTitle">Оформление</h3>
+      <div class="settings-row">
+        <span>Светлая тема</span>
+        <button type="button" id="themeToggle" aria-label="Светлая тема" aria-pressed="false" title="Включить светлую тему">
+          <span></span>
+        </button>
+      </div>
+      <label class="settings-row">Плотность списков
+        <select id="settingsDensity"><option value="normal">Обычная</option><option value="compact">Компактная</option></select>
+      </label>
+      <div class="settings-row">
+        <span>Ширина панелей<small class="settings-help">Папки, список веток, переписка и чат Hermes на компьютере.</small></span>
+        <button type="button" class="button" id="settingsResetWidths">Сбросить</button>
+      </div>
+      <p class="settings-status" role="status" id="settingsAppearanceStatus">Настройки оформления сохраняются в этом браузере.</p>
+    </section>
+    <section role="tabpanel" data-settings-section="reading" hidden>
+      <h3 id="readingSettingsTitle">Чтение</h3>
+      <label class="settings-row">Порядок писем
+        <select id="menuReaderOrder" aria-label="Порядок писем в переписке"><option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option></select>
+      </label>
+      <div id="settingsReading"></div>
+    </section>
+    <section role="tabpanel" data-settings-section="compose" hidden>
+      <h3 id="composeSettingsTitle">Написание</h3>
+      <div id="settingsCompose"></div>
+      <button type="button" class="button" id="signatureSettings" aria-haspopup="dialog" hidden><span data-icon="pencil"></span>Подпись писем</button>
+    </section>
+    <section role="tabpanel" data-settings-section="search">
+      <h3 id="searchSettingsTitle">Поиск</h3>
+      <div id="settingsSearch"></div>
+      <fieldset class="search-settings">
+        <legend>Как открывать найденные письма?</legend>
+        <label>
+          <input type="radio" name="searchOpening" value="thread" checked>
+          <span><strong>Вся ветка</strong><small>Открыть переписку и прокрутить её до найденного письма.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="searchOpening" value="message-thread">
+          <span><strong>Письмо с переходом к ветке</strong><small>Показать письмо и кнопку для загрузки всей ветки.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="searchOpening" value="message">
+          <span><strong>Только письмо</strong><small>Открыть письмо без перехода к переписке.</small></span>
+        </label>
+      </fieldset>
+      <small id="mailSettingsStatus" class="settings-status" role="status"></small>
+    </section>
+    <section role="tabpanel" data-settings-section="folders" hidden>
+      <h3 id="foldersSettingsTitle">Папки и правила</h3>
+      <div id="settingsFolders"></div>
+    </section>
+    <section role="tabpanel" data-settings-section="filing" hidden>
+      <form class="form" id="filingForm" aria-labelledby="filingTitle">
+        <div class="filing-scroll">
+          <div class="filing-heading">
+            <h3 id="filingTitle">Автоперенос писем</h3>
+            <button type="button" class="button" id="filingAdd">Добавить фильтр</button>
+          </div>
+          <p class="threading-note">Первый подходящий фильтр сверху переносит старые и новые письма из «Входящих» и других папок IMAP. Перенос отражается и в архиве.</p>
+          <p class="threading-note">Служебные папки и письма без копии на IMAP пропускаются.</p>
+          <div id="filingRecovery" class="filing-recovery" hidden>
+            <p class="threading-note" id="filingIssue"></p>
+            <button type="button" class="button" id="filingRetry">Повторить пропущенные</button>
+          </div>
+          <p id="filingCatalogStatus" class="threading-note" hidden></p>
+          <div id="filingEditor"><div id="filingRules"></div></div>
+          <div class="threading-preview">
+            <button type="button" class="button" id="filingPreview">Проверить на недавних письмах</button>
+            <div id="filingPreviewResult" aria-live="polite"></div>
+          </div>
+        </div>
+        <footer>
+          <small role="status" id="filingStatus"></small>
+          <button type="button" class="button" id="filingCancel">Сбросить правки</button>
+          <button type="submit" class="button primary" id="filingSave">Сохранить и применить</button>
+        </footer>
+      </form>
+    </section>
+    <section role="tabpanel" data-settings-section="hermes" hidden>
+      <h3 id="hermesSettingsTitle">Hermes</h3>
+      <div id="settingsHermes"></div>
+    </section>
+    <section role="tabpanel" data-settings-section="shortcuts" hidden>
+      <h3 id="shortcutsSettingsTitle">Горячие клавиши</h3>
+      <dl class="settings-keys">
+        <div><dt>Поиск писем</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd></div>
+        <div><dt>Запустить поиск</dt><dd><kbd>Enter</kbd></dd></div>
+        <div><dt>Закрыть окно или выйти из поиска</dt><dd><kbd>Esc</kbd></dd></div>
+        <div><dt>Выбрать адрес из подсказок</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></dd></div>
+        <div><dt>Запросить удаление открытого письма</dt><dd><kbd>Delete</kbd></dd></div>
+        <div><dt>Отправить сообщение в чат Hermes</dt><dd><kbd>Enter</kbd></dd></div>
+        <div><dt>Новая строка в чате</dt><dd><kbd>Shift</kbd> + <kbd>Enter</kbd></dd></div>
+        <div><dt>Сдвинуть выбранный разделитель панелей</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+      </dl>
+    </section>
+    <section role="tabpanel" data-settings-section="sync" hidden>
+      <h3 id="syncSettingsTitle">Синхронизация</h3>
+      <div id="settingsSync"></div>
+    </section>
+  </div>
+</dialog>
+<dialog id="newMailDialog" class="new-mail-dialog" aria-labelledby="newMailTitle">
+  <header class="new-mail-header">
+    <h2 id="newMailTitle">Новое письмо</h2>
+    <button class="close" type="button" id="newMailClose" aria-label="Закрыть окно" title="Закрыть окно">×</button>
+  </header>
+  <div id="newMailContent"></div>
+</dialog>
+<dialog id="mailAssistant" class="mail-assistant" aria-labelledby="mailAssistantTitle">
+  <div id="assistantDivider" class="assistant-divider" role="separator" aria-controls="mailAssistant" aria-label="Ширина чата" aria-orientation="vertical" tabindex="0" hidden></div>
+  <header class="assistant-header">
+    <h2 id="mailAssistantTitle"><img src="/static/ai-mark.svg" width="24" height="24" alt="">AI-помощник</h2>
+    <button class="close" type="button" id="assistantClose" aria-label="Закрыть помощника">×</button>
+  </header>
+  <div class="assistant-context">
+    <label for="assistantScope">Область чата</label>
+    <select id="assistantScope">
+      <option value="thread">Эта ветка</option>
+      <option value="mailbox">Вся почта</option>
+    </select>
+    <p id="assistantContext"></p>
+  </div>
+  <div class="assistant-scroll">
+    <div id="assistantMessages" role="log" aria-label="Переписка с помощником" aria-live="polite"></div>
+    <div class="assistant-intro">
+      <img src="/static/ai-mark.svg" width="32" height="32" alt="">
+      <strong>Чем помочь с перепиской?</strong>
+      <span id="assistantHint"></span>
+    </div>
+  </div>
+  <p id="assistantStatus" role="status"></p>
+  <form id="assistantForm">
+    <div id="assistantQuickActions" role="group" aria-label="Быстрые запросы" hidden>
+      <button type="button" data-assistant-action="summary" aria-pressed="false">Сводка ветки</button>
+      <button type="button" data-assistant-action="translate" aria-pressed="false">Перевод письма</button>
+      <button type="button" data-assistant-action="draft" aria-pressed="false">Черновик ответа</button>
+      <button type="button" data-assistant-action="related">Найти связанные ветки</button>
+    </div>
+    <textarea id="assistantInstruction" rows="2" maxlength="1600" aria-label="Сообщение Hermes" placeholder="Написать Hermes…"></textarea>
+    <div class="assistant-send-slot">
+      <button type="submit" id="assistantRun" aria-label="Отправить запрос"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+      <button type="button" id="assistantStop" aria-label="Остановить ответ">
+        <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/ai-mark.svg"><img src="/static/ai-thinking.svg" width="44" height="44" alt=""></picture>
+        <span class="stop-square" aria-hidden="true"></span>
+      </button>
+    </div>
+  </form>
+</dialog>
+<dialog id="trashPurgeDialog" aria-labelledby="trashPurgeTitle" aria-describedby="trashPurgeSubject trashPurgeNotice">
+  <div class="form">
+    <h2 id="trashPurgeTitle">Удалить навсегда?</h2>
+    <strong id="trashPurgeSubject" dir="auto"></strong>
+    <p id="trashPurgeNotice">Восстановить удалённые письма из архива будет невозможно. Копии на сервере IMAP останутся без изменений.</p>
+    <small id="trashPurgeStatus" role="status"></small>
+    <footer>
+      <button class="button" type="button" id="trashPurgeClose" autofocus>Отмена</button>
+      <button class="button" type="button" id="trashPurgeApply">Удалить навсегда</button>
+    </footer>
+  </div>
+</dialog>
+<dialog id="messageTrashDialog" aria-labelledby="messageTrashTitle">
+  <form class="form" id="messageTrashForm">
+    <h2 id="messageTrashTitle">Удалить письма</h2>
+    <fieldset id="messageTrashSelection">
+      <legend>Письма в переписке</legend>
+      <div id="messageTrashItems"></div>
+    </fieldset>
+    <fieldset id="messageTrashScopes" hidden>
+      <legend>Откуда удалить?</legend>
+      <label class="check" hidden><input type="radio" name="trash-scope" value="imap"><span>Только с сервера (IMAP)<small>Архивная копия останется в своей папке.</small></span></label>
+      <label class="check" hidden><input type="radio" name="trash-scope" value="archive"><span>Только из архива<small>Письмо можно восстановить из корзины архива.</small></span></label>
+      <label class="check" hidden><input type="radio" name="trash-scope" value="both"><span>Из обоих источников<small>Переместить доступные копии в обе корзины.</small></span></label>
+    </fieldset>
+    <small id="messageTrashStatus" role="status"></small>
+    <ul id="messageTrashProblems" aria-label="Незавершённые операции" hidden></ul>
+    <footer>
+      <button class="button" type="button" id="messageTrashClose">Отмена</button>
+      <button class="button primary" id="messageTrashApply" disabled>Удалить</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="archiveMoveDialog" aria-labelledby="archiveMoveTitle">
+  <form class="form" id="archiveMoveForm">
+    <h2 id="archiveMoveTitle">Переместить письмо</h2>
+    <p id="archiveMoveMail"></p>
+    <label>Папка назначения<select id="archiveMoveTarget" required></select></label>
+    <small>Если письмо есть в исходной папке на IMAP, оно переместится и на сервере.</small>
+    <label class="check" id="archiveMoveSentLabel" hidden><input id="archiveMoveSent" type="checkbox">Переместить из отправленных</label>
+    <small id="archiveMoveStatus" role="status"></small>
+    <footer><button class="button" id="archiveMoveClose" type="button">Отмена</button>
+      <button class="button primary" id="archiveMoveApply" disabled>Переместить</button></footer>
+  </form>
+</dialog>
+<dialog id="folderDialog" class="wide" aria-labelledby="folderDialogTitle">
+  <form class="form" id="folderForm">
+    <h2 id="folderDialogTitle">Новая папка агента</h2>
+    <small>Папка — это фильтр по архиву. Письма не перемещаются и не удаляются.</small>
+    <label>Название <input id="folderName" required maxlength="100"></label>
+    <label>Родительская папка
+      <select id="folderParent">
+        <option value="">Нет (корневая папка)</option>
+      </select>
+    </label>
+    <label>Совпадение
+      <select id="folderMatch">
+        <option value="any">Достаточно одного условия</option>
+        <option value="all">Все условия сразу</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="folderFlattenThreads"> Только письма, совпавшие с фильтром</label>
+    <div id="folderRules"></div>
+    <button class="button" id="addRule" type="button">Добавить условие</button>
+    <small id="folderPreview" role="status"></small>
+    <footer>
+      <button class="button" id="deleteFolder" type="button" hidden>Удалить</button>
+      <button class="button" id="cancelFolder" type="button">Отмена</button>
+      <button class="button primary">Сохранить</button>
+    </footer>
+  </form>
+</dialog>
+<div id="treeFolderMenu" class="tree-popup menu-surface" popover="auto" aria-label="Действия с папкой">
+  <button class="tab" type="button" id="treeCreateChild"><span data-icon="folder"></span>Создать подпапку</button>
+  <button class="tab" type="button" id="treeSmartFiling" hidden><span data-icon="spark"></span>Умная сортировка</button>
+  <button class="tab" type="button" id="treeEditThreading"><span data-icon="thread"></span>Формирование веток</button>
+  <button class="tab" type="button" id="treeMarkRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
+  <button class="tab" type="button" id="treeEditFilter"><span data-icon="filter"></span>Фильтр папки</button>
+</div>
+<dialog id="folderReadDialog" aria-labelledby="folderReadTitle">
+  <h2 id="folderReadTitle">Отметить папку прочитанной?</h2>
+  <p id="folderReadSummary" role="status"></p>
+  <footer>
+    <button class="button" type="button" id="folderReadCancel">Закрыть</button>
+    <button class="button primary" type="button" id="folderReadApply" disabled>Отметить прочитанными</button>
+  </footer>
+</dialog>
+<dialog id="physicalFolderDialog" class="wide" aria-labelledby="physicalFolderTitle">
+  <form class="form" id="physicalFolderForm">
+    <h2 id="physicalFolderTitle">Создать папку</h2>
+    <label>Где создать <select id="physicalFolderSource"><option value="archive">Архив</option><option value="imap">Сервер (IMAP)</option></select></label>
+    <label>Родительская папка <select id="physicalFolderParent"><option value="">Верхний уровень</option></select></label>
+    <label>Название <input id="physicalFolderName" maxlength="255" required autocomplete="off"></label>
+    <button class="tab virtual-folder-link" type="button" id="newVirtualFolder">Создать папку по фильтру…</button>
+    <small role="status" id="physicalFolderStatus"></small>
+    <footer><button type="button" class="button" id="physicalFolderCancel">Отмена</button><button type="submit" class="button primary" id="physicalFolderSubmit">Создать</button></footer>
+  </form>
+</dialog>
+<dialog id="threadingDialog" class="wide" aria-labelledby="threadingTitle">
+  <form class="form" id="threadingForm">
+    <header><h2 id="threadingTitle">Формирование веток</h2><small id="threadingFolder"></small></header>
+    <label>Режим <select id="threadingMode"><option value="normal">Обычные ветки</option><option value="separate">Показывать письма отдельно</option><option value="rules">Ветки по условиям</option></select></label>
+    <div id="threadingRuleEditor" hidden>
+      <p class="threading-note">Письмо входит в первую подходящую группу. Остальные письма сохраняют обычные ветки.</p>
+      <div id="threadingRules"></div><button type="button" class="button" id="threadingAdd">Добавить правило</button>
+    </div>
+    <section class="threading-preview"><button type="button" class="button" id="threadingPreview">Проверить на письмах</button><div id="threadingPreviewResult" aria-live="polite"></div></section>
+    <small id="threadingStatus" role="status"></small>
+    <footer><button type="button" class="button" id="threadingCancel">Отмена</button><button type="submit" class="button primary" id="threadingSave">Сохранить для папки</button></footer>
+  </form>
+</dialog>
+<dialog id="signatureDialog" aria-labelledby="signatureTitle">
+  <form class="form" id="signatureForm">
+    <header><h2 id="signatureTitle">Подпись писем</h2></header>
+    <label for="signatureText">Текст подписи</label>
+    <textarea id="signatureText" rows="5" maxlength="4000" placeholder="Имя, должность и контакты"></textarea>
+    <label class="check"><input type="checkbox" id="signatureEnabled">Добавлять в новые письма, ответы и пересылки</label>
+    <small id="signatureStatus" role="status"></small>
+    <footer><button type="button" class="button" id="signatureCancel">Закрыть</button><button type="submit" class="button primary" id="signatureSave">Сохранить</button></footer>
+  </form>
+</dialog>
+<dialog id="smartFilingDialog" class="wide" aria-labelledby="smartFilingTitle">
+  <header>
+    <img src="/static/ai-mark.svg" width="24" height="24" alt="">
+    <div><h2 id="smartFilingTitle">Умная сортировка</h2><p id="smartFilingSource"></p></div>
+  </header>
+  <div class="smart-filing-body">
+    <p id="smartFilingStatus" role="status" aria-live="polite"></p>
+    <div id="smartFilingResult"></div>
+  </div>
+  <footer>
+    <button class="button" id="smartFilingClose" type="button">Отмена</button>
+    <button class="button" id="smartFilingRetry" type="button" hidden>Обновить предложение</button>
+    <button class="button primary" id="smartFilingConfirm" type="button" hidden>Подтвердить правила</button>
+  </footer>
+</dialog>
+<dialog id="moveDialog" class="wide" aria-labelledby="moveDialogTitle" aria-describedby="moveDestinationText moveExplanation">
+  <div class="form">
+    <h2 id="moveDialogTitle">Что переместить?</h2>
+    <label id="moveDestinationField" hidden>Папка назначения <select id="moveDestination"></select></label>
+    <p id="moveDestinationText"></p>
+    <p id="moveExplanation">«Вся ветка» выбирает доступные письма из разных папок. После подтверждения выбранные письма исчезнут из исходных папок.</p>
+    <p id="moveMessage" role="status" tabindex="-1"></p>
+    <fieldset id="moveChecklist" class="move-checklist" hidden>
+      <legend id="moveChecklistLegend">Письма и их текущие папки</legend>
+      <label id="includeSentMoveField" class="check" hidden><input id="includeSentMove" type="checkbox"> Разрешить перенос писем из «Отправленных»</label>
+      <div class="move-scope" role="group" aria-label="Выбор писем">
+        <button id="moveOne" class="button" type="button" aria-pressed="false">Одно письмо</button>
+        <button id="moveWholeThread" class="button" type="button" hidden>Вся ветка</button>
+      </div>
+      <div id="moveRows" class="move-rows"></div>
+    </fieldset>
+    <p id="moveSelection" role="status"></p>
+    <footer>
+      <button id="cancelMove" class="button" type="button" autofocus>Отмена</button>
+      <button id="chooseMoveDestination" class="button primary" type="button" hidden>Показать список писем</button>
+      <button id="confirmMove" class="button primary" type="button" hidden>Перенести</button>
+    </footer>
+  </div>
+</dialog>
+<dialog id="mediaDialog" aria-labelledby="mediaTitle" aria-describedby="mediaExplanation">
+  <form class="form" method="dialog">
+    <h2 id="mediaTitle">Показать изображения из письма?</h2>
+    <p id="mediaExplanation">Браузер загрузит внешние изображения напрямую. Их серверы увидят твой IP-адрес и могут зафиксировать открытие письма. По умолчанию разрешение действует только на этот просмотр. Отмена и удаление изображений не отзывают уже отправленные запросы.</p>
+    <label class="check"><input type="checkbox" id="alwaysLoadImages"> Автоматически загружать изображения при открытии писем в этом браузере</label>
+    <footer>
+      <button class="button" value="cancel" autofocus>Не сейчас</button>
+      <button class="button primary" value="load">Показать изображения</button>
+    </footer>
+  </form>
+</dialog>
+<section class="notifications" aria-label="Уведомления" hidden>
+  <div class="notification-stack" id="toast"></div>
+  <article class="notification-card move-notice" id="moveNotice" hidden>
+    <span class="notification-icon"></span>
+    <div class="notification-content">
+      <strong class="notification-title"></strong>
+      <span class="notification-text" id="moveNoticeText" tabindex="-1"></span>
+    </div>
+    <button class="close notification-dismiss" id="dismissMoveNotice" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление о переносе"><svg class="icon" aria-hidden="true"><use href="#i-dismiss"></use></svg></button>
+    <details id="moveResultDetails" class="move-result-details" hidden>
+      <summary>Результаты по письмам</summary>
+      <ul id="moveResultList"></ul>
+    </details>
+    <button class="button" id="retryMoveReads" type="button" hidden>Повторить обновление</button>
+  </article>
+</section>
+<div class="notification-live" id="notificationLive" role="status" aria-atomic="true"></div>
+<template id="notificationCard">
+  <article class="notification-card">
+    <span class="notification-icon"></span>
+    <div class="notification-content">
+      <strong class="notification-title"></strong>
+      <span class="notification-text"></span>
+    </div>
+    <button class="close notification-dismiss" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление"><svg class="icon" aria-hidden="true"><use href="#i-dismiss"></use></svg></button>
+  </article>
+</template>
+<script src="/static/mail-chat-layout.js?v=settings-10"></script>
+<script src="/static/mail-signature.js?v=settings-10"></script>
+<script src="/static/mail-compose.js?v=settings-10"></script>
+<script src="/static/mail-assistant.js?v=presets-1"></script>
+<script src="/static/mail-folder-settings.js?v=related-1"></script>
+<script src="/static/mail-filing-filters.js?v=inbox-filing"></script>
+<script src="/static/mail-workspace.js?v=community-1"></script>
+<script src="/static/mail-reading-layout.js?v=settings-10"></script>
+<script src="/static/mail-settings.js?v=inbox-filing"></script>
+<script src="/static/mail-settings-compose.js?v=settings-10"></script>
+<script src="/static/mail-settings-server.js?v=settings-10-9"></script>
+</body>
+</html>

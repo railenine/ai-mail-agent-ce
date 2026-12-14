@@ -1,0 +1,145 @@
+import asyncio
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import SecretStr
+
+from src.api import archive_assist, panel_login
+from src.config import settings
+from src.db import Email
+from src.mail import archive, hermes_learning as learning
+from src.mail.owner_work_profile import _profile_path, read_owner_work_profile
+from src.mail.sync_preferences import read_sync
+from src.main import app
+from test_folder_threading import panel  # noqa: F401
+from test_hermes_learning import add_mail
+
+
+@pytest.mark.asyncio
+async def test_profile_edit_is_private_versioned_and_validated(panel, monkeypatch):
+    http, _ = panel
+    path = "settings/profile"
+    initial = await http.get(path)
+    assert initial.status_code == 200 and "no-store" in initial.headers["Cache-Control"]
+    payload = dict(initial.json(), name="  Test  ", duties=["Check offers"], preferences=["Short replies"])
+    saved = await http.put(path, json=payload)
+    assert saved.status_code == 200
+    assert saved.json() == (await http.get(path)).json()
+    assert read_owner_work_profile()["name"] == "Test"
+    assert (await http.put(path, json=payload)).status_code == 409
+    invalid = await http.put(path, json=dict(saved.json(), role="PRIVATE\nline"))
+    assert invalid.status_code == 422 and "PRIVATE" not in invalid.text
+    with monkeypatch.context() as context:
+        context.setattr(settings, "imap_user", "other@example.test")
+        assert (await http.get(path)).json()["name"] is None
+        assert (await http.put(path, json=saved.json())).status_code == 409
+    _profile_path().write_bytes(b"malformed")
+    assert (await http.get(path)).status_code == 503
+    assert (await http.put(path, json=payload)).status_code == 503
+    assert _profile_path().read_bytes() == b"malformed"
+
+
+@pytest.mark.asyncio
+async def test_sync_wakes_worker_and_enforces_reserve(panel, tmp_path, monkeypatch):
+    http, _ = panel
+    path = "settings/sync"
+    wake = asyncio.Event()
+    changed = asyncio.Event()
+    monkeypatch.setattr(app.state, "archive_wakeup", wake, raising=False)
+    monkeypatch.setattr(app.state, "sync_settings_changed", changed, raising=False)
+    initial = (await http.get(path)).json()
+    assert initial["interval_seconds"] == 30 and initial["reserve_gb"] == 2
+    data = dict(revision=initial["revision"], interval_seconds=60, reserve_gb=5)
+    assert (await http.put(path, json=dict(data, interval_seconds=0))).status_code == 422
+    assert not wake.is_set()
+    saved = await http.put(path, json=data)
+    assert saved.status_code == 200 and wake.is_set() and changed.is_set()
+    assert read_sync(tmp_path).interval_seconds == 60
+    assert (await http.get(path)).json() == saved.json()
+    assert (await http.put(path, json=data)).status_code == 409
+    with monkeypatch.context() as context:
+        context.setattr(archive.shutil, "disk_usage", lambda _: SimpleNamespace(free=4 * 1024**3))
+        with pytest.raises(OSError, match="Insufficient"):
+            archive.save_original(tmp_path, b"mail")
+
+
+@pytest.mark.asyncio
+async def test_settings_require_login(panel, monkeypatch):
+    http, _ = panel
+    monkeypatch.setattr(panel_login, "signed_in", AsyncMock(return_value=False))
+    for section in ("profile", "sync", "learning"):
+        assert (await http.get("settings/" + section)).status_code == 401
+        assert (await http.put("settings/" + section, json={})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_learning_scope_survives_restart_and_manual_translation_is_independent(panel, monkeypatch):
+    http, sessions = panel
+    monkeypatch.setattr(settings, "imap_enabled", False)
+    monkeypatch.setattr(settings, "hermes_background_learning_enabled", False)
+    monkeypatch.setattr(settings, "hermes_api_url", "http://hermes.test")
+    monkeypatch.setattr(settings, "hermes_api_key", SecretStr("fake"))
+    monkeypatch.setattr(learning, "INTERVAL", 0)
+    calls = []
+
+    async def provider(messages):
+        calls.append([item["id"] for item in json.loads(messages[-1]["content"])])
+        return '{"observations":[]}', False
+
+    path = "settings/learning"
+    initial = (await http.get(path)).json()
+    assert initial == dict(revision="0", mode="all", since=None, enabled=False)
+    assert not learning._file().exists()
+    await add_mail(sessions, 1, "First offer")
+    learning._checkpoint(1)
+    await add_mail(sessions, 2, "Unprocessed offer")
+    change = {"mode":"new", "revision":"0"}
+    result = (await http.put(path, json=change)).json()
+    assert result["mode"] == "new" and not result["enabled"] and result["since"]
+    assert not learning.enabled()
+    assert (await http.get(path)).json() == result
+    assert (await http.put(path, json=change)).status_code == 409
+    assert (await http.put(path, json=dict(change, revision="1"))).json() == result
+    since = learning.read_mode().since
+    await add_mail(sessions, 3, "Late import")
+    await add_mail(sessions, 4, "New offer")
+    async with sessions.begin() as db:
+        (await db.get(Email, 3)).received_at = since - timedelta(days=1)
+        (await db.get(Email, 4)).received_at = since + timedelta(seconds=1)
+    monkeypatch.setattr(settings, "hermes_background_learning_enabled", True)
+    assert learning.enabled()
+    assert await learning.learn_batch(sessions, provider) == (1, True)
+    assert await learning.learn_batch(sessions, provider) == (0, False)
+    assert calls == [[4]]
+    manual = AsyncMock(return_value=("Перевод", False))
+    monkeypatch.setattr(archive_assist, "complete", manual)
+    response = await http.post("archive/1/assist", json={"action":"translate"})
+    assert response.status_code == 200 and response.json()["text"] == "Перевод"
+    manual.assert_awaited_once()
+    assert learning.read_mode().since == since
+    restored = await http.put(path, json={"mode":"all","revision":"1"})
+    assert restored.json()["mode"] == "all" and restored.json()["since"] is None
+    await learning.learn_batch(sessions, provider)
+    assert calls == [[4], [1, 2, 3]]
+    assert await learning.learn_batch(sessions, provider) == (0, False)
+
+
+@pytest.mark.asyncio
+async def test_change_during_batch_preparation_discards_stale_dispatch(panel, monkeypatch):
+    _, sessions = panel
+    monkeypatch.setattr(settings, "imap_enabled", False)
+    await add_mail(sessions, 1, "Supplier MOQ")
+    original = learning._excerpt
+
+    def switch(*args):
+        learning.change_mode("0", True, 1)
+        return original(*args)
+
+    monkeypatch.setattr(learning, "_excerpt", switch)
+    provider = AsyncMock()
+    assert await learning.learn_batch(sessions, provider) == (0, False)
+    provider.assert_not_awaited()
+    assert learning.learning_status()["successful_requests"] == 0

@@ -1,0 +1,130 @@
+"""Private, owner-only settings for the single mailbox served by this panel."""
+import asyncio
+import hashlib
+import sqlite3
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.compose import Input, require_owner_session
+from src.api.workspace import MoveRoute
+from src.config import settings
+from src.db import Email, get_db
+from src.mail import hermes_learning as learning
+from src.mail.archive import archive_status
+from src.mail.message_marks import owner_key
+from src.mail.owner_work_profile import OwnerWorkProfile, read_owner_work_profile, save_owner_work_profile
+from src.mail.sync_preferences import SyncPreferences, read_sync, save_sync
+
+
+async def private(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(prefix="/settings", route_class=MoveRoute,
+                   dependencies=[Depends(require_owner_session), Depends(private)])
+Revision = Annotated[str, Field(min_length=1, max_length=64)]
+_settings_lock = asyncio.Lock()
+
+
+class ProfileUpdate(OwnerWorkProfile):
+    revision: Revision
+
+
+class SyncUpdate(SyncPreferences):
+    revision: Revision
+
+
+def _exchange(kind, update):
+    root = settings.mail_storage_path
+    if kind == "profile":
+        model = OwnerWorkProfile
+        value = model(**read_owner_work_profile(strict=True))
+    else:
+        model = SyncPreferences
+        value = read_sync(root)
+
+    def revision(item):
+        return hashlib.sha256((owner_key() + kind + item.model_dump_json()).encode()).hexdigest()
+
+    if update is not None:
+        if update.revision != revision(value):
+            raise HTTPException(409, "Настройки изменились в другом окне.")
+        changes = update.model_dump(exclude={"revision"}, exclude_unset=True)
+        value = model(**(value.model_dump() | changes))
+        if kind == "profile":
+            save_owner_work_profile(value.model_dump_json().encode())
+        else:
+            save_sync(root, value)
+    return dict(value.model_dump(), revision=revision(value))
+
+
+async def _settings(kind, update=None):
+    async with _settings_lock:
+        try:
+            return await asyncio.to_thread(_exchange, kind, update)
+        except (OSError, ValueError):
+            raise HTTPException(503, "Настройки недоступны.") from None
+
+
+@router.get("/profile")
+async def get_profile():
+    return await _settings("profile")
+
+
+@router.put("/profile")
+async def set_profile(value: ProfileUpdate):
+    return await _settings("profile", value)
+
+
+class LearningUpdate(Input):
+    revision: Revision
+    mode: Literal["new", "all"]
+
+
+async def _learning(operation, *args):
+    try:
+        mode = await asyncio.to_thread(operation, *args)
+    except learning.StaleMode:
+        raise HTTPException(409, "Режим изменился в другом окне.") from None
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(503, "Режим анализа недоступен.") from None
+    return dict(revision=str(mode.revision), mode="new" if mode.since else "all",
+                since=mode.since, enabled=learning.enabled())
+
+
+@router.get("/learning")
+async def get_learning():
+    return await _learning(learning.read_mode)
+
+
+@router.put("/learning")
+async def set_learning(value: LearningUpdate, db: AsyncSession = Depends(get_db)):
+    async with learning.dispatch_lock:
+        maximum = await db.scalar(select(func.max(Email.id))) or 0
+        return await _learning(learning.change_mode, value.revision, value.mode == "new", maximum)
+
+
+def _status(request, data):
+    monitor = getattr(request.app.state, "mail_monitor", None)
+    return dict(data, connected=bool(monitor and monitor.imap.is_connected),
+                state=archive_status["state"] if settings.mail_sync_on_start and settings.imap_enabled else "disabled",
+                last_scan_at=archive_status["last_scan_at"])
+
+
+@router.get("/sync")
+async def get_sync(request: Request):
+    return _status(request, await _settings("sync"))
+
+
+@router.put("/sync")
+async def set_sync(request: Request, value: SyncUpdate):
+    result = await _settings("sync", value)
+    for event in ("archive_wakeup", "sync_settings_changed"):
+        wakeup = getattr(request.app.state, event, None)
+        if wakeup is not None:
+            wakeup.set()
+    return _status(request, result)

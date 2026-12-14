@@ -1,0 +1,102 @@
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    env:
+      IMAP_ENABLED: "false"
+      MAIL_SYNC_ON_START: "false"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11"
+      - name: Check release contents and privacy before installation
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/scanner.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/scanner.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/scanner.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          python scripts/check_release.py "$RUNNER_TEMP/gitleaks"
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-test.txt
+          python -m pip check
+      - name: Run tests
+        env:
+          TEST_SETUP_COMPOSE: "1"
+        run: |
+          python -c "import importlib.util; assert importlib.util.find_spec('mcp') is None"
+          python -m pytest tests
+          python -m pytest -q scripts/test_installers.py
+          python -m pytest -q scripts/test_release.py
+      - name: Verify unread counters and opening messages in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_unread.mjs /usr/bin/google-chrome
+      - name: Verify automatic paging, search scopes and shortcuts in desktop and mobile Chromium
+        run: |
+          node scripts/smoke_workspace_paging.mjs /usr/bin/google-chrome
+          node scripts/smoke_workspace_search.mjs /usr/bin/google-chrome
+          node scripts/smoke_workspace_search_opening.mjs /usr/bin/google-chrome
+      - name: Verify the settings center in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_settings.mjs /usr/bin/google-chrome
+      - name: Verify inbox filing rules in desktop and mobile settings
+        run: node scripts/smoke_filing_filters.mjs /usr/bin/google-chrome
+      - name: Verify related-thread preview and confirmation in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_related.mjs /usr/bin/google-chrome
+      - name: Verify free-form mail chat and translation in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_assistant.mjs /usr/bin/google-chrome
+      - name: Verify smart filing preview and explicit approval in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_smart_filing.mjs /usr/bin/google-chrome
+      - name: Verify archive trash reading and restoration in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_trash_folder.mjs /usr/bin/google-chrome
+      - name: Verify collapsible mail history and signatures in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_folds.mjs /usr/bin/google-chrome
+      - name: Verify per-message attachments and recipient controls in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_clips.mjs /usr/bin/google-chrome
+      - name: Verify inline images and external image consent in desktop and mobile Chromium
+        run: node scripts/smoke_workspace_images_inline.mjs /usr/bin/google-chrome
+      - name: Verify archive thread drag, confirmation and individual filing
+        run: node scripts/smoke_workspace_thread_drag.mjs /usr/bin/google-chrome
+      - name: Verify new mail, archive contacts and uploaded files on desktop and mobile
+        run: python scripts/smoke_new_mail.py /usr/bin/google-chrome
+      - name: Verify panel packaging
+        run: |
+          docker build -q --iidfile "$RUNNER_TEMP/panel-image" .
+          docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-image")" python -m pip check
+          docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-image")" python -c "
+          import importlib.util
+          from pathlib import Path
+          from src.main import app
+          assert Path('/app/src/main.py').is_file()
+          assert Path('/app/deploy/hermes-mail/AGENTS.md').is_file()
+          assert Path('/app/alembic/versions').is_dir()
+          assert Path('/app/static/mail-workspace.js').is_file()
+          assert not any(Path('/app', p).exists() for p in ('tests', 'docs', '.github', 'openspec', 'src/ai', 'src/dot_reader', 'static/index.html', 'static/index.js', 'requirements-test.txt'))
+          assert not list(Path('/app').rglob('*mcp*')), 'MCP files in the panel image'
+          for name in ('mcp', 'tenacity', 'respx', 'pytest', 'pytest_asyncio', 'apscheduler', 'email_validator', 'multipart'):
+              assert importlib.util.find_spec(name) is None, name"
+          docker build --target test -q --iidfile "$RUNNER_TEMP/panel-test-image" .
+      - name: Run the packaged panel test suite without external network access
+        run: docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-test-image")"
+      - name: Check first-run wizard with disposable PostgreSQL and disabled mail
+        timeout-minutes: 6
+        env:
+          TEST_SETUP_DOCKER: "1"
+        run: python -m pytest -q tests/test_setup_env.py::test_fresh_compose_boot
+      - name: Exercise one-command Docker install, cancellation and repeated launch
+        timeout-minutes: 10
+        run: python scripts/smoke_docker_install.py
+      - name: Verify delivery, deletion, marks and scoped search on isolated mail servers
+        timeout-minutes: 5
+        run: python scripts/smoke_thread_delivery.py "$(cat "$RUNNER_TEMP/panel-test-image")"

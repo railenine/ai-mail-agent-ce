@@ -1,0 +1,21 @@
+# The owner selects the provider/model through the native Hermes picker.
+platform_toolsets:
+  api_server: []
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+sessions:
+  auto_prune: true
+  retention_days: 1
+  min_interval_hours: 1
+checkpoints:
+  enabled: false
+terminal:
+  cwd: /workspace
+display:
+  tool_progress: off
+
+auxiliary:
+  title_generation:
+    enabled: false
+    model_upgrade_enabled: false

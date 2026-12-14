@@ -1,0 +1,36 @@
+"""Main API router with all endpoints."""
+
+from fastapi import APIRouter
+from src.api import archive_trash, filing_filters, folder_threading, mail_marks, mail_search, message_trash, physical_folders
+from src.api import compose_attachments, compose_signature, recipient_suggestions, related_threads
+from src.api import folder_read, mail_chat_jobs, mail_settings, smart_filing
+
+from src.api import agent_folders, archive_assist, archive_move, compose, emails, tasks, threads, workspace, workspace_pdf, workspace_read
+
+api_router = APIRouter(prefix="/api")
+
+api_router.include_router(emails.router, prefix="/emails", tags=["emails"])
+api_router.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
+api_router.include_router(threads.router, prefix="/threads", tags=["threads"])
+api_router.include_router(compose.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_settings.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(compose_attachments.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(compose_signature.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(recipient_suggestions.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(workspace.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(folder_read.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(archive_trash.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(physical_folders.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(folder_threading.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(related_threads.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(filing_filters.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(smart_filing.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(archive_assist.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_chat_jobs.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(archive_move.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(workspace_read.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(message_trash.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_marks.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_search.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(workspace_pdf.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(agent_folders.router, prefix="/workspace", tags=["workspace"])
