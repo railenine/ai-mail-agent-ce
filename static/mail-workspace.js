@@ -802,6 +802,22 @@
   }
 
   let moveListRequest;
+  // A new reply can replace both the list key and the representative. Only
+  // follow a unique group that still contains the original local messages.
+  function expandedFolderRow(previous, rows) {
+    const archived = previous.archived;
+    const members = archived ? previous.localArchiveIds ?? [previous.archiveAnchor]
+      : previous.source.uids.split(',').filter(Boolean);
+    if (!members.length || (archived && !members.includes(previous.archiveAnchor))) return;
+    const candidates = rows.filter(row => {
+      const next = archived ? row.localArchiveIds : row.source.uids.split(',');
+      if (!next || next.length <= members.length) return false;
+      const ids = new Set(next);
+      return members.every(id => ids.has(id)) && (!archived || ids.has(row.archiveAnchor));
+    });
+    if (candidates.length === 1) return candidates[0];
+  }
+
   async function loadServerThreads(append = false, quiet = false, {
     reset = false, notifyOrder = true, moveRefresh = false, readerGeneration, refreshRepresentative = false,
   } = {}) {
@@ -937,8 +953,11 @@
         (!openThread.moveAnchor || !data.account_key || openThread.moveAnchor.account_key === data.account_key);
       // The next unread target may change, or the row may disappear altogether.
       // Preserve the reader after our write; a fresh row click uses the new target.
+      const expanded = quiet && !append && previous && sameValidity &&
+        openThread.archived === data.archived && openThread.readerAccount === readerAccount &&
+        expandedFolderRow(openThread, nextThreads);
       const nextRow = nextThreads.find(t => t.id === openThread?.id);
-      const keepReadLetter = quiet && previous && sameValidity && activeFilter === 'unread' &&
+      const keepReadLetter = !expanded && quiet && previous && sameValidity && activeFilter === 'unread' &&
         openThread.archived === data.archived && openThread.readInFilter && openThread.messages &&
         (!nextRow || ((data.archived || openThread.source.uids === nextRow.source.uids) &&
           (openThread.archiveAnchor !== nextRow.archiveAnchor || openThread.unreadUid !== nextRow.unreadUid)));
@@ -949,12 +968,18 @@
         else threads.push(openThread);
       }
       if (!append && !keepReadLetter && representativeView && representativeView.thread === openThread) {
-        const candidate = nextThreads.find(t => t.source.uids === openThread.source.uids);
+        const candidate = expanded || nextThreads.find(t => t.source.uids === openThread.source.uids);
+        const expected = representativeView.listRepresentative ?? representativeView;
         // A matching row ID is not enough: it comes from the group's MOVE UID, not its representative.
         sameValidity = sameLiveAccount && openThread.source.uid_validity === data.uid_validity && data.archived === false;
-        if (!sameValidity ||
-            candidate?.representative?.context !== representativeView.context ||
-            candidate?.representative?.uid !== representativeView.uid) {
+        if (expanded && candidate.representative &&
+            !openThread.source.uids.split(',').includes(String(candidate.representative.uid))) {
+          // Keep the exact body already on screen. History will verify its
+          // original UID and body context against the enlarged group.
+          representativeView.listRepresentative = candidate.representative;
+        } else if (!sameValidity ||
+            candidate?.representative?.context !== expected.context ||
+            candidate?.representative?.uid !== expected.uid) {
           stopRepresentative();
           mailViewing = undefined;
           sameValidity = false;
@@ -962,8 +987,25 @@
       }
       const same = (quiet || (moveRefresh && previous?.account_key === data.account_key &&
         previous?.liveOnly && previous.archived === data.archived)) && sameValidity && openThread.archived === data.archived &&
-        threads.find(t => t.id === openThread.id && t.source.uids === openThread.source.uids);
+        (expanded || threads.find(t => t.id === openThread.id && t.source.uids === openThread.source.uids));
       if (same && !keepReadLetter) {
+        if (expanded) {
+          selected = same.id;
+          openThread.readInFilter = false;
+          // A click awaiting the first body belongs to the old anchor, never
+          // to a reply received while that request was in flight.
+          if (explicitRead?.thread === openThread && !explicitRead.message) {
+            if (openThread.archiveAnchor) explicitRead.archiveId ??= openThread.archiveAnchor;
+            else if (!representativeView) explicitRead = undefined;
+          }
+          openThread.detailRequest?.controller.abort();
+          openThread.detailRequest = undefined;
+          if (groupPageRequest?.thread === openThread) {
+            groupPageRequest.controller.abort();
+            groupPageRequest = undefined;
+          }
+          if (representativeView?.thread === openThread) cancelRepresentativeHistory(representativeView);
+        }
         const segment = segments.find(segment => segment.rows.includes(same));
         segment.rows[segment.rows.indexOf(same)] = threads[threads.indexOf(same)] =
           Object.assign(openThread, {...same, messages: openThread.messages, nextUnreadRow: undefined});
@@ -971,7 +1013,7 @@
       if (!append && !same) {
         const priorUIDs = sameValidity ? new Set(openThread.source.uids.split(',').filter(Boolean)) : null;
         selected = priorUIDs && threads.find(t => t.id === openThread.id ||
-          t.source.uids.split(',').some(uid => priorUIDs.has(uid)))?.id;
+          (!openThread.archiveAnchor && t.source.uids.split(',').some(uid => priorUIDs.has(uid))))?.id;
       }
       const scanned = (append ? previousCount : 0) + data.scanned;
       serverPage = {path, q, liveOnly, filter: activeFilter, uid_validity: data.uid_validity, archived: data.archived,
@@ -994,6 +1036,7 @@
       if (append || keepReadLetter) {
         renderList(append);
       } else if ((quiet || moveRefresh) && same) {
+        if (expanded && representativeView?.thread === openThread) representativeView.selection = mailBodySelection(true);
         renderList();
         if (moveRefresh && openThread.detailRequest) {
           // A detail request started before this authoritative list may have
@@ -1004,7 +1047,8 @@
         if (moveRefresh && representativeView?.thread === openThread) cancelRepresentativeHistory(representativeView);
         detail = openLiveThread(openThread, {
             quiet: true, readerGeneration,
-            forceHistory: moveRefresh || (refreshRepresentative && !representativeView?.historyError),
+            forceDetail: Boolean(expanded),
+            forceHistory: Boolean(expanded) || moveRefresh || (refreshRepresentative && !representativeView?.historyError),
           });
       } else {
         detail = updateSelection();
@@ -1716,9 +1760,10 @@
   }
 
   function currentRepresentative(state) {
+    const expected = state.listRepresentative ?? state;
     return representativeView === state && current() === state.thread &&
-      mailBodySelection(true) === state.selection && state.thread.representative?.context === state.context &&
-      state.thread.representative.uid === state.uid;
+      mailBodySelection(true) === state.selection && state.thread.representative?.context === expected.context &&
+      state.thread.representative.uid === expected.uid;
   }
 
   function representativeLocation(state, item) {
@@ -1809,7 +1854,7 @@
     try {
       const item = await loadJSON('/api/workspace/folders/message-body', {
         signal: request.signal, cache: 'no-store',
-        headers: {'X-Mail-Body-Binding': thread.representative.binding},
+        headers: {'X-Mail-Body-Binding': state.listRepresentative ? state.binding : thread.representative.binding},
       });
       if (!currentRepresentative(state) || request.signal.aborted) return;
       if (!representativeLocation(state, item) || item.body_context !== state.context ||
@@ -2101,7 +2146,8 @@
     if (freshOrder || previous.length !== next.length) {
       // Membership changed: use the new order while retaining verified hydrated bodies.
       const earlier = new Map(paired.map((item, index) => [item, previous[index]]));
-      return next.map(item => (exactReader || item.bodyBinding) && earlier.has(item) ? merge(earlier.get(item), item) : item);
+      return next.map(item => earlier.has(item) && (exactReader || item.bodyBinding ||
+        (item.archiveId && earlier.get(item).archiveId === item.archiveId)) ? merge(earlier.get(item), item) : item);
     }
     let unmatched = 0;
     // Keep proven matches in order, but keep the old object and media only for unchanged content.
@@ -4752,7 +4798,7 @@
     mailAssistant.syncThread(assistantThread, assistantThreadKey(assistantThread));
     if (representativeView && !currentRepresentative(representativeView)) stopRepresentative();
     const fast = representativeView;
-    const anchor = keepScroll && fast && renderedMail?.thread === t && representativeScrollAnchor(reader);
+    const anchor = keepScroll && (fast || scroll > 0) && renderedMail?.thread === t && representativeScrollAnchor(reader);
     const focusedCardControl = fast && document.activeElement?.closest('[data-mail-index]') && document.activeElement;
     const title = fast?.title ?? t?.detailThreadSubject ?? t?.subject;
     reader.toggleAttribute('data-representative-reader', Boolean(fast));
@@ -4813,7 +4859,10 @@
          ? ordered.find(message => message.folderAnchor) : undefined) ?? ordered[0];
        const chooseUnread = filter === 'unread' && serverFolder && t.source?.path === serverFolder.path &&
          explicitRead?.thread === t && !explicitRead.message && !anchor?.unread;
-       const initialMessage = chooseUnread && ordered.find(m => m.unread && m.reportedFolder === t.source.path &&
+       const pendingArchive = explicitRead?.thread === t && explicitRead.archiveId;
+       const requested = pendingArchive && ordered.find(m => m.archiveId === pendingArchive);
+       if (pendingArchive && !requested) explicitRead = undefined;
+       const initialMessage = requested || chooseUnread && ordered.find(m => m.unread && m.reportedFolder === t.source.path &&
          (t.archived ? t.localArchiveIds?.includes(m.archiveId) : t.source.uids.split(',').includes(String(m.bodyUid)))) || anchor;
        const summaries = ordered.map(m => renderMessageSummary(m, t, title));
        const headers = ordered.map(renderMessageHeaders);
@@ -4821,8 +4870,10 @@
       const reversed = renderedMail?.thread === t && renderedMail.order !== readerOrder &&
         renderedMail.messages.length === ordered.length &&
         ordered.every((message, index) => message === renderedMail.messages[ordered.length - 1 - index]);
+      const added = renderedMail?.thread === t && ordered.length > renderedMail.messages.length &&
+        renderedMail.messages.some(message => ordered.includes(message));
         if (renderedMail?.thread === t && renderedMail.viewing === mailViewing &&
-           (fast || reversed || (renderedMail.messages.length === ordered.length && (t.archived !== true || !t.source ||
+           (fast || reversed || added || (renderedMail.messages.length === ordered.length && (t.archived !== true || !t.source ||
              ordered.every((m, i) => m.archiveId === renderedMail.messages[i].archiveId))))) {
         // Keep the cards connected: moving an iframe or replacing its card restarts its request.
         const messages = reader.querySelector('.messages');
@@ -4834,7 +4885,7 @@
           while (messages.nextSibling) messages.nextSibling.remove();
           messages.insertAdjacentHTML('afterend', after);
         }
-        const cards = fast || reversed
+        const cards = fast || reversed || added
           ? alignReaderCards(messages, ordered, summaries, headers, t, fast)
           : [...messages.querySelectorAll(':scope > [data-mail-index]')].map((card, index) => ({card, index, oldIndex: index}));
         cards.forEach(({card, index, oldIndex}) => {
@@ -5813,14 +5864,17 @@
     // A refreshed IMAP thread may acquire a new anchor but keeps its viewing if UIDs overlap.
     let continues = mailViewing?.scope === scope;
     if (continues && uids) {
-      continues = uids.some(uid => mailViewing.uids.includes(uid));
+      // Archived copies can have a new anchor UID, or no live UID at all.
+      continues = thread.archived && mailViewing.archiveAnchor && thread.localArchiveIds?.length
+        ? thread.localArchiveIds.includes(mailViewing.archiveAnchor)
+        : uids.some(uid => mailViewing.uids.includes(uid));
     } else if (continues && mailViewing.threadId !== thread.id) {
       // A passive local regroup may also replace the selected thread key. Wait for its messages.
       if (!thread.messages) return;
       continues = thread.messages.some(message => mailViewing.cards.has(message.viewingKey ?? message));
     }
     if (!continues) mailViewing = {scope, cards: new Map()};
-    Object.assign(mailViewing, {uids, threadId: thread.id});
+    Object.assign(mailViewing, {uids, threadId: thread.id, archiveAnchor: thread.archiveAnchor});
   }
 
   function shouldAutoLoadMailImages(card, message) {
@@ -7080,6 +7134,10 @@
     const row = event.target.closest('[data-thread]');
     if (!row) return;
     const index = threads.findIndex(t => t.id === row.dataset.thread);
+    if (representativeView?.listRepresentative && representativeView.thread === threads[index]) {
+      stopRepresentative();
+      mailViewing = undefined;
+    }
     if (index >= 0 && threads[index].nextUnreadRow) {
       threads[index] = threads[index].nextUnreadRow;
       mailViewing = undefined;

@@ -2,7 +2,7 @@ import asyncio
 import os
 import stat
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -246,13 +246,24 @@ async def test_private_move_store_modes_and_restrictive_owner_permissions(panel,
 
 async def test_execution_budget_stops_in_flight_move_and_never_starts_next(panel, monkeypatch):
     key, ids = await issue(panel)
-    monkeypatch.setattr(workspace_move, "CONFIRM_SECONDS", 0.1)
+    # Expire the real timeout during MOVE, regardless of how long SQLite took
+    # to reserve the first message before the request started.
+    budget = None
+
+    def capture_timeout(deadline):
+        nonlocal budget
+        budget = asyncio.timeout_at(deadline)
+        return budget
+
+    monkeypatch.setattr(workspace_move, "asyncio", Mock(wraps=asyncio, timeout_at=capture_timeout))
 
     async def slow_move(**kwargs):
+        budget.reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
 
     panel[1].move_message.side_effect = slow_move
-    result = await confirm(panel, key, [ids[0], ids[2]])
+    result = await asyncio.wait_for(confirm(panel, key, [ids[0], ids[2]]), timeout=5)
+    assert budget is not None and budget.expired()
     assert [r["status"] for r in result.json()["results"]] == ["unknown", "not_attempted"]
     panel[1].move_message.assert_awaited_once()
 

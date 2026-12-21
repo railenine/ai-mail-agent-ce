@@ -1,5 +1,6 @@
 """Identify the complete contents of pasted original messages from localized headers."""
 
+import html
 import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -26,6 +27,7 @@ _NAMES = {
 _ADDRESS = re.compile(r"[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+")
 _REQUIRED = {"from", "to", "subject", "date"}
 _NONSPACE = re.compile(r"\S")
+_PRESERVE_LINES = re.compile(r"white-space\s*:\s*(?:pre\b|break-spaces\b)", re.I)
 
 
 def header_fields(text):
@@ -42,6 +44,49 @@ def header_fields(text):
             return None
         fields[name] = match[2]
     return fields
+
+
+def _wrapped_header(mail, node):
+    """Word/Outlook wraps long values in the source but separates fields with br."""
+    if node.tag != "p" or node.stop - node.start > 512:
+        return None
+    if bisect_left(mail.visuals, node.start) != bisect_left(mail.visuals, node.stop):
+        return None
+    ancestor = node
+    while True:
+        if _PRESERVE_LINES.search(mail.parts[ancestor.start]):
+            return None
+        if ancestor.parent < 0:
+            break
+        ancestor = mail.nodes[ancestor.parent]
+    lines = [[]]
+    for token in mail.parts[node.start + 1:node.stop - 1]:
+        if token == "<br>":
+            lines.append([])
+        elif token.startswith("<"):
+            if not re.match(r"</?(?:span|a|b|strong|i|em)(?: |>)", token) or _PRESERVE_LINES.search(token):
+                return None
+        else:
+            lines[-1].append(html.unescape(token))
+    if len(lines) < 4:
+        return None
+    values = []
+    for parts in lines:
+        line = "".join(parts).strip()
+        if not line:
+            continue
+        if "\n" in line or "\r" in line:
+            name = re.split("[:：]", line, maxsplit=1)[0].strip().casefold()
+            if _NAMES.get(name) not in {"from", "to", "cc", "bcc"}:
+                return None
+            line = " ".join(line.splitlines())
+        values.append(line)
+    if values and re.fullmatch(r"Importance\s*:\s*(?:high|normal|low)", values[-1], re.I):
+        values.pop()
+    fields = header_fields("\n".join(values))
+    if fields and fields.keys() >= _REQUIRED and _ADDRESS.search(fields["from"]):
+        return fields
+    return None
 
 
 def _header_after(marker, siblings, sibling_starts, plain, initial=None):
@@ -190,6 +235,8 @@ def original_messages(mail, plain, attribution, signoff):
             markers[node.parent].append((node, None))
         elif label and (":" in label or "：" in label):
             fields = header_fields(label)
+            if fields is None and "@" in label:
+                fields = _wrapped_header(mail, node)
             if fields and next(iter(fields)) == "from" and _ADDRESS.search(fields["from"]):
                 markers[node.parent].append((node, fields))
     signatures = [node for node in mail.nodes if node.hint in {'moz-signature', 'gmail_signature'}]

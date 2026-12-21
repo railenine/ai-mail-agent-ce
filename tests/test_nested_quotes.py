@@ -31,6 +31,52 @@ def original(day, label, title="Proposal", sender="a@example.test", to="b@exampl
             f"收件人: {to}<br>主题: {title}</div><div>{label}</div></div>")
 
 
+def _wrapped_reply(day, *, tail=""):
+    return (
+        "<div><div><p><b>From:</b> <span>Sender\n"
+        "[mailto:<a href='mailto:a@example.test'>a@example.test</a>]<br>\n"
+        f"<b>Sent:</b> Monday, March {day}, 2026 2:30 PM<br>\n"
+        "<b>To:</b> Reader\n&lt;b@example.test&gt;; c@example.test<br>\n"
+        "<b>Cc:</b> Person One;\r\nPerson Two; d@example.test; Anoth\ner Person<br>\n"
+        f"<b>Subject:</b> RE: Delivery plan{tail}</span></p></div></div>"
+        f"<p>Previous reply {day}</p>"
+    )
+
+
+def test_source_wraps_inside_address_fields_preserve_complete_outlook_chain():
+    raw = "<div><p>Current answer</p><table><tr><td>Current price</td></tr></table>"
+    raw += "".join(_wrapped_reply(day) for day in (30, 23, 16))
+    raw += _wrapped_reply(9, tail="<br>\n<b>Importance:</b> High") + "</div>"
+    view = Levels(format_mail_html(raw).html)
+    assert view.depth["Current answer"] == view.depth["Current price"] == 0
+    assert len(view.controls) == 4
+    assert [view.depth[f"Previous reply {day}"] for day in (30, 23, 16, 9)] == [1, 2, 3, 4]
+
+
+def test_wrapped_header_requires_metadata_and_respects_visible_breaks():
+    header = _wrapped_reply(30)
+    for raw in (
+        header.replace("Sent:", "Notes:"),
+        header.replace("a@example.test", "Someone"),
+        header.replace("Person Two", "<br>Current answer"),
+        _wrapped_reply(30, tail="<br>Importance: Please review"),
+        _wrapped_reply(30, tail="<br>New answer"),
+        _wrapped_reply(30, tail="\nNew answer"),
+        '<div style="white-space:pre-wrap">' + header + '</div>',
+        header.replace("<span>", '<span style="white-space:pre-line">'),
+        "<table><tr><td>" + header + "</td></tr></table>",
+    ):
+        assert not Levels(format_mail_html(raw).html).controls
+
+
+def test_image_inside_wrapped_header_keeps_both_reader_modes_visible():
+    raw = _wrapped_reply(30).replace("Reader", 'Reader<img src="https://images.example.test/photo.png">')
+    view = format_mail_html(raw)
+    assert view.html_with_media
+    for markup in (view.html, view.html_with_media):
+        assert not Levels(markup).controls
+
+
 def test_adjacent_originals_form_a_real_tree_and_keep_their_contents():
     raw = "<p>Today</p>" + original(18, "Last reply", "Re: Proposal")
     raw += original(17, "Middle reply", "回复：Proposal") + original(16, "First reply")

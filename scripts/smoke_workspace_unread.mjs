@@ -84,7 +84,11 @@ const server = createServer(async (req, res) => {
         const includesReply = id === 300 && idleInbox.reply;
         const anchor = includesReply ? 303 : id;
         return {...message(anchor,anchor,'Письмо '+anchor), archive_id:live ? null : anchor,
-          uids:includesReply ? [300,303] : [id], archive_revision:'r'+anchor, unread:includesReply || id>300, message_count:includesReply ? 2 : 1};
+          // Archive rows expose only the anchor UID. Live rows expose the whole UID group.
+          uids:live && includesReply ? [300,303] : [anchor],
+          ...(live ? {representative_uid:anchor,body_binding:'body-'+anchor,body_context:'ctx-'+anchor}
+            : {archive_ids:includesReply ? [300,303] : [id]}),
+          archive_revision:live ? null : 'r'+anchor, unread:includesReply || id>300, message_count:includesReply ? 2 : 1};
       });
       return json({archived:!live, uid_validity:41, scanned:threads.length, total:threads.length, has_more:false, threads});
     }
@@ -112,10 +116,18 @@ const server = createServer(async (req, res) => {
   }
   if (pathname.endsWith('/archive/thread')) {
     const id = Number(searchParams.get('email_id'));
-    if (idleInbox) return json({messages:idleMessages(id === 303 ? 300 : id),archive_revision:'r'+id,partial:false});
+    if (idleInbox) {
+      const messages = idleMessages(id === 303 ? 300 : id).reverse();
+      if (id === 300 && idleInbox.hold) await new Promise(resolve=>{ idleInbox.release=resolve; });
+      return json({messages,archive_revision:'r'+id,partial:false});
+    }
     if (id===read.id) return json(incomplete);
     return json({messages:holdWrites ? [({101:retained,102:older,103:newer})[id]] :
       id === retained.id ? [elsewhere,retained] : [newer,older],partial:false});
+  }
+  if (idleInbox && pathname.endsWith('/folders/message-body')) {
+    const uid = Number(req.headers['x-mail-body-binding'].split('-')[1]);
+    return json(liveCard(idleMessages(uid === 303 ? 300 : uid).find(m=>m.uid===uid)));
   }
   if (pathname.endsWith('/folders/message-body') && req.headers['x-mail-body-binding']==='body-15') return json(liveCard(read));
   if (pathname.endsWith('/folders/messages')) {
@@ -123,8 +135,7 @@ const server = createServer(async (req, res) => {
       const target = ({12:older,13:newer})[searchParams.get('uids')];
       return json({messages:[liveCard(target)],partial:false});
     }
-    if (idleInbox) return json({messages:idleMessages(Number(searchParams.get('uids').split(',')[0]))
-      .map(m => ({...m,id:undefined,archive_id:null,mailbox_locations:[m.observed_location]})),partial:false});
+    if (idleInbox) return json({messages:idleMessages(Number(searchParams.get('uids').split(',')[0])).map(liveCard),partial:false});
     if (searchParams.get('uids').split(',').includes(String(read.uid))) return json({partial:true,messages:incomplete.messages.map(liveCard)});
     return json({messages:[elsewhere,newer,older],partial:false});
   }
@@ -349,8 +360,7 @@ try {
       const scroll = mobile ? 0 : await page.inspect('(()=>{const reader=document.querySelector("#reader");reader.scrollTop=180;return reader.scrollTop})()');
       if (!mobile) assert(scroll > 0);
 
-      // The fixture changes from outside the browser. All operations below
-      // only observe the DOM: no clicks, reloads or focus changes in the tab.
+      // Observe the two unrelated arrivals without interacting with the tab.
       idleInbox.latest = 301;
       for (const stream of streams) stream.write('event: sync\ndata: {"revision":"301"}\n\n');
       await until('New incoming letter appears on SSE',()=>hasRow(301));
@@ -366,14 +376,45 @@ try {
       assert(await page.inspect('document.querySelector("#listTitle").textContent.includes("Входящие")'));
       assert(await page.inspect('document.querySelector("#reader .letter")?.innerText.includes("Строка для чтения")'));
       if (!mobile) assert.equal(await page.inspect('document.querySelector("#reader").scrollTop'),scroll);
+      if (mobile) await click(row(300));
+      const position = await page.inspect(`(()=>{
+        const reader=document.querySelector('#reader');
+        reader.scrollTop=180;
+        return reader.querySelector('[open] > .letter').getBoundingClientRect().top;
+      })()`);
       idleInbox.reply = true;
       for (const stream of streams) stream.write('event: sync\ndata: '+JSON.stringify({revision:idleRevision()})+'\n\n');
       await until('Reply arrives inside the current conversation',()=>page.inspect('document.querySelector("#reader")?.textContent.includes("Автор нового ответа")'));
+      assert(await page.inspect(`document.querySelector('${row(303)}')?.getAttribute('aria-pressed')==='true'`));
+      assert(await page.inspect(`document.querySelector('#reader [open] > .letter')?.innerText.includes('Строка для чтения')`));
+      assert(Math.abs(await page.inspect(`document.querySelector('#reader [open] > .letter').getBoundingClientRect().top`)-position)<2,
+        'Incoming reply should not move the text being read');
       assert.deepEqual(writes, [], 'New incoming letters stay unread');
+      if (mobile) await click('[data-pane-target=list]');
+      await click(row(303));
+      await until('Clicking the updated row reads the reply',()=>writes.length>0);
+      assert.deepEqual(writes.map(item=>item.archive_id ?? item.read_binding),[mode==='server' ? 'bound-303' : 303]);
       assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
       console.log('PASS '+width+'px '+mode+': untouched Inbox, missed SSE, preserved reader and new reply in the current thread');
     } finally { idleInbox = undefined; await page.close(); }
   }
+  // A reply can arrive between the original click and the first body response.
+  idleInbox = {latest:300, probes:0, hold:true};
+  unread = new Set([300]);
+  writes = [];
+  const pending = await browser.page();
+  try {
+    const {until,click}=browserFormControls(pending,false);
+    await pending.navigate('http://127.0.0.1:'+port+'/');
+    await click('[data-thread="archive-300"]');
+    await until('First request held',()=>Boolean(idleInbox.release));
+    idleInbox.reply=true;
+    for (const stream of streams) stream.write('event: sync\ndata: '+JSON.stringify({revision:idleRevision()})+'\n\n');
+    await until('Original click processed',()=>writes.length>0);
+    assert.deepEqual(writes.map(item=>item.archive_id),[300]);
+    assert(await pending.inspect(`document.querySelector('#reader [open] > .letter')?.innerText.includes('Строка для чтения')`));
+    console.log('PASS delayed archive body: the original click cannot mark the incoming reply as read');
+  } finally { idleInbox.release?.(); await pending.close(); idleInbox=undefined; }
 } finally {
   await browser?.close();
   for (const stream of streams) stream.end();
