@@ -33,6 +33,10 @@ jobs:
         run: |
           python -m pip install -r requirements-test.txt
           python -m pip check
+      - name: Audit application and test dependencies
+        run: |
+          python scripts/check_panel_dependencies.py
+          python -m pytest -q scripts/test_panel_dependencies.py
       - name: Run tests
         env:
           TEST_SETUP_COMPOSE: "1"
@@ -74,17 +78,27 @@ jobs:
         run: |
           docker build -q --iidfile "$RUNNER_TEMP/panel-image" .
           docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-image")" python -m pip check
+          docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-image")" python -m pip list --disable-pip-version-check --format=json > "$RUNNER_TEMP/panel.json"
+          python scripts/check_panel_dependencies.py "$RUNNER_TEMP/panel.json"
           docker run --rm --network none "$(cat "$RUNNER_TEMP/panel-image")" python -c "
           import importlib.util
           from pathlib import Path
           from src.main import app
+          from uvicorn import Config
+          import asyncio
+          config = Config(app, log_config=None)
+          config.load()
+          config.setup_event_loop()
+          assert config.http_protocol_class.__name__ == 'HttpToolsProtocol'
+          assert type(asyncio.get_event_loop_policy()).__module__ == 'uvloop'
+          assert config.ws_protocol_class is None
           assert Path('/app/src/main.py').is_file()
           assert Path('/app/deploy/hermes-mail/AGENTS.md').is_file()
           assert Path('/app/alembic/versions').is_dir()
           assert Path('/app/static/mail-workspace.js').is_file()
-          assert not any(Path('/app', p).exists() for p in ('tests', 'docs', '.github', 'openspec', 'src/ai', 'src/dot_reader', 'static/index.html', 'static/index.js', 'requirements-test.txt'))
+          assert not any(Path('/app', p).exists() for p in ('tests', 'docs', '.github', 'openspec', 'src/ai', 'src/dot_reader', 'static/index.html', 'static/index.js', 'requirements-test.txt', 'constraints-test.txt'))
           assert not list(Path('/app').rglob('*mcp*')), 'MCP files in the panel image'
-          for name in ('mcp', 'tenacity', 'respx', 'pytest', 'pytest_asyncio', 'apscheduler', 'email_validator', 'multipart'):
+          for name in ('mcp', 'tenacity', 'respx', 'pytest', 'pytest_asyncio', 'watchfiles', 'websockets', 'yaml', 'apscheduler', 'email_validator', 'multipart'):
               assert importlib.util.find_spec(name) is None, name"
           docker build --target test -q --iidfile "$RUNNER_TEMP/panel-test-image" .
       - name: Run the packaged panel test suite without external network access
