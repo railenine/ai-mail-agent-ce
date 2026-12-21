@@ -2,7 +2,7 @@ FROM python:3.11-slim AS panel
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY LICENSE THIRD_PARTY_NOTICES.md alembic.ini ./
@@ -17,7 +17,7 @@ COPY deploy/hermes-mail/AGENTS.md deploy/hermes-mail/
 COPY scripts/index_attachment_indicators.py scripts/
 
 FROM panel AS test
-COPY requirements-test.txt .
+COPY requirements-test.txt constraints-test.txt ./
 RUN pip install --no-cache-dir -r requirements-test.txt && pip check
 COPY pytest.ini Dockerfile docker-compose.yml ./
 COPY scripts/bench_workspace_api.py scripts/smoke_compose.py scripts/setup_env.py scripts/
