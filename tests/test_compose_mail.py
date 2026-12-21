@@ -11,6 +11,7 @@ import pytest
 
 from src.mail import compose_service as compose
 from src.mail.folders import MailboxFolder
+from src.mail.html_preview import format_mail_html
 
 
 @pytest.fixture
@@ -79,6 +80,44 @@ async def test_second_reply_contains_history_from_verified_parent_and_clean_form
     assert "hidden@example.test" not in plain + rich and "tracking.invalid" not in rich
     assert "contents" not in plain + rich and not list(result.iter_attachments())
     assert result["In-Reply-To"] == "<first@test>" and "<source@test>" in result["References"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["new", "reply", "reply_all", "forward"])
+async def test_editor_breaks_survive_delivery_and_sent_preview(original, mode):
+    fields = await compose.load_source(None, {"archive_id": 1}, "reply")
+    fields.update(
+        mode=mode, attachment_ids=[],
+        body="Один\nДва\n\nТри\n\n\nЧетыре\n\n-- \nПодпись",
+        body_html="Один\r\n<b>Два\n\nТри</b>\n\n\nЧетыре<br><br>-- <br>Подпись",
+    )
+    raw, _ = await compose.prepare_outgoing(None, SimpleNamespace(**fields), "<lines@test>")
+    mime = BytesParser(policy=policy.default).parsebytes(raw)
+    plain = mime.get_body(preferencelist=("plain",)).get_content().replace("\r\n", "\n")
+    assert plain.startswith(fields["body"] + "\n")
+    sent = mime.get_body(preferencelist=("html",)).get_content()
+    expected = "Один<br><b>Два<br><br>Три</b><br><br><br>Четыре<br><br>-- <br>Подпись"
+    assert expected in sent
+    assert expected in format_mail_html(sent).html
+    assert ("<blockquote>" in sent) == (mode in {"reply", "reply_all"})
+
+
+def test_html_delivery_keeps_blank_blocks_links_and_original_quote_separate(original):
+    parent = EmailMessage()
+    parent.set_content("<p>Quoted\nsource</p>", subtype="html")
+    draft = SimpleNamespace(
+        subject="Subject", mode="reply", source={}, to=["a@example.test"], cc=[], bcc=[], attachment_ids=[],
+        body="A\n\nB\nC",
+        body_html=('A<div><br></div><div><a href="https://example.test/a?x=1&amp;y=2">B&#10;C</a></div>'
+                   '<a href="https://example.test/a\nb">broken</a>'),
+    )
+    mime, _, _ = compose._build_mime(draft, parent, "<lines@test>")
+    sent = mime.get_body(preferencelist=("html",)).get_content()
+    assert 'href="https://example.test/a?x=1&amp;y=2"' in sent
+    assert "B<br>C</a>" in sent
+    assert "https://example.test/a<br>" not in sent
+    assert "A<div><br></div><div>" in format_mail_html(sent).html
+    assert "<p>Quoted\nsource</p>" in sent.replace("\r\n", "\n")
 
 
 @pytest.fixture

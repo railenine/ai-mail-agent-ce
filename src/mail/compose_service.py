@@ -324,8 +324,22 @@ def clean_editor_html(value, *, quoted=False):
         tags.update({"blockquote", "pre", "table", "thead", "tbody", "tr", "th", "td"})
     return nh3.clean(value, tags=tags,
                      attributes={"a": {"href"}}, url_schemes={"http", "https"},
-                     attribute_filter=lambda tag, attr, val: val if val.lower().startswith(("http://", "https://")) else None,
+                     attribute_filter=lambda tag, attr, val: val if (
+                         val.lower().startswith(("http://", "https://")) and "\n" not in val and "\r" not in val
+                     ) else None,
                      link_rel="noopener noreferrer")
+
+
+def _delivery_html(value):
+    # The pre-wrap editor can mix literal newlines, divs and brs. After
+    # sanitization, the only user-controlled attribute (href) is single-line.
+    # Encode text breaks for clients that ignore CSS. Preserve authored blank
+    # blocks in our reader without changing how it compacts incoming quotes.
+    markup = clean_editor_html(value)
+    if not markup:
+        return markup
+    markup = re.sub(r"\r\n?|\n", "<br>", markup)
+    return f'<div style="white-space:pre-wrap">{markup}</div>'
 
 
 def text_as_html(text):
@@ -368,7 +382,7 @@ def _build_mime(draft, message, message_id):
     options = getattr(draft, "source", None) or {}
     rich_body = None
     if not options.get("plain_text"):
-        rich_body = clean_editor_html(stored_html) if stored_html is not None else _rich_body(plain_body)
+        rich_body = _delivery_html(stored_html) if stored_html is not None else _rich_body(plain_body)
     if draft.mode in {"reply", "reply_all"} and options.get("include_quote", True):
         # Quote the verified source, including its own quoted correspondence.
         # Other messages grouped in the folder may have different recipients.

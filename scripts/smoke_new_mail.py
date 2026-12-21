@@ -89,6 +89,7 @@ async def run(temp, chrome, node):
                     assert "Bold order" in mime.get_body(preferencelist=("plain",)).get_content()
                     rich = mime.get_body(preferencelist=("html",)).get_content()
                     assert "<b>Bold order</b>" in rich and "italic</i>" in rich
+                    assert "Line two<br><br>After blank" in rich
                     attachment, = mime.iter_attachments()
                     assert attachment.get_filename() == "Заказ.bin" and attachment.get_payload(decode=True) == sample
             finally:

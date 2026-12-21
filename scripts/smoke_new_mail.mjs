@@ -54,6 +54,17 @@ try {
       await page.command('Input.insertText', {text:' italic'});
       await click(card+' [data-command="italic"]');
       await page.command('Input.insertText', {text:' plain'});
+      const enter = async shift => {
+        for (const type of ['keyDown','keyUp']) {
+          await page.command('Input.dispatchKeyEvent', {type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13,
+            modifiers:shift ? 8 : 0, text:type==='keyDown' ? '\r' : ''});
+        }
+      };
+      await enter(false);
+      await page.command('Input.insertText', {text:'Line two'});
+      await enter(true);
+      await enter(true);
+      await page.command('Input.insertText', {text:'After blank'});
       const doc = await page.command('DOM.getDocument');
       const {nodeId} = await page.command('DOM.querySelector', {nodeId:doc.root.nodeId, selector:card+' input[type=file]'});
       await page.command('DOM.setFileInputFiles', {nodeId, files:['Заказ.bin','omit.txt'].map(f=>join(fixtures, f))});
@@ -87,6 +98,7 @@ try {
       await until('Stored file restored', () => visible(card+' [data-uploaded-file]'));
       assert.equal(await page.inspect(`document.querySelector('${editor} b, ${editor} strong')?.textContent`), 'Bold order');
       assert.equal(await page.inspect(`document.querySelector('${editor} i, ${editor} em')?.textContent`), ' italic');
+      assert(await page.inspect(`document.querySelector('${editor}').innerText.includes(' plain\\nLine two\\n\\nAfter blank')`));
       assert.equal(await page.inspect(`document.querySelector('${subject}').value`), 'Shipment '+width);
       assert.equal(await page.inspect("document.querySelectorAll('[data-uploaded-file]').length"), 1);
       assert(await page.inspect("document.querySelector('#newMailDialog').scrollWidth <= document.querySelector('#newMailDialog').clientWidth + 1"));
