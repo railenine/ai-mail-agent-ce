@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email import policy
@@ -77,6 +78,7 @@ async def test_archive_body_recipients_folder_retention_and_stable_pages(databas
 class SearchSession:
     def __init__(self):
         self.client = SimpleNamespace(protocol=SimpleNamespace(capabilities={"LITERAL+"}), uid_search=AsyncMock())
+        self._connection_lost = asyncio.Event()
         self.reader_identity_intact = True
         self.last_examine_uidnext = 100
         self.examine_reader_folder = AsyncMock(return_value=(88, 3))

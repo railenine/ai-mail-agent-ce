@@ -15,6 +15,7 @@ from src.api.workspace_read import read_slot
 from src.config import settings
 from src.db import ArchivedFolderMembership, Email, EmailMailbox, get_db
 from src.db.archive_models import ExcludedMailbox
+from src.mail.archive_guard import archive_folder_lock
 from src.mail.archive_workspace import archive_read_locations, workspace_archive
 from src.mail.events import mail_events
 from src.mail.imap_move import IMAPMoveError, listed_mailbox
@@ -139,6 +140,7 @@ async def apply(action: Confirmation, db: AsyncSession = Depends(get_db)):
         raise changed()
     path, until = action.path, claims["until"]
     async with read_slot():
+        archive_folder_lock.affect(path)
         snapshot = workspace_archive.current(db)
         synced = {}
         if action.source == "imap":

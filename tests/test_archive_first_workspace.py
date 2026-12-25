@@ -27,6 +27,7 @@ class FixtureMailbox:
         self.messages = {"INBOX": {}, "Filed": {}, "Empty": {}}
         self.epochs = dict.fromkeys(self.messages, 15)
         self.failed = None
+        self.reads = []
 
     def add(self, folder, uid, name, day, *, refs=(), unread=True, own_name=None, topic=None, receipt_day=None):
         message = EmailMessage(policy=policy.SMTP)
@@ -58,7 +59,16 @@ class FixtureMailbox:
             raise ConnectionError
         return self.epochs[self.selected], len(self.messages[self.selected])
 
+    async def archive_uid_flags(self, total):
+        self.reads.append(("flags", self.selected, total))
+        return {uid: h.unread for uid, (h, _) in self.messages[self.selected].items()}
+
+    async def browse_folder_uid_headers(self, uids):
+        self.reads.append(("headers", self.selected, tuple(uids)))
+        return [self.messages[self.selected][uid][0] for uid in uids]
+
     async def all_folder_headers(self, total):
+        self.reads.append(("full", self.selected, total))
         return [header for header, _ in self.messages[self.selected].values()]
 
     async def fetch_folder_messages_full(self, uids):
@@ -109,6 +119,133 @@ async def panel(tmp_path, monkeypatch):
             yield mail, sync, state, http, calls, engine
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_incremental_scan_matches_full_without_reloading_known_headers(panel):
+    mail, sync, state, _, _, _ = panel
+    mail.add("INBOX", 1, "original", 1)
+    mail.add("INBOX", 2, "duplicate", 2, own_name="original")
+    h, raw = mail.messages["INBOX"][2]
+    mail.messages["INBOX"][2] = replace(h, sent_at=h.received_at), raw
+    await sync()
+    first = state.snapshot.index
+    assert ("full", "INBOX", 2) in mail.reads
+    mail.reads.clear()
+    await sync()
+    assert first is state.snapshot.index
+    assert [r for r in mail.reads if r[1] == "INBOX"] == [("flags", "INBOX", 2)]
+    # Same size, new UID and a changed Seen flag. Preserve the real Date
+    # and Message-ID for the original stored under a sha256 key.
+    del mail.messages["INBOX"][1]
+    mail.messages["INBOX"][2] = replace(h, sent_at=h.received_at, unread=False), raw
+    mail.add("INBOX", 5, "reply", 3, refs=("original",))
+    mail.reads.clear()
+    await sync()
+    assert [r for r in mail.reads if r[1] == "INBOX"] == [
+        ("flags", "INBOX", 2), ("headers", "INBOX", (5,))]
+    quick = state.snapshot
+    assert set(quick.index.live_uids["INBOX"]) == {2, 5}
+    assert quick.coverage["INBOX"].unread == 1
+    assert h.received_at in quick.index.sent_dates.values()
+    state.invalidate()
+    del mail._archive_headers
+    await sync()
+    full = state.snapshot
+    assert full.coverage == quick.coverage
+    assert full.index.own_ids == quick.index.own_ids
+    assert full.index.sent_dates == quick.index.sent_dates
+    assert full.index.groups == quick.index.groups
+    assert full.index.unread == quick.index.unread
+    mail.epochs["INBOX"] += 1
+    mail.reads.clear()
+    await sync()
+    assert ("full", "INBOX", 2) in mail.reads
+    assert state.snapshot.coverage["INBOX"].validity == 16
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["flags", "new", "unstable", "account"])
+async def test_archive_rechecks_on_unknown_identity_or_partial_read(panel, monkeypatch, cause):
+    mail, sync, state, _, _, _ = panel
+    mail.add("INBOX", 1, "original", 1)
+    await sync()
+    mail.reads.clear()
+    mail.add("INBOX", 2, "new", 2)
+    if cause == "account":
+        monkeypatch.setattr(mail, "username", "other@example.test", raising=False)
+    if cause == "flags":
+        async def partial(total):
+            return {1: False}
+        mail.archive_uid_flags = partial
+    if cause == "new":
+        async def missing(uids):
+            return []
+        mail.browse_folder_uid_headers = missing
+    if cause == "unstable":
+        mail.archive_selection_intact = False
+    await sync()
+    assert ("full", "INBOX", 2) in mail.reads
+    assert state.snapshot.coverage["INBOX"].unread == 2
+    assert set(state.snapshot.index.live_uids["INBOX"]) == {1, 2}
+
+
+@pytest.mark.asyncio
+async def test_partial_flags_then_failed_full_scan_keeps_live_links(panel, monkeypatch):
+    from sqlalchemy import select
+    mail, sync, state, _, _, engine = panel
+    mail.add("INBOX", 1, "one", 1)
+    mail.add("INBOX", 2, "two", 2)
+    mail.add("Filed", 3, "elsewhere", 3)
+    await sync()
+    del mail.messages["Filed"]
+    previous = state.snapshot
+
+    async def partial(total):
+        return {1: False}
+
+    async def incomplete(total):
+        return [mail.messages["INBOX"][1][0]] if total else []
+
+    with monkeypatch.context() as m:
+        m.setattr(mail, "archive_uid_flags", partial)
+        m.setattr(mail, "all_folder_headers", incomplete)
+        await sync()
+        assert archive.archive_status["errors"] == 1
+        assert state.snapshot is previous
+        async with async_sessionmaker(engine)() as db:
+            assert set(await db.scalars(select(archive.EmailMailbox.uid))) == {1, 2, 3}
+    mail.reads.clear()
+    await sync()
+    assert ("full", "INBOX", 2) in mail.reads
+    assert archive.archive_status["errors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_epoch_change_during_new_original_aborts_import(panel, tmp_path, monkeypatch):
+    from sqlalchemy import select
+    mail, sync, state, _, _, engine = panel
+    mail.add("INBOX", 1, "original", 1)
+    await sync()
+    previous = state.snapshot
+    mail.add("INBOX", 2, "new", 2)
+    fetch = mail.fetch_folder_messages_full
+
+    async def invalidated(uids):
+        rows = await fetch(uids)
+        mail.archive_selection_changed = True
+        return rows
+
+    with monkeypatch.context() as m:
+        m.setattr(mail, "archive_selection_changed", False, raising=False)
+        m.setattr(mail, "fetch_folder_messages_full", invalidated)
+        await sync()
+        assert state.snapshot is previous
+        assert len(list(tmp_path.rglob("*.eml"))) == 1
+        async with async_sessionmaker(engine)() as db:
+            assert list(await db.scalars(select(archive.EmailMailbox.uid))) == [1]
+    await sync()
+    assert set(state.snapshot.index.live_uids["INBOX"]) == {1, 2}
 
 
 @pytest.mark.asyncio

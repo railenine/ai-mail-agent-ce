@@ -17,6 +17,7 @@ from src.config import settings
 from src.db import ArchivedFolderMembership, Email, EmailMailbox, get_db
 from src.db.archive_models import ExcludedMailbox
 from src.mail.message_marks import account_key
+from src.mail.archive_guard import ArchiveLock
 from src.mail.archive import archive_folder_lock
 from src.mail.archive_workspace import workspace_archive
 from src.mail.events import mail_events
@@ -63,6 +64,7 @@ async def finish_archive_read(sessions, email_id, card):
         mail_events.changed()
         return
     async with archive_folder_lock, sessions() as db:
+        archive_folder_lock.affect(card.folder.path)
         link = await db.scalar(select(EmailMailbox).where(
             EmailMailbox.email_id == email_id, EmailMailbox.folder == card.folder.path,
             EmailMailbox.uid_validity == card.uid_validity, EmailMailbox.uid == card.uid))
@@ -198,8 +200,13 @@ async def mark_opened_message(action: ArchiveRead | LiveRead, request: Request, 
         snapshot = workspace_archive.current(db)
         if isinstance(action, LiveRead):
             # The account or selector lifetime may have changed during the scan.
-            status = await mark_live(verified_card(action), db, snapshot)
+            card = verified_card(action)
+            if isinstance(archive_folder_lock, ArchiveLock):
+                archive_folder_lock.affect(card.folder.path)
+            status = await mark_live(card, db, snapshot)
         else:
+            if action.folder and isinstance(archive_folder_lock, ArchiveLock):
+                archive_folder_lock.affect(action.folder)
             defer = background is not None and request.headers.get("prefer") == "respond-async"
             status = await mark_archive(action, db, snapshot, background if defer else None)
     return {"is_read": True, "imap": status}

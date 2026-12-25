@@ -174,13 +174,12 @@ class _PlainHTML(HTMLParser):
 
 
 def _message_ids(message) -> tuple[str | None, tuple[str, ...]]:
-    own = _MESSAGE_ID.search(str(message.get("Message-ID", "")))
-    identifiers = tuple(dict.fromkeys(
-        item
-        for header in ("References", "In-Reply-To", "Message-ID")
-        for item in _MESSAGE_ID.findall(str(message.get(header, "")))
-    ))
-    return own[0] if own else None, identifiers
+    # EmailPolicy parses structured headers on every get(), even on the
+    # same message. Reuse the parsed IDs without changing reference order.
+    own = _MESSAGE_ID.findall(str(message.get("Message-ID", "")))
+    refs = _MESSAGE_ID.findall(str(message.get("References", "")))
+    replies = _MESSAGE_ID.findall(str(message.get("In-Reply-To", "")))
+    return own[0] if own else None, tuple(dict.fromkeys((*refs, *replies, *own)))
 
 
 def _is_unread(attrs):
@@ -189,9 +188,14 @@ def _is_unread(attrs):
 
 
 def parse_folder_headers(lines) -> list[FolderHeader]:
+    return parse_header_literals(_fetch_literals(lines))
+
+
+def parse_header_literals(literals) -> list[FolderHeader]:
     headers = {}
-    for uid, attrs, raw in _fetch_literals(lines):
-        message = BytesParser(policy=policy.default).parsebytes(raw, headersonly=True)
+    parser = BytesParser(policy=policy.default)
+    for uid, attrs, raw in literals:
+        message = parser.parsebytes(raw, headersonly=True)
         own_id, identifiers = _message_ids(message)
         headers[uid] = FolderHeader(
             uid=uid, subject=str(message.get("Subject", "")).strip() or "(Без темы)",

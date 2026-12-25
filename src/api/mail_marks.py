@@ -47,6 +47,7 @@ async def set_live_mark(change: Change, db: AsyncSession = Depends(get_db)):
     # Check the displayed account, exact wire folder, epoch and UID before binding
     # local state. No IMAP flag, body or read state is changed by marking a message.
     async with archive_folder_lock:
+        archive_folder_lock.affect(card.folder.path)
         try:
             async with workspace.imap_session() as client:
                 _, folders = await client.list_reader_folders(discover_move=False)

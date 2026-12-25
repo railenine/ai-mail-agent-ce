@@ -128,7 +128,7 @@ location / {
 
 ```sh
 python3 -I scripts/verify_update.py --fingerprint
-python3 -I scripts/verify_update.py ../download/ai-mail-agent-community-0.1.3.zip 0.1.3 --stage ../mail-next
+python3 -I scripts/verify_update.py ../download/ai-mail-agent-community-0.2.0.zip 0.2.0 --stage ../mail-next
 ```
 
 Без `--stage ../mail-next` команда только проверяет архив. С этим параметром файлы записываются в новый каталог после проверки подписи, точной версии, имени файла, SHA-256 и структуры ZIP. При запуске из установки дополнительно проверяется порядок версий. У отдельной копии скрипта нет сведений о текущей установке, поэтому самостоятельно сверь целевую версию с `/health`. При любой ошибке остановись. Утилита не скачивает код, не переносит секреты и не перезапускает сервисы.

@@ -19,7 +19,7 @@ from sqlalchemy import select
 from src.config import settings
 from src.api.workspace_reader import LiveCard, issue_read_selector
 from src.db import AsyncSessionLocal, Email, init_db
-from src.mail.archive import sync_imap_archive
+from src.mail.archive import archive_status, sync_imap_archive
 from src.mail.archive_workspace import workspace_archive
 from src.mail.imap_client import IMAPClient
 from src.main import app
@@ -52,8 +52,9 @@ def upload_payload(mode):
     return bytes(range(256)) * (4097 if mode == "new" else 1) + mode.encode()
 
 
-async def scan():
-    client = IMAPClient(settings.imap_host, settings.imap_port, settings.imap_user, settings.imap_password)
+async def scan(client=None):
+    if client is None:
+        client = IMAPClient(settings.imap_host, settings.imap_port, settings.imap_user, settings.imap_password)
     try:
         await client.connect(select_mailbox=False)
         async with AsyncSessionLocal() as db:
@@ -64,7 +65,7 @@ async def scan():
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.environ.get("TEST_THREAD_DELIVERY") != "1", reason="requires disposable TLS SMTP and IMAP")
-async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_copy():
+async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_copy(monkeypatch):
     assert settings.imap_host == settings.smtp_host == "127.0.0.1"
     assert settings.mail_storage_path == "/tmp/mail" and not settings.database_use_postgres
     await init_db()
@@ -82,7 +83,20 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
         mail.login("smoke", settings.imap_password)
         assert mail.create("Sent")[0] == "OK"
         assert mail.append("INBOX", None, None, original.as_bytes(policy=policy.SMTP))[0] == "OK"
-    await scan()
+    # Reconnect the same worker, as in production. A stable second scan
+    # must actually use UID FLAGS, not silently fall back to full headers.
+    scanner = IMAPClient(settings.imap_host, settings.imap_port, settings.imap_user, settings.imap_password)
+    await scan(scanner)
+    with monkeypatch.context() as warm:
+        full = scanner.all_folder_headers
+
+        async def no_known_headers(total):
+            assert not total, "Unexpected full read on a stable mailbox"
+            return await full(total)
+
+        warm.setattr(scanner, "all_folder_headers", no_known_headers)
+        await scan(scanner)
+        assert archive_status["state"] == "ready"
     async with AsyncSessionLocal() as db:
         anchor = (await db.scalars(select(Email.id))).one()
         snapshot = workspace_archive.current(db)
@@ -154,7 +168,7 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
         origin = {"path": "INBOX", "email_id": anchor}
         before_scan = await client.get(thread_url, params=origin)
         assert before_scan.is_success, before_scan.text
-        await scan()
+        await scan(scanner)
         conversation = await client.get(thread_url, params=origin)
         assert conversation.is_success, conversation.text
         identifiers = [item["message_id"] for item in conversation.json()["messages"]]

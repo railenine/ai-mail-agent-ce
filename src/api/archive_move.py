@@ -109,6 +109,7 @@ async def move_archive_message(email_id: Annotated[int, Field(gt=0, le=2_147_483
                                change: ArchiveMove, request: Request, db: AsyncSession = Depends(get_db)):
     wakeup = getattr(request.app.state, "archive_wakeup", None)
     async with workspace_move.archive_move_slot():
+        workspace_move.archive_folder_lock.affect(change.source_folder, change.destination_folder)
         result = await move_membership(
             db, email_id, change, allow_archive_only=getattr(request.state, "panel_cookie_authenticated", False),
             wakeup=wakeup,

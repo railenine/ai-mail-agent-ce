@@ -2873,6 +2873,22 @@
       .filter(block => block.value || block.attribution);
   }
 
+  // Lay out long plain-text letters in groups of complete lines. Keep each
+  // newline and URL intact for copy, find-in-page and the linkifier.
+  function plainTextMarkup(value) {
+    if (value.length < 65536 || !CSS.supports('content-visibility','auto') ||
+        !CSS.supports('contain-intrinsic-block-size','auto 96lh')) return text(value);
+    const pieces = [];
+    let start = 0;
+    for (let i=0, lines=0; i<value.length; i++) {
+      if (value[i] !== '\n' || ++lines < 96 || value[i+1] === '\n') continue;
+      pieces.push('<span data-text-lines="'+lines+'">'+text(value.slice(start,i+1))+'</span>');
+      start = i+1;
+      lines = 0;
+    }
+    return pieces.join('') + text(value.slice(start));
+  }
+
   function renderPlainHistory(blocks) {
     const html = [], levels = [];
     for (const block of blocks) {
@@ -2886,7 +2902,7 @@
         levels.push(block.depth);
         html.push('<details class="quote"'+(collapse.quotes ? '' : ' open')+'><summary>'+text(block.attribution || 'Цитата предыдущих писем')+'</summary>');
       }
-      if (block.value) html.push('<div class="letter-body">'+text(block.value)+'</div>');
+      if (block.value) html.push('<div class="letter-body">'+plainTextMarkup(block.value)+'</div>');
     }
     return html.join('')+'</details>'.repeat(levels.length);
   }
@@ -3387,6 +3403,12 @@
     }
     for (const root of card.querySelectorAll('.letter-body:not([data-linked]), [data-mail-content]:not([data-linked])')) {
       root.dataset.linked = '1';
+      if (root.classList.contains('letter-body')) for (const piece of root.children) {
+        if (!piece.dataset.textLines) continue;
+        piece.style.display = 'block';
+        piece.style.contentVisibility = 'auto';
+        piece.style.containIntrinsicBlockSize = 'auto '+piece.dataset.textLines+'lh';
+      }
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) {
@@ -6733,34 +6755,57 @@
   // On phones the folder pane is off screen. A stationary hold opens the
   // same destination picker as Shift+M, without opening or reading the mail.
   const moveList = byId('rows');
-  let hold;
+  let hold, suppressHoldClickUntil = 0;
   function cancelMoveHold() {
     clearTimeout(hold?.timer);
+    hold?.events.abort();
     hold = undefined;
   }
   moveList.addEventListener('touchstart', event => {
     cancelMoveHold();
+    suppressHoldClickUntil = 0;
     if (!narrowWorkspace.matches || event.touches.length !== 1) return;
     const row = event.target.closest('[data-thread]');
     const anchor = availableMoveAnchor(row);
     if (!anchor) return;
     const {clientX: x, clientY: y} = event.touches[0];
-    hold = {row, x, y, timer: setTimeout(() => {
-      if (availableMoveAnchor(row) !== anchor || !narrowWorkspace.matches) return cancelMoveHold();
+    const key = moveSourceKey(anchor), threadId = row.dataset.thread;
+    // Touch events keep their original target even if a refresh detaches it.
+    // Observe the gesture there so the next tap in the dialog is independent.
+    const events = new AbortController();
+    const options = {signal:events.signal, passive:false};
+    event.target.addEventListener('touchend', finishMoveHold, options);
+    event.target.addEventListener('touchcancel', cancelMoveHold, options);
+    event.target.addEventListener('touchmove', trackMoveHold, {signal:events.signal, passive:true});
+    hold = {row, x, y, events, timer: setTimeout(() => {
+      // Sync may have replaced the row. The gesture must never turn into
+      // a tap on another message, even if the original disappeared.
       hold.opened = true;
-      openMoveDialog(anchor, row);
+      if (!narrowWorkspace.matches) return;
+      const current = [...moveList.querySelectorAll('[data-thread]')].find(
+        item => item.dataset.thread === threadId);
+      const source = availableMoveAnchor(current);
+      if (source && moveSourceKey(source) === key) openMoveDialog(source, current);
     }, 460)};
   }, {passive: true});
-  moveList.addEventListener('touchmove', event => {
+  function trackMoveHold(event) {
     if (!hold || hold.opened) return;
     const touch = event.touches[0];
     if (!touch || Math.hypot(touch.clientX - hold.x, touch.clientY - hold.y) > 9) cancelMoveHold();
-  }, {passive: true});
-  moveList.addEventListener('touchcancel', cancelMoveHold);
-  moveList.addEventListener('touchend', event => {
-    if (hold?.opened && event.cancelable) event.preventDefault();
+  }
+  function finishMoveHold(event) {
+    if (hold?.opened) {
+      suppressHoldClickUntil = performance.now() + 700;
+      if (event.cancelable) event.preventDefault();
+    }
     cancelMoveHold();
-  }, {passive: false});
+  }
+  moveList.addEventListener('click', event => {
+    if (performance.now() >= suppressHoldClickUntil ||
+        !(event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   moveList.addEventListener('contextmenu', event => {
     if (hold?.row.contains(event.target)) event.preventDefault();
   });

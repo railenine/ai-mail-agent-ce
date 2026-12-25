@@ -248,6 +248,11 @@ async function phoneHold(page) {
   await touch('touchEnd');
   assert(!await visible('#moveDialog[open]'),'Scrolling does not open the picker');
   await touch('touchStart',point);
+  await page.inspect(`(() => {
+    const item = document.querySelector('${row}');
+    item.replaceWith(item.cloneNode(true));
+    return true;
+  })()`);
   await until('Stationary hold opens folder picker', () => visible('#moveDialog[open] #moveDestination'));
   await touch('touchEnd');
   assert.deepEqual(writes,[]);
