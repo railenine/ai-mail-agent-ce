@@ -180,9 +180,10 @@ async function exercise(browser, port, width) {
   }
   async function filter(value) {
     await list();
-    if (!await visible('[data-filter="'+value+'"]')) await click('.list-menu > summary');
+    await click('.list-menu > summary');
+    await click('#listShowFilters');
     await click('[data-filter="'+value+'"]');
-    if (await visible('[data-filter="'+value+'"]')) await click('.list-menu > summary');
+    assert(!await visible('#listShowFilters'));
   }
   async function badge(selector,name) {
     await until('Visible badge '+selector+' '+name, () => visible(mark(selector,name)));
@@ -192,8 +193,6 @@ async function exercise(browser, port, width) {
     reset();
     await page.command('Emulation.setDeviceMetricsOverride',{width,height:mobile ? 844 : 900,deviceScaleFactor:1,mobile});
     await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
-    // The test only consents to the synthetic draft discard confirmation.
-    await page.command('Page.addScriptToEvaluateOnNewDocument',{source:"window.confirm = text => text === 'Удалить этот черновик с сервера?';"});
     await page.navigate(url); await list();
     for (const state of ['todo','in_progress','done']) await badge(mainRow,state);
     assert.equal(await page.inspect(`new Set([...document.querySelectorAll('${mainRow} [data-mark]')].map(e=>getComputedStyle(e).color)).size`),3,'Distinct task badge colors');
@@ -233,9 +232,11 @@ async function exercise(browser, port, width) {
     await page.navigate(url); await list(); await badge(mainRow,'draft');
     await openReader();
     await click('[data-draft-id="draft-reply_all"] [aria-label="Удалить черновик"]');
+    await click('dialog[open]:has(#composeConfirmTitle) .danger');
     await until('First draft discarded', () => fixture.drafts.size === 1);
     await list(); await badge(mainRow,'draft'); await openReader();
     await click('[data-draft-id="draft-reply"] [aria-label="Удалить черновик"]');
+    await click('dialog[open]:has(#composeConfirmTitle) .danger');
     await until('Last server draft discarded', () => !fixture.drafts.size);
     await list();
     await until('Draft marker cleared', async () => await visible(mainRow) && !await visible(mark(mainRow,'draft')));

@@ -58,11 +58,15 @@ for (const [route, file, type] of [
   ['/', 'design/mail-workspace.html', 'text/html; charset=utf-8'],
   ['/static/mail-reading-layout.js', 'static/mail-reading-layout.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.css', 'static/mail-settings.css', 'text/css; charset=utf-8'],
+  ['/static/mail-settings-navigation.js', 'static/mail-settings-navigation.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.js', 'static/mail-settings.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings-compose.js', 'static/mail-settings-compose.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings-server.js', 'static/mail-settings-server.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.js', 'static/mail-theme.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.css', 'static/mail-theme.css', 'text/css; charset=utf-8'],
+  ['/static/mail-redesign.css', 'static/mail-redesign.css', 'text/css; charset=utf-8'],
+  ['/static/mail-bird.svg', 'static/mail-bird.svg', 'image/svg+xml; charset=utf-8'],
+  ['/static/hermes-core.svg', 'static/hermes-core.svg', 'image/svg+xml; charset=utf-8'],
   ['/static/mail-reading.css', 'static/mail-reading.css', 'text/css; charset=utf-8'],
   ['/static/mail-assistant.js', 'static/mail-assistant.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-compose.js', 'static/mail-compose.js', 'text/javascript'],
@@ -860,16 +864,17 @@ try {
 
   const mailRequests = () => requests.filter(request => request.pathname.startsWith(api)).length;
   const themeState = () => evaluate(`[document.documentElement.dataset.theme, localStorage.getItem('mail.theme'),
-    document.getElementById('themeToggle').getAttribute('aria-pressed')]`);
+    String(document.getElementById('settingsTheme').value === 'light')]`);
   const toggleTheme = async () => {
     assert(await evaluate(`(() => {
       document.querySelector('#mailSettingsButton').click();
       document.querySelector('[data-settings-nav="appearance"]').click();
-      const button = document.querySelector('#mailSettingsDialog[open] #themeToggle');
+      const button = document.querySelector('#mailSettingsDialog[open] #settingsTheme');
       button.scrollIntoView({block: 'center', behavior: 'instant'});
       const box = button.getBoundingClientRect();
       if (!button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) return false;
-      button.click();
+      button.value = button.value === 'light' ? 'dark' : 'light';
+      button.dispatchEvent(new Event('change', {bubbles:true}));
       document.querySelector('#mailSettingsClose').click();
       return true;
     })()`), 'Theme toggle must be reachable in appearance settings');
@@ -894,6 +899,8 @@ try {
   const hasAccountMenu = () => evaluate(`Boolean(document.querySelector('.mast details, .mast [data-icon="more"]'))`);
   assert.equal(await hasAccountMenu(), false, 'Phone omits the account menu');
   await send('Emulation.clearDeviceMetricsOverride');
+  await until('Desktop columns restored before measuring the selected message', () =>
+    evaluate('innerWidth > 700 && document.querySelector("#reader").getBoundingClientRect().left > 0'));
   assert.equal(await hasAccountMenu(), false, 'Desktop omits the account menu');
   assert.equal(mailRequests(), readsBeforeTheme, 'Switching themes does not request mail');
 

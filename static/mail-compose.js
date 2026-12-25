@@ -21,6 +21,7 @@ const mailCompose = (() => {
   const records = new Map(), openings = new Map(), discarded = new Set();
   const dialog = document.getElementById('newMailDialog'), content = document.getElementById('newMailContent');
   let newMailView = 0, currentNewId = null;
+  let sourceText = new Map();
   let timeline, order, assist, reveal, sources = new Map(), visibleCopies = [], signature, lookupSequence = 0, ownerGeneration = 0;
   const keyOf = source => JSON.stringify(source);
 
@@ -45,6 +46,44 @@ const mailCompose = (() => {
     el.type = 'button';
     el.addEventListener('click', fn);
     return el;
+  }
+  const minimize = document.getElementById('newMailClose'), removeDraft = document.getElementById('newMailDiscard');
+  function icon(name) {
+    const span = node('span');
+    span.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
+    return span;
+  }
+  function inWindow(rec) {
+    return dialog?.open && currentNewId === rec.dto.id;
+  }
+  function confirmEdit(rec, title, explanation, accept, destructive = false) {
+    const box = node('dialog', 'compose-quick-dialog'), form = node('form', 'form');
+    form.method = 'dialog';
+    const heading = node('h2', '', title);
+    heading.id = 'composeConfirmTitle';
+    box.setAttribute('aria-labelledby', heading.id);
+    const cancel = button('Отмена', () => box.close());
+    cancel.autofocus = true;
+    const ok = button(accept, () => box.close('yes'));
+    ok.classList.add(destructive ? 'danger' : 'primary');
+    const actions = node('footer');
+    actions.append(cancel, ok);
+    const header = node('header', 'dialog-heading');
+    const dismiss = button('', () => cancel.click());
+    dismiss.className = 'dialog-close';
+    dismiss.title = 'Закрыть';
+    dismiss.setAttribute('aria-label', dismiss.title);
+    header.append(heading, dismiss);
+    form.append(header, node('p', '', explanation), actions);
+    box.append(form);
+    document.body.append(box);
+    return new Promise(resolve => {
+      box.addEventListener('close', () => {
+        box.remove();
+        resolve(box.returnValue === 'yes' && records.get(rec.dto.id) === rec && rec.el.isConnected && !rec.busy);
+      }, {once: true});
+      box.showModal();
+    });
   }
   async function api(path, method = 'GET', body, file) {
     const response = await fetch('/api/workspace/compose/' + path, {method, cache: 'no-store',
@@ -91,11 +130,27 @@ const mailCompose = (() => {
       awaitArchiveCopy(rec);
     }, copyRefreshDelays[attempt]);
   }
+  function sourceControls(rec) {
+    const source = JSON.parse(rec.key);
+    if (source?.archive_id) rec.el.dataset.anchor = String(source.archive_id);
+    else delete rec.el.dataset.anchor;
+    const available = sources.has(rec.key);
+    rec.origin.hidden = rec.dto.mode === 'new' || !available;
+    rec.help.hidden = !available || !assist || !rec.el.dataset.anchor || rec.fields.disabled;
+    rec.release.hidden = !available || rec.dto.mode === 'new' || rec.dto.status !== 'copy_pending' ||
+      Boolean(rec.dto.detached) || rec.dto.error === 'copy_in_progress';
+  }
   function place(rec) {
-    if (rec.dto.mode === 'new') {
-      if (dialog?.open && currentNewId === rec.dto.id && rec.el.parentElement !== content) content.replaceChildren(rec.el);
+    const separate = inWindow(rec);
+    rec.header.hidden = separate;
+    sourceControls(rec);
+    if (!rec.origin.hidden) rec.origin.textContent = 'К исходному письму · ' + (sources.get(rec.key) || 'Открыть');
+    if (separate) {
+      if (rec.el.parentElement !== content) content.replaceChildren(rec.el);
+      paint(rec);
       return;
     }
+    if (rec.dto.mode === 'new') return;
     if (!timeline || !sources.has(rec.key)) { rec.el.remove(); return; }
     if (rec.dto.status === 'sent' && rec.dto.message_id && rec.dto.sent_folder &&
         visibleCopies.some(copy => copy.messageId === rec.dto.message_id && copy.folders.includes(rec.dto.sent_folder))) {
@@ -106,7 +161,6 @@ const mailCompose = (() => {
       return;
     }
     if (rec.dto.status === 'sent' && rec.dto.message_id && rec.dto.sent_folder) awaitArchiveCopy(rec);
-    rec.origin.textContent = 'Исходное письмо · ' + (sources.get(rec.key) || 'Открыть');
     const newest = order === 'newest';
     const siblings = [...timeline.children].filter(child => !child.matches('.compose-card, [data-compose-notice]'));
     const edge = newest ? siblings[0] : siblings.at(-1);
@@ -190,16 +244,29 @@ const mailCompose = (() => {
     if (receipt) {
       rec.previewSubject.textContent = rec.subject.value || 'Без темы';
       const to = rec.addresses.to.get();
-      rec.previewTo.textContent = to.length ? 'Кому: ' + to.join(', ') : '';
-      rec.previewBody.textContent = rec.plainText || '';
+      const cc = rec.addresses.cc.get();
+      rec.previewTo.textContent = [to.length ? 'Кому: ' + to.join(', ') : '',
+        cc.length ? 'Копия: ' + cc.join(', ') : ''].filter(Boolean).join(' · ');
+      rec.previewBody.textContent = rec.plainText + forwardTail(rec);
+      const names = [...(rec.dto.uploaded_files || []), ...(rec.dto.attachments || []).filter(file => rec.selected.has(file.id))];
+      rec.previewFiles.textContent = names.map(file => file.name).join(' · ');
     }
     rec.el.dataset.delivery = status;
     rec.title.textContent = (receipt ? 'Исходящее письмо' : 'Черновик') + (rec.dto.mode === 'new' ? '' : ' · ' + titles[rec.dto.mode]);
     const locked = Boolean(rec.busy || rec.unconfirmed) || status !== 'draft';
     rec.fields.disabled = locked;
-    rec.body.contentEditable = locked ? 'false' : rec.dto.plain_text ? 'plaintext-only' : 'true';
+    rec.pickButton.disabled = locked || Boolean(rec.conflict);
+    rec.help.disabled = Boolean(rec.conflict);
+    rec.plainButton.setAttribute('aria-pressed', String(rec.plain));
+    for (const control of rec.toolbar.querySelectorAll('button:not(.compose-plain)')) control.disabled = rec.plain;
+    if (inWindow(rec)) {
+      document.getElementById('newMailTitle').textContent = receipt ? 'Исходящее письмо' : titles[rec.dto.mode];
+      removeDraft.hidden = receipt;
+      removeDraft.disabled = Boolean(rec.busy || rec.conflict || rec.unconfirmed);
+    }
+    rec.body.contentEditable = locked ? 'false' : rec.plain ? 'plaintext-only' : 'true';
     rec.body.setAttribute('aria-readonly', String(locked));
-    rec.pickButton.hidden = status !== 'draft';
+    rec.pickButton.hidden = receipt;
     rec.send.disabled = locked || Boolean(rec.conflict || rec.unconfirmed);
     rec.send.hidden = receipt;
     rec.discard.hidden = receipt;
@@ -213,9 +280,11 @@ const mailCompose = (() => {
     rec.retryCopy.hidden = status !== 'copy_pending' || rec.dto.error === 'copy_in_progress';
     rec.retryCopy.textContent = rec.dto.error === 'copy_unconfirmed' ? 'Проверить копию' : 'Сохранить копию ещё раз';
     rec.retryCopy.disabled = Boolean(rec.busy || rec.unconfirmed);
-    rec.release.hidden = rec.dto.mode === 'new' || status !== 'copy_pending' || Boolean(rec.dto.detached) || rec.dto.error === 'copy_in_progress';
+    sourceControls(rec);
     rec.release.disabled = Boolean(rec.busy || rec.unconfirmed);
-    rec.help.hidden = !assist || !rec.el.dataset.anchor || locked;
+    rec.status.classList.toggle('is-error', Boolean(rec.error));
+    rec.status.dataset.error = String(Boolean(rec.error));
+    rec.send.lastChild.textContent = rec.dto.error && status === 'draft' ? 'Повторить отправку' : 'Отправить';
     rec.status.classList.toggle('is-sending', Boolean(preparing || trackable(rec)) && !rec.error);
     rec.status.textContent = rec.error || rec.fileProgress || (preparing ? 'Отправляется…' :
       rec.checkSend ? 'Проверяем результат отправки…' :
@@ -230,11 +299,41 @@ const mailCompose = (() => {
     if (!rec.conflict) rec.timer = setTimeout(() => save(rec), 450);
     paint(rec);
   }
+  const forwardMarker = '\n\n---------- Пересылаемое письмо ----------\n';
+  function forwardTail(rec) {
+    return rec.forward && !rec.forward.hidden ? forwardMarker + rec.forwardText.value : '';
+  }
+  function escapedLines(text) {
+    const block = node('div', '', text);
+    return block.innerHTML.replace(/\r\n?|\n/g, '<br>');
+  }
+  function loadBody(rec, dto) {
+    const text = dto.body || '', html = dto.body_html ?? null;
+    if (rec.forward) {
+      // Only separate an exact text suffix. Rich or manually restructured originals
+      // remain editable in place, without synthesizing or duplicating a quote.
+      rec.forward.hidden = true;
+      const start = text.indexOf(forwardMarker);
+      if (start >= 0) {
+        const tail = escapedLines(text.slice(start));
+        const normalized = node('div');
+        normalized.innerHTML = html || '';
+        const rich = normalized.innerHTML;
+        if (rec.plain || html === null || rich.endsWith(tail)) {
+          rec.forward.hidden = false;
+          rec.forwardText.value = text.slice(start + forwardMarker.length);
+          setBody(rec, text.slice(0, start), html === null ? null : rich.slice(0, -tail.length));
+          return;
+        }
+      }
+    }
+    setBody(rec, text, html);
+  }
   function payload(rec) {
     const addresses = {};
     for (const [field, control] of Object.entries(rec.addresses)) addresses[field] = control.get();
-    return {...addresses, subject: rec.subject.value, body: rec.plainText,
-      body_html: rec.dto.plain_text ? null : rec.body.innerHTML, attachment_ids: [...rec.selected]};
+    return {...addresses, subject: rec.subject.value, body: rec.plainText + forwardTail(rec),
+      plain_text: rec.plain, body_html: rec.plain ? null : rec.body.innerHTML + escapedLines(forwardTail(rec)), attachment_ids: [...rec.selected]};
   }
   function save(rec) {
     clearTimeout(rec.timer);
@@ -375,7 +474,7 @@ const mailCompose = (() => {
       row.dataset.uploadedFile = file.id;
       const size = file.size < 1024 ? file.size + ' Б' : file.size < 1024 * 1024
         ? Math.ceil(file.size / 1024) + ' КБ' : (file.size / (1024 * 1024)).toLocaleString('ru', {maximumFractionDigits: 1}) + ' МБ';
-      row.append(node('span', 'compose-file-name', file.name), node('small', 'compose-file-size', size));
+      row.append(icon('clip'), node('span', 'compose-file-name', file.name), node('small', 'compose-file-size', size));
       if (rec.dto.status === 'draft') {
         const remove = button('×', () => changeFiles(rec, [], file));
         remove.setAttribute('aria-label', 'Убрать вложение ' + file.name);
@@ -390,14 +489,17 @@ const mailCompose = (() => {
     rec.picker = node('input');
     rec.picker.type = 'file'; rec.picker.multiple = true; rec.picker.hidden = true;
     rec.picker.setAttribute('aria-label', 'Выбрать файлы');
-    rec.pickButton = button('Прикрепить файлы', () => rec.picker.click());
+    rec.pickButton = button('', () => rec.picker.click());
+    rec.pickButton.title = 'Прикрепить файлы';
+    rec.pickButton.setAttribute('aria-label', rec.pickButton.title);
+    rec.pickButton.append(icon('clip'));
     rec.pickButton.classList.add('compose-file-action');
     rec.picker.addEventListener('change', () => {
       const files = Array.from(rec.picker.files);
       rec.picker.value = '';
       if (files.length) changeFiles(rec, files);
     });
-    box.append(rec.uploaded, rec.picker, rec.pickButton);
+    box.append(rec.uploaded, rec.picker);
     return box;
   }
   async function changeFiles(rec, files, removeFile) {
@@ -432,7 +534,7 @@ const mailCompose = (() => {
   }
   function setBody(rec, text, html = null) {
     rec.plainText = text;
-    if (!rec.dto.plain_text && html !== null) rec.body.innerHTML = html; // Sanitized draft or editor snapshot.
+    if (!rec.plain && html !== null) rec.body.innerHTML = html; // Sanitized draft or editor snapshot.
     else rec.body.innerText = text;
   }
   function toolbarState(rec) {
@@ -451,15 +553,54 @@ const mailCompose = (() => {
       }
     }
     if (command === 'link') {
-      const url = window.prompt('Адрес ссылки (https://)')?.trim();
-      if (!/^https?:\/\/[^\s]+$/i.test(url || '')) return;
+      rec.linkRange = selection.rangeCount && rec.body.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null;
+      rec.link.hidden = false;
+      rec.url.value = '';
+      rec.url.setCustomValidity('');
+      rec.url.focus();
+      return;
+    }
+    document.execCommand(command);
+    toolbarState(rec);
+  }
+  function linkEntry(rec) {
+    const row = node('div', 'compose-link');
+    row.hidden = true;
+    const input = rec.url = node('input');
+    input.type = 'url';
+    input.placeholder = 'https://';
+    input.setAttribute('aria-label', 'Адрес ссылки');
+    function finish(insert) {
+      const url = input.value.trim();
+      if (insert && (!/^https?:\/\/[^\s]+$/i.test(url) || !input.validity.valid)) {
+        input.setCustomValidity('Введите ссылку с https:// или http://');
+        input.reportValidity();
+        return;
+      }
+      row.hidden = true;
+      rec.body.focus();
+      const selection = window.getSelection();
+      if (rec.linkRange && rec.body.contains(rec.linkRange.commonAncestorContainer)) {
+        selection.removeAllRanges();
+        selection.addRange(rec.linkRange);
+      }
+      if (!insert || rec.plain || !rec.body.contains(selection.anchorNode)) return;
       if (selection.isCollapsed) {
         const link = node('a', '', url);
         link.href = url;
         document.execCommand('insertHTML', false, link.outerHTML);
       } else document.execCommand('createLink', false, url);
-    } else document.execCommand(command);
-    toolbarState(rec);
+    }
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.addEventListener('keydown', event => {
+      if (!event.isComposing && ['Enter','Escape'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(event.key === 'Enter');
+      }
+    });
+    row.append(input, button('Вставить', () => finish(true)), button('Отмена', () => finish(false)));
+    return row;
   }
   document.addEventListener('selectionchange', () => {
     const selection = window.getSelection();
@@ -473,13 +614,16 @@ const mailCompose = (() => {
   function build(rec) {
     const {el, dto} = rec;
     el.dataset.draftId = dto.id;
-    const source = JSON.parse(rec.key);
-    if (source?.archive_id) el.dataset.anchor = String(source.archive_id);
-    const header = node('header');
+    const header = rec.header = node('header');
     rec.title = node('strong');
-    rec.discard = button('×', () => discard(rec));
+    rec.discard = button('', () => discard(rec));
+    rec.discard.append(icon('trash'));
     rec.discard.setAttribute('aria-label', 'Удалить черновик');
-    rec.origin = button('Исходное письмо', () => reveal?.(rec.key));
+    rec.discard.title = 'Удалить черновик';
+    rec.discard.classList.add('compose-discard');
+    rec.origin = button('К исходному письму', async () => {
+      if (!inWindow(rec) || await closeNewMail()) reveal?.(rec.key);
+    });
     rec.origin.classList.add('compose-origin');
     rec.origin.hidden = dto.mode === 'new';
     header.append(rec.title);
@@ -487,10 +631,22 @@ const mailCompose = (() => {
     rec.fields = node('fieldset');
     rec.fields.setAttribute('aria-label', 'Редактор письма');
     for (const [field, label] of [['to', 'Кому'], ['cc', 'Копия'], ['bcc', 'Скрытая копия']]) {
-      rec.fields.append(addressRow(rec, field, label));
+      const row = addressRow(rec, field, label);
+      if (field === 'bcc') {
+        rec.bccRow = row;
+        rec.bccToggle = button('Скрытая копия', () => {
+          rec.bccToggle.hidden = true;
+          row.hidden = false;
+          rec.addresses.bcc.input.focus();
+        });
+        rec.bccToggle.classList.add('compose-bcc');
+        rec.fields.append(rec.bccToggle);
+      }
+      rec.fields.append(row);
     }
     const subjectLabel = node('label', 'compose-subject', 'Тема');
     rec.subject = node('input');
+    rec.subject.placeholder = 'Тема письма';
     rec.subject.addEventListener('input', () => changed(rec));
     subjectLabel.append(rec.subject);
     const toolbar = rec.toolbar = node('div', 'compose-format');
@@ -499,14 +655,37 @@ const mailCompose = (() => {
       control.addEventListener('mousedown', event => event.preventDefault());
       if (mode !== 'link') { control.dataset.command = mode; control.setAttribute('aria-pressed', 'false'); }
       control.title = title; control.setAttribute('aria-label', title);
+      if (mode === 'link' || mode === 'insertUnorderedList') {
+        control.replaceChildren(icon(mode === 'link' ? 'link' : 'list'));
+      }
       toolbar.append(control);
     }
+    rec.plainButton = button('Простой текст', async () => {
+      if (!rec.plain && rec.body.querySelector('a,b,i,em,strong,ul,ol,u,span[style]') &&
+          !await confirmEdit(rec, 'Перейти на простой текст?', 'Сохранятся текст и переносы строк. Стили и ссылки будут удалены.', 'Перейти')) return;
+      if (rec.dto.status !== 'draft' || rec.busy) return;
+      rec.plain = !rec.plain;
+      rec.previous = undefined;
+      rec.compare.hidden = true;
+      rec.link.hidden = true;
+      rec.range = null;
+      setBody(rec, rec.plainText);
+      changed(rec);
+      rec.body.focus();
+    });
+    rec.plainButton.classList.add('compose-plain');
+    toolbar.append(rec.plainButton);
+    rec.link = linkEntry(rec);
     rec.body = node('div', 'compose-editor');
     rec.body.contentEditable = dto.plain_text ? 'plaintext-only' : 'true';
     rec.body.setAttribute('role', 'textbox');
     rec.body.setAttribute('aria-multiline', 'true');
     rec.body.setAttribute('aria-label', 'Текст письма');
-    rec.body.addEventListener('input', () => { rec.plainText = rec.body.innerText; changed(rec); });
+    rec.body.addEventListener('input', () => {
+      rec.plainText = rec.body.innerText;
+      rec.compare.hidden = true;
+      changed(rec);
+    });
     rec.body.addEventListener('paste', event => {
       event.preventDefault();
       document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
@@ -514,28 +693,50 @@ const mailCompose = (() => {
     rec.body.addEventListener('drop', event => event.preventDefault());
     rec.files = node('div', 'compose-files');
     rec.fields.append(subjectLabel);
-    if (!dto.plain_text) rec.fields.append(toolbar);
-    rec.fields.append(rec.body, rec.files, attachmentPicker(rec));
+    rec.fields.append(toolbar, rec.link, rec.body);
     if (['reply', 'reply_all'].includes(dto.mode)) {
-      rec.fields.append(node('small', 'compose-quote-note', dto.include_quote === false
-        ? 'Ответ без цитаты исходного письма.'
-        : 'Исходное письмо с историей будет процитировано под ответом.'));
+      if (dto.include_quote === false) rec.fields.append(node('small', 'compose-quote-note', 'Ответ без цитаты исходного письма.'));
+      else {
+        const history = node('details', 'compose-history');
+        const preview = node('div');
+        history.append(node('summary', '', 'История ответа'), preview);
+        history.addEventListener('toggle', () => {
+          preview.textContent = history.open ? (sourceText.get(rec.key)?.() ||
+            'Исходное письмо с историей будет процитировано под ответом.') : '';
+        });
+        rec.fields.append(history);
+      }
     }
+    rec.compare = node('section', 'compose-compare');
+    rec.compare.hidden = true;
+    if (dto.mode === 'forward') {
+      rec.forward = node('details', 'compose-history');
+      rec.forward.open = true;
+      rec.forwardText = node('textarea');
+      rec.forwardText.setAttribute('aria-label', 'Текст пересылаемого письма');
+      rec.forwardText.addEventListener('input', () => changed(rec));
+      rec.forward.append(node('summary', '', 'Пересылаемое письмо'), rec.forwardText);
+      rec.fields.append(rec.forward);
+    }
+    rec.fields.append(rec.files, attachmentPicker(rec), rec.compare);
     rec.status = node('small', 'compose-status');
     rec.status.setAttribute('role', 'status');
     rec.preview = node('div', 'compose-outgoing');
     rec.previewSubject = node('strong');
     rec.previewTo = node('small');
     rec.previewBody = node('p');
-    rec.preview.append(rec.previewSubject, rec.previewTo, rec.previewBody);
+    rec.previewFiles = node('small');
+    rec.preview.append(rec.previewSubject, rec.previewTo, rec.previewBody, rec.previewFiles);
     const footer = node('footer');
     rec.send = button('Отправить', () => deliver(rec, false));
     rec.send.classList.add('primary');
     rec.send.dataset.composeSend = '';
-    rec.undo = button('Отменить замену Hermes', () => {
-      if (rec.body.innerHTML !== rec.previous.suggestion && !window.confirm('Вернуть текст до замены, включая последующие правки?')) return;
+    rec.send.prepend(icon('send'));
+    rec.undo = button('Вернуть мой текст', async () => {
+      if (rec.body.innerHTML !== rec.previous.suggestion && !await confirmEdit(rec, 'Вернуть мой текст?', 'Правки после вставки варианта Hermes будут потеряны.', 'Вернуть текст')) return;
       setBody(rec, rec.previous.text, rec.previous.html);
       rec.previous = undefined;
+      rec.compare.hidden = true;
       changed(rec);
     });
     rec.reload = button('Загрузить состояние', () => refresh(rec));
@@ -545,21 +746,32 @@ const mailCompose = (() => {
     rec.release.dataset.composeRelease = '';
     rec.ack = button('Закрыть после проверки', () => acknowledge(rec));
     rec.retrySave = button('Повторить сохранение', () => save(rec));
-    rec.help = button('Помощь с ответом', () => assist?.(Number(rec.el.dataset.anchor), dto.id));
-    footer.append(rec.send, rec.help, rec.undo, rec.retrySave, rec.reload, rec.ack, rec.retryCopy, rec.release);
-    if (dto.mode === 'new') {
-      rec.discard.textContent = 'Удалить черновик';
-      footer.append(rec.discard);
-    }
+    rec.help = button('Hermes', async () => {
+      if (!inWindow(rec) || await closeNewMail()) assist?.(Number(rec.el.dataset.anchor), dto.id);
+    });
+    rec.help.classList.add('compose-help');
+    rec.help.title = 'Подготовить ответ с Hermes';
+    const mark = node('img');
+    mark.width = mark.height = 16;
+    mark.alt = '';
+    mark.src = '/static/hermes-core.svg';
+    rec.help.prepend(mark);
+    rec.undo.dataset.composeUndo = '';
+    footer.append(rec.send, rec.pickButton, rec.help, rec.undo, rec.retrySave, rec.reload, rec.ack, rec.retryCopy, rec.release);
     el.append(header, rec.origin, rec.fields, rec.preview, rec.status, footer);
   }
   function hydrate(rec, dto) {
     const previousStatus = rec.dto.status;
     const wasDraft = previousStatus === 'draft';
-    const wasVisible = dto.mode === 'new' ? dialog?.open && currentNewId === dto.id : sources.has(rec.key);
+    const wasVisible = inWindow(rec) || sources.has(rec.key);
+    rec.plain = Boolean(dto.plain_text);
+    rec.bccRow.hidden = !dto.bcc?.length;
+    rec.bccToggle.hidden = !rec.bccRow.hidden;
+    rec.compare.hidden = rec.link.hidden = true;
+    rec.previous = undefined;
     rec.dto = dto;
     rec.subject.value = dto.subject || '';
-    setBody(rec, dto.body || '', dto.body_html ?? null);
+    loadBody(rec, dto);
     for (const field of Object.keys(rec.addresses)) rec.addresses[field].set(dto[field] || []);
     rec.selected = new Set(dto.attachment_ids || []);
     showUploadedFiles(rec);
@@ -593,7 +805,7 @@ const mailCompose = (() => {
     }
   }
   async function refresh(rec) {
-    if (rec.busy || (rec.dirty && !confirm('Заменить местные изменения серверной версией?'))) return;
+    if (rec.busy || (rec.dirty && !await confirmEdit(rec, 'Загрузить версию с сервера?', 'Несохранённые изменения в этом окне будут потеряны.', 'Загрузить'))) return;
     rec.busy = 'refresh'; paint(rec);
     try { hydrate(rec, await api(encodeURIComponent(rec.dto.id))); }
     catch (error) { rec.error = error.message; }
@@ -624,7 +836,9 @@ const mailCompose = (() => {
     } finally { rec.busy = rec.submitting = false; paint(rec); pollDelivery(rec); }
   }
   async function discard(rec) {
-    if (rec.busy || rec.dto.status !== 'draft' || !window.confirm('Удалить этот черновик с сервера?')) return;
+    if (rec.busy || rec.dto.status !== 'draft' || !await confirmEdit(rec, 'Удалить черновик?',
+      'Черновик и прикреплённые к нему файлы будут удалены с сервера. Это действие нельзя отменить.', 'Удалить', true)) return;
+    if (rec.dto.status !== 'draft' || rec.unconfirmed || rec.conflict) return;
     rec.busy = 'discard'; paint(rec);
     clearTimeout(rec.timer);
     try {
@@ -635,13 +849,13 @@ const mailCompose = (() => {
       records.delete(rec.dto.id);
       rec.el.remove();
       notifyDraftChange(rec);
-      if (rec.dto.mode === 'new' && currentNewId === rec.dto.id) dialog.close();
+      if (inWindow(rec)) dialog.close();
     } catch (error) { rec.error = error.message; rec.conflict = error.status === 409; }
     finally { rec.busy = false; paint(rec); }
   }
   async function acknowledge(rec) {
     if (rec.busy || rec.dto.status !== 'unknown' || rec.unconfirmed) return;
-    if (!window.confirm('Вы проверили «Отправленные» или уточнили у получателя, пришло ли письмо? Закрыть попытку без повторной отправки?')) return;
+    if (!await confirmEdit(rec, 'Закрыть попытку отправки?', 'Сначала проверьте «Отправленные» или уточните у получателя, пришло ли письмо. Повторной отправки не будет.', 'Закрыть попытку') || rec.dto.status !== 'unknown') return;
     rec.busy = 'ack'; paint(rec);
     try {
       hydrate(rec, await api(encodeURIComponent(rec.dto.id) + '/acknowledge-unknown', 'POST', {version: rec.dto.version}));
@@ -650,13 +864,16 @@ const mailCompose = (() => {
   }
   async function releaseCopy(rec) {
     if (rec.busy || rec.unconfirmed || rec.dto.status !== 'copy_pending' || rec.dto.detached) return;
-    if (!window.confirm('Письмо уже отправлено. Начать отдельный черновик? Сохранить копию предыдущего письма можно будет позже.')) return;
+    if (!await confirmEdit(rec, 'Начать отдельный черновик?', 'Письмо уже отправлено. Сохранить его копию можно будет позже.', 'Начать') || rec.dto.status !== 'copy_pending') return;
     rec.busy = 'release'; paint(rec);
     try {
       const dto = await api(encodeURIComponent(rec.dto.id) + '/release-copy', 'POST', {version: rec.dto.version});
       if (rec.generation !== ownerGeneration) return;
       hydrate(rec, dto);
-      if (dto.detached) await open(JSON.parse(rec.key), dto.mode);
+      if (dto.detached && sources.has(rec.key)) {
+        if (inWindow(rec)) dialog.close();
+        await open(JSON.parse(rec.key), dto.mode);
+      }
     } catch (error) { rec.unconfirmed = true; rec.error = error.message + ' Обновите состояние.'; }
     finally { rec.busy = false; paint(rec); }
   }
@@ -670,7 +887,7 @@ const mailCompose = (() => {
         if (seq !== lookupSequence) return;
         const returned = new Set(drafts.map(draft => draft.id));
         for (const [rec, version, tick] of known) {
-          if (!returned.has(rec.dto.id) && rec.dto.version === version && rec.tick === tick && !rec.busy && !rec.dirty &&
+          if (!inWindow(rec) && !returned.has(rec.dto.id) && rec.dto.version === version && rec.tick === tick && !rec.busy && !rec.dirty &&
               !receiptIds.includes(rec.dto.id) && !trackable(rec)) {
             records.delete(rec.dto.id);
             rec.el.remove();
@@ -690,6 +907,7 @@ const mailCompose = (() => {
     timeline = container; order = nextOrder; assist = help; reveal = revealOriginal; visibleCopies = copies;
     const unique = new Map(items.map(item => [keyOf(item.source), item.source]));
     sources = new Map(items.map(item => [keyOf(item.source), item.label]));
+    sourceText = new Map(items.map(item => [keyOf(item.source), item.preview]));
     const next = JSON.stringify([...unique.keys()].sort());
     if (next !== signature) {
       signature = next;
@@ -737,18 +955,51 @@ const mailCompose = (() => {
     }
     const rec = existing || await open(source, 'reply');
     if (!rec || rec.dto.status !== 'draft' || rec.busy || rec.conflict) return;
-    const suffix = rec.plainText.match(/\n\n-- ?\n[\s\S]*$/)?.[0] || '';
-    if (rec.plainText.slice(0, rec.plainText.length - suffix.length) && !window.confirm('Заменить текст черновика предложением Hermes?')) return;
-    rec.previous = {text: rec.plainText, html: rec.body.innerHTML};
-    setBody(rec, text + suffix);
-    rec.previous.suggestion = rec.body.innerHTML;
-    changed(rec);
-    rec.body.focus();
-    return save(rec);
+    const signatureAt = rec.plainText.search(/\n\n-- ?\n/);
+    const forwardAt = rec.dto.mode === 'forward' ? rec.plainText.indexOf(forwardMarker) : -1;
+    const end = Math.min(...[signatureAt, forwardAt, rec.plainText.length].filter(value => value >= 0));
+    const suffix = rec.plainText.slice(end);
+    const manual = rec.plainText.slice(0, rec.plainText.length - suffix.length);
+    function use(value) {
+      if (records.get(rec.dto.id) !== rec || rec.busy || rec.dto.status !== 'draft' || rec.conflict || !value.trim()) return;
+      rec.previous = {text: rec.plainText, html: rec.body.innerHTML};
+      setBody(rec, value + suffix);
+      rec.previous.suggestion = rec.body.innerHTML;
+      rec.compare.hidden = true;
+      rec.compare.replaceChildren();
+      changed(rec);
+      rec.body.focus();
+      return save(rec);
+    }
+    if (!manual.trim() && !rec.body.querySelector('a,img')) return use(text);
+    const original = node('textarea'), variant = node('textarea');
+    original.readOnly = true;
+    original.value = manual;
+    variant.value = text;
+    const before = node('label', '', 'Ваш текст'), after = node('label', '', 'Вариант Hermes');
+    before.append(original);
+    after.append(variant);
+    const actions = node('div');
+    const insert = button('Вставить вариант', () => use(variant.value));
+    insert.classList.add('primary');
+    variant.addEventListener('input', () => insert.disabled = !variant.value.trim());
+    actions.append(insert, button('Закрыть сравнение', () => {
+      rec.compare.hidden = true;
+      rec.compare.replaceChildren();
+      rec.body.focus();
+    }));
+    rec.compare.replaceChildren(node('strong', '', 'Сравнение с Hermes'), before, after, actions);
+    rec.compare.hidden = false;
+    rec.compare.scrollIntoView({block: 'nearest'});
+    variant.focus({preventScroll: true});
   }
   function displayNewMail(title) {
     currentNewId = null;
     document.getElementById('newMailTitle').textContent = title;
+    removeDraft.hidden = true;
+    minimize.textContent = '×';
+    minimize.title = 'Закрыть окно';
+    minimize.setAttribute('aria-label', minimize.title);
     document.querySelectorAll('details.list-menu[open]').forEach(menu => menu.open = false);
     if (!dialog.open) dialog.showModal();
     return ++newMailView;
@@ -768,21 +1019,24 @@ const mailCompose = (() => {
       });
       if (view !== newMailView || !dialog.open) return;
       currentNewId = dto.id;
-      const rec = mount(dto, keyOf(null));
+      minimize.textContent = '−';
+      minimize.title = 'Свернуть письмо';
+      minimize.setAttribute('aria-label', minimize.title);
+      const rec = mount(dto, records.get(dto.id)?.key ?? keyOf(dto.source ?? null));
       (id ? rec.body : rec.addresses.to.input).focus({preventScroll: true});
     } catch (error) {
       if (view === newMailView && dialog.open) newMailNotice(error.message, () => standalone(id, requestId));
     }
   }
   async function listNewMail() {
-    const view = displayNewMail('Черновики новых писем');
+    const view = displayNewMail('Черновики');
     newMailNotice('Загружаем черновики…');
     const list = node('div', 'new-mail-drafts'), shown = new Set();
     let offset = 0;
     async function page() {
       list.querySelector('[data-page-control]')?.remove();
       try {
-        const {drafts, has_more: more} = await api('new?offset=' + offset + '&limit=50');
+        const {drafts, has_more: more} = await api('new?all_modes=true&offset=' + offset + '&limit=50');
         if (view !== newMailView || !dialog.open) return;
         if (offset === 0) content.replaceChildren(list);
         for (const draft of drafts) {
@@ -790,8 +1044,10 @@ const mailCompose = (() => {
           shown.add(draft.id);
           const row = button('', () => standalone(draft.id));
           row.classList.add('new-mail-row'); row.dataset.resumeDraft = draft.id;
-          row.append(node('strong', '', draft.subject || 'Без темы'));
+          row.append(node('span', 'compose-row-mode', titles[draft.mode] || 'Новое письмо'),
+            node('strong', '', draft.subject || 'Без темы'));
           const metadata = [draft.to?.join(', ')];
+          if (draft.error && draft.status === 'draft') metadata.push('Ошибка отправки');
           if (delivery[draft.status]) metadata.push(delivery[draft.status]);
           if (draft.updated_at) metadata.push(new Date(draft.updated_at).toLocaleString('ru', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}));
           row.append(node('small', '', metadata.filter(Boolean).join(' · ')));
@@ -799,7 +1055,7 @@ const mailCompose = (() => {
         }
         offset += drafts.length;
         if (!offset) {
-          list.append(node('p', '', 'Сохранённых новых писем пока нет.'), button('Написать письмо', () => standalone(null, crypto.randomUUID())));
+          list.append(node('p', '', 'Сохранённых черновиков пока нет.'), button('Написать письмо', () => standalone(null, crypto.randomUUID())));
         } else if (more) {
           const next = button('Ещё черновики', page); next.dataset.pageControl = ''; list.append(next);
         }
@@ -819,7 +1075,9 @@ const mailCompose = (() => {
     if (rec?.busy === 'send') { dialog.close(); return; }
     if (rec?.busy) return;
     if (rec?.dirty && !await save(rec)) return;
-    if (id === currentNewId && dialog.open) dialog.close();
+    if (id !== currentNewId || !dialog.open) return false;
+    dialog.close();
+    return true;
   }
   if (enabled && dialog) {
     for (const control of document.querySelectorAll('[data-new-mail-controls]')) control.hidden = false;
@@ -827,9 +1085,25 @@ const mailCompose = (() => {
       if (!dialog.open) standalone(null, crypto.randomUUID());
     });
     for (const control of document.querySelectorAll('[data-new-mail-drafts]')) control.addEventListener('click', listNewMail);
-    document.getElementById('newMailClose').addEventListener('click', closeNewMail);
+    const fitKeyboard = () => {
+      if (dialog.open && window.visualViewport) dialog.style.setProperty('--ce-screen', Math.round(window.visualViewport.height) + 'px');
+    };
+    window.visualViewport?.addEventListener('resize', fitKeyboard);
+    dialog.addEventListener('toggle', fitKeyboard);
+    minimize.addEventListener('click', closeNewMail);
+    removeDraft.addEventListener('click', () => {
+      const rec = records.get(currentNewId);
+      if (rec) discard(rec);
+    });
     dialog.addEventListener('cancel', event => { event.preventDefault(); closeNewMail(); });
-    dialog.addEventListener('close', () => { ++newMailView; currentNewId = null; content.replaceChildren(); });
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      const rec = records.get(currentNewId);
+      ++newMailView;
+      currentNewId = null;
+      content.replaceChildren();
+      if (rec && rec.dto.mode !== 'new') place(rec);
+    });
   }
   function clear(erase = true) {
     ownerGeneration++; lookupSequence++;
@@ -840,9 +1114,12 @@ const mailCompose = (() => {
       receiptIds = [];
       try { sessionStorage.removeItem(receiptsKey); } catch {}
     }
-    records.clear(); openings.clear(); discarded.clear(); sources.clear(); signature = undefined; timeline = null;
+    records.clear(); openings.clear(); discarded.clear(); sources.clear(); sourceText.clear();
+    document.querySelectorAll('.compose-quick-dialog[open]').forEach(box => box.close());
+    signature = undefined; timeline = null;
     if (dialog?.open) {
       currentNewId = null; ++newMailView;
+      removeDraft.hidden = true;
       newMailNotice('Войдите в почтовую панель.');
     }
   }

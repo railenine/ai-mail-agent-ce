@@ -45,8 +45,14 @@ jobs:
           python -m pytest tests
           python -m pytest -q scripts/test_installers.py
           python -m pytest -q scripts/test_release.py
+      - name: Verify login and authenticator steps in desktop and mobile Chromium
+        run: node scripts/smoke_panel_login.mjs /usr/bin/google-chrome
+      - name: Verify folder tree, IMAP and archive dialogs on desktop and mobile
+        run: node scripts/smoke_folder_design.mjs /usr/bin/google-chrome
       - name: Verify unread counters and opening messages in desktop and mobile Chromium
         run: node scripts/smoke_workspace_unread.mjs /usr/bin/google-chrome
+      - name: Verify reader flags and favorites on desktop and narrow screens
+        run: node scripts/smoke_workspace_marks.mjs /usr/bin/google-chrome
       - name: Verify automatic paging, search scopes and shortcuts in desktop and mobile Chromium
         run: |
           node scripts/smoke_workspace_paging.mjs /usr/bin/google-chrome

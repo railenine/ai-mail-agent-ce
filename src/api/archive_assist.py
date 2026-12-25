@@ -20,6 +20,7 @@ from src.mail.archive_threads import HTML_CHARS, _html_text
 from src.mail.hermes_learning import learned_work_context
 from src.mail.owner_work_profile import read_owner_work_profile
 from src.mail.work_profile import recurring_work_topics
+from src.mail.translation_body import translation_body
 
 router = APIRouter()
 RULES = Path(__file__).resolve().parents[2] / "deploy/hermes-mail/AGENTS.md"
@@ -96,10 +97,16 @@ async def archive_context(db, selected: int, action: Assistance, *, translation_
         plain_limit = case((Email.id == selected, target_limit + 1), else_=NEIGHBOUR_EXCERPT + 1)
     partial |= len(context_ids) + 1 != len(ids)
     plain = func.nullif(Email.body_text, "")
+    markup = case((plain.is_(None), func.substr(Email.body_html, 1, html_limit + 1)))
+    if action.action == "translate":
+        # A multipart alternative can have unmarked history in its plain part.
+        # Apply the translation budget to the extracted text, never to a truncated prefix.
+        markup = case((Email.id == selected, func.substr(Email.body_html, 1, HTML_CHARS + 1)), else_=markup)
+        plain_limit = case((Email.id == selected, HTML_CHARS + 1), else_=plain_limit)
     rows = (await db.execute(select(
         Email.id, Email.subject, Email.sender, Email.received_at,
         func.substr(plain, 1, plain_limit).label("body"),
-        case((plain.is_(None), func.substr(Email.body_html, 1, html_limit + 1))).label("markup"),
+        markup.label("markup"),
         func.substr(cast(func.coalesce(EmailReaderHeaders.to_addresses, Email.recipients), Text), 1, 2000).label("to"),
         func.substr(cast(EmailReaderHeaders.cc_addresses, Text), 1, 2000).label("cc"),
     ).outerjoin(EmailReaderHeaders, EmailReaderHeaders.email_id == Email.id).where(
@@ -117,16 +124,22 @@ async def archive_context(db, selected: int, action: Assistance, *, translation_
         if row is None:
             continue
         body = row.body or ""
-        if not body and row.markup and len(row.markup) <= html_limit:
-            body, _ = await asyncio.to_thread(_html_text, row.markup)
         if selected == uid and action.action == "translate":
-            if not body.strip() or len(body) > target_limit:
-                raise HTTPException(422, detail="Полный текст выбранного письма недоступен или слишком длинный для перевода.")
+            html = row.markup if row.markup and len(row.markup) <= HTML_CHARS else None
+            if len(body) > HTML_CHARS:
+                if not html:
+                    raise HTTPException(422, detail="Текст выбранного письма слишком длинный для перевода.")
+                body = ""
+            body = await asyncio.to_thread(translation_body, body, html)
+            if not body.strip():
+                raise HTTPException(422, detail="Нет текста для перевода без цитат и подписи.")
+            if len(body) > target_limit:
+                raise HTTPException(422, detail="Текст выбранного письма слишком длинный для перевода.")
             limit = target_limit
-        elif translation_job:
-            limit = NEIGHBOUR_EXCERPT
         else:
-            limit = 6000 if uid == selected else 3500
+            if not body and row.markup and len(row.markup) <= html_limit:
+                body, _ = await asyncio.to_thread(_html_text, row.markup)
+            limit = NEIGHBOUR_EXCERPT if translation_job else (6000 if uid == selected else 3500)
         excerpt = body[:min(remaining, limit)]
         partial |= not bool(excerpt.strip()) or len(excerpt) != len(body)
         documents[uid] = {
@@ -188,7 +201,7 @@ async def assist(email_id: ArchiveId, action: Assistance, request: Request, db: 
         learned = await asyncio.to_thread(learned_work_context)
         task = {
             "summary": "Сделай сводку ветки на русском. Подкрепи факты ссылками вида [#123] на ID из данных.",
-            "translate": "Переведи только выбранное письмо целиком на язык, указанный владельцем, по умолчанию на русский. Используй ветку для уточнения терминов. Верни только перевод.",
+            "translate": "Переведи только поле text письма с selected_email_id на указанный язык, по умолчанию на русский. Соседние письма используй только для уточнения терминов. Не добавляй тему, адреса из заголовков, подпись или историю. Верни только перевод.",
             "draft": "Подготовь только редактируемый текст ответа на выбранное письмо с учётом ветки и пожелания владельца. Ничего не отправляй.",
         }[action.action]
         payload = {"selected_email_id": email_id, "context_partial": partial, "messages": documents,

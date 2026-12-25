@@ -6,6 +6,7 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from src.api import emails, workspace
 from src.config import settings
 from src.db import get_db, get_engine, init_db
-from src.mail import archive, archive_workspace
+from src.mail import archive, archive_workspace, draft_worker
 from src.mail.folder_browse import FolderHeader
 from src.mail.folders import MailboxFolder
 
@@ -249,6 +250,69 @@ async def test_epoch_change_during_new_original_aborts_import(panel, tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_editor_mirrors_do_not_invalidate_the_archive(panel, tmp_path, monkeypatch):
+    mail, sync, state, http, calls, _ = panel
+    mail.add("INBOX", 1, "root", 1)
+    mail.add("Filed", 2, "reply", 2, refs=("root",))
+    mail.messages["Drafts"] = {}
+    mail.epochs["Drafts"] = 15
+    mail.add("Drafts", 3, "external", 2)
+    discover = mail.discover_move_folders
+
+    async def with_drafts():
+        enabled, folders = await discover()
+        return enabled, [replace(f, kind="drafts") if f.path == "Drafts" else f for f in folders]
+
+    monkeypatch.setattr(mail, "discover_move_folders", with_drafts)
+    await sync()
+    index = state.snapshot.index
+    assert index is not None
+    directory = draft_worker.directory(tmp_path)
+    directory.mkdir(parents=True)
+    path = directory / (str(uuid4()) + ".json")
+
+    def save(uid):
+        mail.add("Drafts", uid, "editor", 3, unread=False)
+        header, raw = mail.messages["Drafts"][uid]
+        marker = f"<draft-{uuid4().hex}@mail-agent.invalid>"
+        mail.messages["Drafts"][uid] = replace(header, message_id=marker, identifiers=(marker,)), raw
+        return draft_worker.Receipt(version=uid, message_id=marker, folder="Drafts", epoch=15, uid=uid)
+
+    async def still_open():
+        await sync()
+        assert state.snapshot.index is index
+        catalog = (await http.get("folders", params={"archive_first":True, "unread":"deferred"})).json()
+        assert {f["path"] for f in catalog["folders"]} == set(mail.messages)
+        assert all(not f["archive_only"] for f in catalog["folders"])
+        assert not catalog.get("archive_provisional")
+        for folder in ("INBOX", "Drafts"):
+            page = (await http.get("folders/threads", params={"archive_first":True, "path":folder})).json()
+            assert page["uid_validity"] == 15 and page["total"] == 1
+        assert set(index.live_uids["Drafts"]) == {3}
+        assert not calls
+
+    first = save(4)
+    draft_worker._record(path, draft_worker.Copies(current=first))
+    await still_open()
+    second = save(5)
+    draft_worker._record(path, draft_worker.Copies(current=first, pending=second.model_copy(update={"uid":None})))
+    await still_open()
+    del mail.messages["Drafts"][4]
+    draft_worker._record(path, draft_worker.Copies(current=second))
+    await still_open()
+    del mail.messages["Drafts"][5]
+    draft_worker._record(path, None)
+    await still_open()
+    # A different UID reusing a previous Message-ID is an external draft.
+    draft_worker._record(path, draft_worker.Copies(current=second))
+    mail.add("Drafts", 6, "external-copy", 4)
+    header, raw = mail.messages["Drafts"][6]
+    mail.messages["Drafts"][6] = replace(header, message_id=second.message_id), raw
+    await sync()
+    assert set(state.snapshot.index.live_uids["Drafts"]) == {3, 6}
+
+
+@pytest.mark.asyncio
 async def test_files_are_per_original_across_folders_and_indexed_without_mime_reads(panel, monkeypatch):
     mail, sync, _, http, calls, _ = panel
     for folder, uid, name in (("INBOX", 1, "root"), ("Filed", 2, "reply")):
@@ -466,7 +530,10 @@ async def test_archived_folder_survives_remote_folder_removal_and_uid_reuse(pane
     assert root["subject"] == "Synthetic root" and root["uid"] is None and root["folder"] == "Filed"
     assert reply["subject"] == "Synthetic reply" and reply["folder"] == "INBOX"
     # Invalidating the verified server catalog must not hide an archive-only folder.
+    assert not catalog.get("archive_provisional")
     state.invalidate()
+    fallback = (await http.get("folders", params={"archive_first": "true", "unread": "deferred"})).json()
+    assert fallback["archive_provisional"] and fallback["reader_account_context"]
     result = (await http.get("archive/thread", params=selected)).json()
     assert [r["subject"] for r in result["messages"]] == ["Synthetic root", "Synthetic reply"]
     assert not calls

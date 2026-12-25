@@ -59,10 +59,15 @@ async def test_link_sign_in_logout_isolated_from_other_sessions(panel):
     form = await client.get(link.headers["location"])
     assert 'value="/mail/thread/42"' in form.text
     assert 'autocomplete="current-password"' in form.text
+    assert 'autocomplete="username"' in form.text
+    assert 'Шаг 1 из 2' not in form.text and '>Войти</button>' in form.text
+    assert "После входа откроется выбранная ветка." in form.text
     assert "www-authenticate" not in form.headers
     wrong = await client.post("/login", headers=SAME, data={**credentials(), "password": "ошибка"})
     assert wrong.status_code == 401 and 'role="alert"' in wrong.text and TARGET in wrong.text
     assert "set-cookie" not in wrong.headers
+    assert 'aria-describedby="login-error"' in wrong.text and 'aria-invalid="true"' in wrong.text
+    assert 'value="ошибка"' not in wrong.text
     tokens = []
     for _ in range(2):
         client.cookies.clear()
@@ -161,6 +166,31 @@ async def submit_code(client, challenge, code, target=TARGET):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["/", TARGET])
+async def test_login_steps_keep_destination_and_private_fields(panel, authenticator, target):
+    client, _ = panel
+    first = await client.get("/login", params={"next": target})
+    assert "Шаг 1 из 2" in first.text and ">Продолжить</button>" in first.text
+    assert 'name="challenge"' not in first.text and 'name="code"' not in first.text
+    second = await client.post("/login", headers=SAME, data=credentials(target))
+    assert "Шаг 2 из 2" in second.text and "Google Authenticator" in second.text
+    assert 'autocomplete="one-time-code"' in second.text and 'inputmode="numeric"' in second.text
+    assert 'name="password"' not in second.text and 'name="username"' not in second.text
+    assert (">Открыть ветку</button>" if target == TARGET else ">Войти</button>") in second.text
+    for response in (first, second):
+        assert response.status_code == 200 and "set-cookie" not in response.headers
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert PASSWORD not in response.text and authenticator not in response.text
+        assert "<script" not in response.text and "prefers-color-scheme: dark" in response.text
+        assert ("выбранная ветка" in response.text) == (target == TARGET)
+    restart = re.search(r'class="restart" href="([^"]+)"', second.text).group(1)
+    assert f'name="next" value="{target}"' in (await client.get(restart)).text
+    assert (await client.get(TARGET)).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_authenticator_code_is_one_use_across_challenges(panel, authenticator, monkeypatch):
     client, _ = panel
     challenges = [await begin_code(client) for _ in range(2)]
@@ -183,10 +213,13 @@ async def test_authenticator_quota_survives_new_password_challenges(panel, authe
     for _ in range(panel_totp.MAX_ATTEMPTS):
         challenge = await begin_code(client)
         denied = await submit_code(client, challenge, "invalid", "/mail/thread/8")
+        assert 'role="alert"' in denied.text and 'aria-invalid="true"' in denied.text
+        assert 'value="invalid"' not in denied.text
         assert denied.status_code == 401 and f'value="{challenge}"' in denied.text
         assert 'action="/login?next=%2Fmail%2Fthread%2F42"' in denied.text
     challenge = await begin_code(client)
     limited = await submit_code(client, challenge, "287082")
+    assert "Шаг 1 из 2" in limited.text and 'aria-invalid="true"' not in limited.text
     assert limited.status_code == 429 and f'name="next" value="{TARGET}"' in limited.text
     monkeypatch.setattr(panel_login, "time", SimpleNamespace(time=lambda: 360))
     expired = await submit_code(client, challenge, "287082")

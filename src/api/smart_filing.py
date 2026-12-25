@@ -31,8 +31,11 @@ class Folder(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
 
 
-class Confirmation(Folder):
-    rules: list[filing.FilingRule] = Field(min_length=1, max_length=4)
+class Preview(Folder):
+    rules: list[filing.FilingRule] = Field(min_length=1, max_length=smart_filing.RULE_LIMIT)
+
+
+class Confirmation(Preview):
     token: str = Field(min_length=1, max_length=2048)
 
 
@@ -127,30 +130,69 @@ def signed_context(path, rules):
     return digest([owner_key(), path, rules])
 
 
+def destination_choices(path, observed, current):
+    approved = current.destination_epochs if current else {}
+    return sorted((p for p, epoch in observed.items() if p != path and approved.get(p, epoch) == epoch),
+                  key=str.casefold)
+
+
+async def signed_preview(db, path, observed, current, result, reason):
+    revision = current.revision if current else 0
+    existing = current.rules if current else []
+    options = [{"rule": rule.model_dump(), "reason": note} for rule, note in result]
+    additions = [item["rule"] for item in options]
+    epochs = destination_epochs(current, additions, observed)
+    projected = await moves_after_save(db, existing + additions, observed, epochs, revision)
+    context = signed_context(path, additions)
+    targets = {r["destination"]: epochs[r["destination"]] for r in additions}
+    token = sign(PURPOSE, dict(context=context, expires=int(time.time()) + 1800, revision=revision,
+                               fingerprint=projected.fingerprint, epochs=digest(targets), source_epoch=observed[path]))
+    return {"reason": reason, "destinations": destination_choices(path, observed, current),
+            "rules": options, **projected.page(0), "token": token}
+
+
 @router.post("/propose")
 async def propose(data: Folder, db: AsyncSession = Depends(get_db)):
     observed = await catalog(db, data.path)
     current = await db.get(ImapFilingConfig, account_key())
     revision = current.revision if current else 0
     existing = current.rules if current else []
-    choices = sorted((p for p in observed if p != data.path), key=str.casefold)
+    choices = destination_choices(data.path, observed, current)
     result = await smart_filing.suggest_rules(db, data.path, choices, existing) if choices else []
     if not result:
-        return {"reason":"Подходящих новых правил для этой папки пока нет.", "rules":[], "messages":[], "token":None}
+        return {"reason": "Подходящих новых правил для этой папки пока нет.", "rules": [], "messages": [],
+                "destinations": choices, "token": None}
     observed = await catalog(db, data.path)
     current = await db.get(ImapFilingConfig, account_key(), populate_existing=True)
     if revision != (current.revision if current else 0):
         raise stale()
-    additions = [rule.model_dump() for rule, _ in result]
-    epochs = destination_epochs(current, additions, observed)
-    projected = await moves_after_save(db, existing + additions, observed, epochs, revision)
-    context = signed_context(data.path, additions)
-    targets = {r["destination"]: epochs[r["destination"]] for r in additions}
-    token = sign(PURPOSE, dict(context=context, expires=int(time.time()) + 1800, revision=revision,
-                               fingerprint=projected.fingerprint, epochs=digest(targets), source_epoch=observed[data.path]))
-    return {"reason":"Предложения Hermes по примерам из папок.",
-            "rules":[{"rule":rule.model_dump(), "reason":reason} for rule, reason in result],
-            **projected.page(0), "token":token}
+    return await signed_preview(db, data.path, observed, current, result, "Предложения Hermes по примерам из папок.")
+
+
+@router.post("/preview")
+async def preview(data: Preview, db: AsyncSession = Depends(get_db)):
+    """Recalculate owner edits without asking Hermes or persisting anything."""
+    observed = await catalog(db, data.path)
+    current = await db.get(ImapFilingConfig, account_key())
+    existing = current.rules if current else []
+    names = {r["name"].strip().casefold() for r in existing}
+    predicates = {smart_filing.predicate(r) for r in existing}
+    for rule in data.rules:
+        if rule.destination == data.path:
+            raise HTTPException(422, detail="Выберите другую папку назначения.")
+        if not rule.enabled:
+            raise HTTPException(422, detail="Для проверки выберите активные правила.")
+        name = rule.name.strip().casefold()
+        key = smart_filing.predicate(rule.model_dump())
+        if name in names or key in predicates:
+            raise HTTPException(422, detail="Правило с таким названием или условиями уже есть.")
+        concrete = [smart_filing.specific(f) for f in rule.filters]
+        if not any(concrete) or (rule.match == "any" and not all(concrete)):
+            raise HTTPException(422, detail="Слишком общее условие. Уточните фразу или адрес.")
+        names.add(name)
+        predicates.add(key)
+    return await signed_preview(db, data.path, observed, current, [(r, "") for r in data.rules],
+                                "Предпросмотр обновлён по вашим условиям.")
 
 
 def verified_claims(data):

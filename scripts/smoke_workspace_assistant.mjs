@@ -17,13 +17,16 @@ assert(chrome, 'Pass a Chromium executable as the first argument');
 
 const css = 'text/css', js = 'text/javascript', svg = 'image/svg+xml';
 const files = new Map([
+  ['mail-hermes-design.css', css], ['hermes-core-thinking.svg', svg],
   ['mail-assistant.css', css], ['mail-assistant.js', js], ['mail-chat-layout.js', js],
-  ['mail-compose.js', js],
+  ['mail-compose.js', js], ['mail-composer-design.css', css],
   ['mail-folder-settings.js', js],
   ['mail-filing-filters.js', js],
+  ['mail-settings-navigation.js', js],
   ['mail-reading.css', css], ['mail-reader-loading.css', css], ['mail-reading-layout.js', js],
   ['mail-settings.css', css], ['mail-settings.js', js], ['mail-settings-compose.js', js], ['mail-settings-server.js', js],
   ['mail-theme.js', js], ['mail-theme.css', css], ['mail-workspace.js', js],
+  ['mail-redesign.css', css], ['mail-bird.svg', svg], ['hermes-core.svg', svg],
   ['mail-logo.svg', svg], ['ai-mark.svg', svg], ['ai-thinking.svg', svg],
 ]);
 const html = (await readFile(new URL('../design/mail-workspace.html', import.meta.url), 'utf8'))
@@ -102,6 +105,10 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk;
     const data = raw && JSON.parse(raw);
     const [id, action] = pathname.slice(compose.length).split('/');
+    if (id === 'new' && req.method === 'GET') {
+      assert.equal(searchParams.get('all_modes'), 'true');
+      return json({drafts:[...outgoing.values()].filter(d => d.status === 'draft'), has_more:false});
+    }
     if (id === 'lookup') {
       return json({drafts: [...outgoing.values()].flatMap(draft => {
         const index = data.sources.findIndex(src => JSON.stringify(src) === JSON.stringify(draft.source));
@@ -114,7 +121,7 @@ const server = createServer(async (req, res) => {
       let key = data.mode + '-' + (data.source.archive_id ?? data.source.read_binding);
       if (outgoing.get(key)?.detached) key += '-next';
       if (!outgoing.has(key)) outgoing.set(key, {id: key, source: data.source, mode: data.mode, status: 'draft', error:null,
-        version: 1, subject: 'Fixture subject', body: data.mode === 'forward' ? 'Forward original' : '',
+        version: 1, subject: 'Fixture subject', body: data.mode === 'forward' ? '\n\n---------- Пересылаемое письмо ----------\nForward original' : '',
         to: data.mode === 'forward' ? [] : ['sender@example.test'], cc: data.mode === 'reply_all' ? ['cc@example.test'] : [],
         bcc: [], attachments: data.mode === 'forward' ? [{id: 4, name: 'sample.txt', size: 12}] : [],
         attachment_ids: data.mode === 'forward' ? [4] : []});
@@ -221,9 +228,21 @@ try {
     await click('[data-thread="archive-' + id + '"]');
     await until('archive ' + id, async () => (await text(reader)).includes(textOf(id)));
   }
+  async function shot(name) {
+    if (!process.env.MAIL_CHAT_SCREENSHOTS) return;
+    const {writeFile} = await import('node:fs/promises');
+    await evaluate("Promise.all(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished.catch(()=>{}))).then(()=>true)");
+    const frame = await page.command('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(process.env.MAIL_CHAT_SCREENSHOTS, 'chat-'+name+'.png'), Buffer.from(frame.data,'base64'));
+  }
+  async function choose(action) {
+    if (!await visible(actionButton(action))) await click('#assistantPresetLabel');
+    await click(actionButton(action));
+    assert(!await visible('#assistantQuickActions'));
+  }
   async function submit(action, instruction, byKeyboard = false) {
     const preset = action === 'chat' ? undefined : action;
-    if (preset && !await selection()) await click(actionButton(preset));
+    if (preset && !await selection()) await choose(preset);
     assert.equal(await selection(),preset || '');
     await evaluate('(() => {const e=' + q('#assistantInstruction') + ';e.value=' + JSON.stringify(instruction) +
       ';e.dispatchEvent(new Event("input",{bubbles:true}));e.focus()})()');
@@ -251,6 +270,10 @@ try {
   assert.equal(await evaluate(q('#assistantScope')+'.value'),'mailbox');
   assert(!await visible('#assistantQuickActions'));
   assert(await evaluate(q('#assistantScope option[value=thread]')+'.disabled'));
+  await click('#assistantPresetLabel');
+  await click('[data-mailbox-prompt]');
+  assert.match(await evaluate(q('#assistantInstruction')+'.value'),/Найди письма/);
+  assert.equal(calls.length, 0);
   const mailboxJob = await submit('chat','Когда придёт отгрузка?');
   assert.deepEqual(mailboxJob.body,{scope:'mailbox',instruction:'Когда придёт отгрузка?',history:[]});
   await click('#assistantClose');
@@ -258,21 +281,48 @@ try {
   await click(launcher);
   assert.equal(await selection(),'');
   assert(await evaluate(q('#assistantRun')+'.disabled'));
-  await click(actionButton('translate'));
+  await choose('translate');
   assert.match(await evaluate(q('#assistantInstruction')+'.placeholder'), /на русский.*язык/);
   assert(!await evaluate(q('#assistantRun')+'.disabled'));
   await evaluate(q('#assistantInstruction')+'.value="English";'+q('#assistantInstruction')+'.dispatchEvent(new Event("input"))');
-  await click(actionButton('draft'));
+  await choose('draft');
   assert.equal(await selection(),'draft');
-  await click(actionButton('draft'));
+  await choose('draft');
   assert.equal(await selection(),'');
   assert.equal(await evaluate(q('#assistantInstruction')+'.value'),'English');
-  await click(actionButton('summary'));
+  await choose('summary');
   await key('Escape','Escape',27);
   assert(await visible(root));
   assert.equal(await selection(),'');
   assert.equal(calls.length,1,'Choosing a preset does not send anything');
+  await click('#assistantPresetLabel');
+  await shot('desktop-menu');
+  await key('Escape','Escape',27);
+  assert(!await visible('#assistantQuickActions') && await visible(root));
   const summary = await submit('summary', 'Highlight the booking');
+  assert(await visible('#assistantStop') && !await visible('#assistantRun'));
+  const wave = selector => evaluate('getComputedStyle(' + q(selector) + ').animationName');
+  const movePointer = (x, y) => page.command('Input.dispatchMouseEvent', {type:'mouseMoved', x, y});
+  await movePointer(1,1);
+  assert.equal(await wave('#assistantStatus'), 'hermes-wave');
+  await shot('desktop-wait');
+  const stopCenter = await evaluate(`(() => {
+    const rect = document.querySelector('#assistantStop').getBoundingClientRect();
+    return {x:rect.x + rect.width/2, y:rect.y + rect.height/2};
+  })()`);
+  await movePointer(stopCenter.x,stopCenter.y);
+  await until('hover shows blue square inside the original shell', () => evaluate(`(() => {
+    const square = document.querySelector('#assistantStop .stop-square');
+    const core = getComputedStyle(square, '::before');
+    return getComputedStyle(square).opacity === '1' && core.borderRadius === '12%' &&
+      core.backgroundImage.includes('rgb(131, 207, 255)');
+  })()`));
+  await shot('desktop-stop');
+  await movePointer(1,1);
+  if (await evaluate('matchMedia("(hover: hover)").matches')) {
+    await until('pointer leaves and animated eye returns', () => evaluate(
+      "getComputedStyle(document.querySelector('#assistantStop .stop-square')).opacity === '0'"));
+  }
   assert.equal(summary.body.history.length,0);
   mailboxJob.respond(answer('Отгрузка согласована [#1].'));
   assert.equal(summary.id, 2);
@@ -281,6 +331,7 @@ try {
   assert(await visible('.assistant-partial'));
   assert(await evaluate(q(turns + ' a[href="/mail/thread/1"]') + ' !== null'));
   assert(!await evaluate(q(turns + ' a[href="/mail/thread/987"]') + ' !== null'));
+  await shot('desktop');
   const dimensions = () => evaluate(`(() => {
     const card = document.querySelector('#reader details[open]').getBoundingClientRect();
     const chat = document.querySelector('#mailAssistant').getBoundingClientRect();
@@ -302,7 +353,9 @@ try {
   async function changeScope(value) {
     await evaluate(q('#assistantScope')+'.focus();'+q('#assistantScope')+'.value='+JSON.stringify(value)+';'+q('#assistantScope')+'.dispatchEvent(new Event("change"))');
   }
+  await evaluate(q('#assistantInstruction') + '.value="Unsent question"');
   await changeScope('mailbox');
+  assert.equal(await evaluate(q('#assistantInstruction') + '.value'), '');
   await until('separate completed mailbox answer',async () => (await text(turns)).includes('Отгрузка согласована'));
   assert(!(await text(turns)).includes('Confirmed'));
   const followup = await submit('chat','А что согласовано?');
@@ -310,6 +363,7 @@ try {
     {role:'assistant',content:'Отгрузка согласована [#1].'}]);
   followup.respond(answer('Срок доставки.'));
   await changeScope('thread');
+  assert.equal(await evaluate(q('#assistantInstruction') + '.value'), 'Unsent question');
   const stopped = await submit('summary', '');
   assert.equal(stopped.body.history[0].content,'Сводка ветки\nHighlight the booking');
   await click('#assistantStop');
@@ -339,13 +393,27 @@ try {
   await click(turns + ' .assistant-answer-text [data-assistant-source="1"]');
   await until('source opens the cross-folder original', async () => !await visible(root) &&
     (await text('#reader [data-active-mail][open] .letter')).includes(textOf(1)));
+  assert(await visible(launcher + '[data-return-answer]'));
   await click(launcher);
+  await choose('translate');
+  await evaluate(q('#assistantInstruction') + '.value="Only message one"');
+  await click('#reader details.message:not([data-active-mail]) > .letter');
+  await until('different letter clears targeted input', () => evaluate(q('#assistantInstruction') + '.value===""'));
+  assert.equal(await selection(), '');
+  await click('#reader details.message:not([data-active-mail]) > .letter');
+  await until('first letter restores its own input', () => evaluate(q('#assistantInstruction') + '.value==="Only message one"'));
+  assert.equal(await selection(),'translate');
   const failed = await submit('translate', 'Use English');
   assert.equal(failed.id, 1);
+  const translation = '.hermes-translation[data-anchor="1"]';
+  await until('pending translation in the correct card', () => visible(translation+'[data-state="pending"]'));
+  assert.equal(await wave(translation+' [role=status]'), 'hermes-wave');
   failed.respond({detail: 'Synthetic service offline'}, 503);
   await until('service error', async () => (await text(turns)).includes('Synthetic service offline'));
   const beforeRetry = calls.length;
-  await click('.assistant-turn:last-child [data-assistant-retry]');
+  await until('retry available on the original', () => visible(translation+' [data-retry-translation]'));
+  assert.equal(await wave(translation+' [role=status]'), 'none');
+  await click(translation+' [data-retry-translation]');
   await until('retry after service restoration', () => calls.length === beforeRetry + 1);
   const translated = calls.at(-1);
   assert.deepEqual(translated.body, failed.body);
@@ -353,8 +421,42 @@ try {
   translated.respond(answer('Translated fixture text.'),200,'translate');
   await until('translation action', () => visible('[data-assistant-translation]'));
   await click('[data-assistant-translation]');
-  await until('translation beside its original', () => visible('.hermes-translation[data-anchor="1"]'));
-  assert((await text('.hermes-translation[data-anchor="1"]')).includes('Translated fixture text.'));
+  await until('Translation shown in selected message', () => visible(translation));
+  assert((await text(translation)).includes('Translated fixture text.'));
+  async function checkTranslationLayout(mobile) {
+    await until('Full-width translation below original', () => evaluate(`(() => {
+      const note = ${q(translation)};
+      if (!note?.checkVisibility()) return false;
+      const letter = note.parentElement.querySelector(':scope > .letter');
+      const original = letter.getBoundingClientRect();
+      const box = note.getBoundingClientRect();
+      const style = getComputedStyle(letter);
+      return (${mobile} ? original.width <= 390 : original.width >= 680) &&
+        box.top >= original.bottom - 1 &&
+        Math.abs(box.left - original.left - parseFloat(style.paddingLeft)) <= 1 &&
+        Math.abs(original.right - box.right - parseFloat(style.paddingRight)) <= 1;
+    })()`));
+  }
+  await checkTranslationLayout(false);
+  const fold = translation+' [data-fold-translation]';
+  assert(await visible(translation+' [data-copy-translation]'));
+  // The fixture clipboard must run in the page world, not the isolated inspector.
+  const clipboard = await page.command('Runtime.evaluate', {expression:
+    'Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.lastCopy=value}}});true'});
+  assert.equal(clipboard.result.value,true);
+  await click(translation+' [data-copy-translation]');
+  const copied = await page.command('Runtime.evaluate', {expression:'window.lastCopy'});
+  assert.equal(copied.result.value,'Translated fixture text.');
+  async function checkTranslationToggle(mobile) {
+    await click(fold);
+    assert(!await visible(translation+' p'));
+    await checkTranslationLayout(mobile);
+    await click(fold);
+    assert(await visible(translation+' p'));
+    await checkTranslationLayout(mobile);
+    assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  }
+  await checkTranslationToggle(false);
   if (!await visible(root)) await click(launcher);
   const draft = await submit('draft', 'Confirm shipment');
   assert.equal(draft.id, 1);
@@ -367,15 +469,23 @@ try {
   assert.equal(await evaluate(q(editor) + '.innerText'), 'Proposed fixture reply.');
   await evaluate(q(editor) + '.innerText="Owner edit";' + q(editor) + '.dispatchEvent(new Event("input",{bubbles:true}))');
   await until('first author edit saved on VPS', () => [...outgoing.values()].some(d => d.body === 'Owner edit'));
-  await page.command('Runtime.evaluate', {expression: 'window.confirm=()=>true'});
-  await click('.compose-card footer .button:nth-child(2)');
+  await click('.compose-card .compose-help');
   assert.equal(await selection(),'draft');
   const secondSuggestion = await submit('draft', 'Make it shorter');
   secondSuggestion.respond(answer('Shorter proposal.'),200,'draft');
   await until('second proposal', async () => (await text(turns)).includes('Shorter proposal.'));
   await evaluate('[...document.querySelectorAll("[data-assistant-apply]")].at(-1).click()');
+  await until('compare before replacing', () => visible('.compose-compare textarea'));
+  assert.equal(await evaluate(q(editor) + '.innerText'), 'Owner edit');
+  if (process.env.MAIL_COMPOSE_SCREENSHOTS) {
+    await evaluate(q('.compose-compare') + ".scrollIntoView({block:'center'})");
+    const {writeFile} = await import('node:fs/promises');
+    await writeFile(join(process.env.MAIL_COMPOSE_SCREENSHOTS,'composer-compare.png'),
+      Buffer.from((await page.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  }
+  await click('.compose-compare button.primary');
   await until('changed body', async () => await evaluate(q(editor) + '.innerText') === 'Shorter proposal.');
-  await click('.compose-card footer .button:nth-child(3)');
+  await click('.compose-card [data-compose-undo]');
   assert.equal(await evaluate(q(editor) + '.innerText'), 'Owner edit', 'Undo restores the author’s text');
   if (await visible(root)) await click('#assistantClose');
   await openThread(4);
@@ -384,6 +494,8 @@ try {
   assert.equal(await evaluate(q(editor) + '.innerText'), 'Owner edit');
   await page.command('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, mobile: false, deviceScaleFactor: 1});
   if (!await visible(reader)) await click('[data-pane-target="reader"]');
+  await checkTranslationLayout(true);
+  await checkTranslationToggle(true);
   const phoneModes = await evaluate(`[...document.querySelector('#reader details.message[open] [data-message-actions]').children]
     .filter(node => node.getClientRects().length).slice(0,3).map(node => node.dataset.composeMode)`);
   assert.deepEqual(phoneModes, ['reply', 'reply_all', 'forward']);
@@ -400,19 +512,52 @@ try {
   // A reduced visual workspace exposes composer clipping under a software keyboard.
   await page.command('Emulation.setDeviceMetricsOverride', {width: 390, height: 450, mobile: false, deviceScaleFactor: 1});
   await until('composer stays on screen', async () => {const r = await rect(); return r[2] > 0 && r[2] <= r[3] + 1;});
-  await click(actionButton('translate'));
-  assert(await evaluate('[...document.querySelectorAll("#assistantQuickActions button")].every(e=>e.getBoundingClientRect().right<=innerWidth && e.getBoundingClientRect().bottom<=innerHeight && e.scrollWidth<=e.clientWidth)'));
-  await click(actionButton('translate'));
+  await click('#assistantPresetLabel');
+  await shot('mobile-menu');
+  assert(await evaluate('[...document.querySelectorAll("#assistantQuickActions button:not([hidden])")].every(e=>e.getBoundingClientRect().right<=innerWidth && e.getBoundingClientRect().bottom<=innerHeight && e.scrollWidth<=e.clientWidth)'));
+  await choose('translate');
+  await choose('translate');
   assert.equal(await selection(),'');
+  const longCall = await submit('chat', 'Long answer', true);
+  const longText = 'Согласована **поставка**.\n- **Упаковка [#1]**\n- Доставка [#987]\n' + 'Срок поставки на склад. '.repeat(60) + 'Готово.';
+  longCall.respond(answer(longText));
+  await until('visible progressive answer', () => visible('#assistantImmediate'));
+  assert(!(await text(turns)).includes('Готово.'));
+  assert(!await visible('#assistantStop'));
+  await evaluate(q('.assistant-scroll') + '.scrollTop=0');
+  await until('new text does not pull the reader down', () => visible('#assistantJump'));
+  assert.equal(await evaluate(q('.assistant-scroll') + '.scrollTop'),0);
+  await shot('progress');
+  await click('#assistantJump');
+  await until('jump to current answer', async () => !await visible('#assistantJump'));
+  await click('#assistantImmediate');
+  await until('full answer without another job', async () => (await text(turns)).includes('Готово.'));
+  assert.equal(calls.at(-1),longCall);
+  assert(await visible('.assistant-turn:last-child .assistant-answer-text li strong a'));
+  await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  const noMotion = await submit('chat', 'Reduced motion', true);
+  assert.equal(await wave('#assistantStatus'), 'none');
+  noMotion.respond(answer('Full answer without animation. '.repeat(10)));
+  await until('reduced motion', async () => (await text(turns)).includes('Full answer without animation.'));
+  assert(!await visible('#assistantImmediate'));
+  await page.command('Emulation.setEmulatedMedia',{features:[]});
   const mobileCall = await submit('summary', 'Mobile request', true);
   mobileCall.respond(answer('Mobile answer.'));
   await until('mobile answer', async () => (await text(turns)).includes('Mobile answer.'));
-  await click(actionButton('draft'));
+  for (const width of [320,390,768,390]) {
+    await page.command('Emulation.setDeviceMetricsOverride', {width, height: 780, mobile: false, deviceScaleFactor: 1});
+    await evaluate("document.documentElement.dataset.theme=" + JSON.stringify(width===390?'light':'dark'));
+    await until('chat fits '+width, () => evaluate("['#mailAssistant','.assistant-scroll','#assistantForm','.hx-entry'].every(s=>{const e=document.querySelector(s);return e.scrollWidth<=e.clientWidth+1})"));
+    await shot(String(width));
+  }
+  await choose('draft');
   await changeScope('mailbox');
   assert(!await visible('#assistantQuickActions'));
   assert((await text(turns)).includes('Срок доставки.'));
   const acrossReload = await submit('chat','Перепроверь дату доставки.');
   await changeScope('thread');
+  assert.equal(await selection(),'draft');
+  await key('Escape', 'Escape', 27);
   await key('Escape', 'Escape', 27);
   await until('mobile close', async () => !await visible(root));
   assert(await visible(reader + ' details[open]'));
@@ -446,7 +591,10 @@ try {
   await click(actions + 'forward]');
   const forward = '.compose-card[data-draft-id^="forward-"]';
   await until('forward editor', () => visible(forward));
-  assert.equal(await evaluate(q(forward + ' .compose-editor') + '.innerText'), 'Forward original');
+  assert.equal(await evaluate(q(forward + ' .compose-history textarea') + '.value'), 'Forward original');
+  assert.equal(await evaluate(q(forward + ' .compose-editor') + '.innerText'), '');
+  await click(forward + ' .compose-history summary');
+  assert(!await visible(forward + ' .compose-history textarea'));
   await click(forward + ' input[type=checkbox]');
   const mailto = forward + ' .compose-address-entry input';
   await click(mailto);
@@ -454,12 +602,16 @@ try {
   await key('Enter', 'Enter', 13);
   await until('server saved recipients and removed attachment', () => [...outgoing.values()].some(d =>
     d.mode === 'forward' && d.to.includes('recipient@example.test') && !d.attachment_ids.length));
+  const forwarded = [...outgoing.values()].find(d=>d.mode==='forward');
+  for (const part of [forwarded.body,forwarded.body_html]) {
+    assert.equal(part.split('Forward original').length,2,'Preserve original exactly once while folded');
+  }
   // Two DOM clicks in the same task exercise the client guard before the POST can complete.
   await evaluate('(() => {const button=' + q(forward + ' [data-compose-send]') + ';button.click();button.click()})()');
   await until('SMTP accepted and copy is pending', async () => (await text(forward + ' .compose-status')).includes('Копия'));
   assert.equal(sendCalls.length, 1);
-  await page.command('Runtime.evaluate', {expression:'window.confirm=()=>true'});
   await click(forward + ' [data-compose-release]');
+  await click('.compose-quick-dialog button.primary');
   await until('separate forward draft alongside pending receipt', () => evaluate('document.querySelectorAll(' + JSON.stringify(forward) + ').length === 2'));
   await click(forward + '[data-delivery=copy_pending] [data-compose-retry-copy]');
   await until('copy retry succeeds without another delivery', () => visible(forward + '[data-delivery=sent]'));
@@ -467,6 +619,22 @@ try {
   await click(actions + 'reply_all]');
   const all = '.compose-card[data-draft-id^="reply_all-"]';
   await until('reply all contains copy', async () => (await text(all)).includes('cc@example.test'));
+  await click(all + ' .compose-history summary');
+  await until('original included in reply', async () => (await text(all + ' .compose-history')).includes('Fixture original'));
+  await click('.sidebar [data-new-mail-drafts]');
+  await until('all draft modes', () => visible('[data-resume-draft^="reply_all-"]'));
+  assert(await visible('[data-resume-draft^="forward-"]'));
+  if (process.env.MAIL_COMPOSE_SCREENSHOTS) {
+    const {writeFile} = await import('node:fs/promises');
+    await writeFile(join(process.env.MAIL_COMPOSE_SCREENSHOTS,'composer-drafts.png'),
+      Buffer.from((await page.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  }
+  await click('[data-resume-draft^="reply_all-"]');
+  await until('edit a reply in the drafts window', () => visible('#newMailContent ' + all));
+  assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(all) + ').length'), 1);
+  await click('#newMailClose');
+  await until('return inline when minimized', () => visible('.messages ' + all));
+  assert(await visible('.messages ' + all + ' .compose-help'));
   await evaluate(q('.reader-order') + '.value="oldest";' + q('.reader-order') + '.dispatchEvent(new Event("change",{bubbles:true}))');
   assert(await evaluate(q(all) + '.compareDocumentPosition(document.querySelector(".messages details.message")) & Node.DOCUMENT_POSITION_PRECEDING'));
   const keptCaret = await evaluate(`(() => {
@@ -485,11 +653,11 @@ try {
     return [afterHistory, field === document.activeElement, field.selectionStart, field.selectionEnd];
   })()`);
   assert.deepEqual(keptCaret, [true, true, 3, 5], 'Late history stays above the oldest-first draft without moving the caret');
-  await page.command('Runtime.evaluate', {expression: 'window.confirm=()=>false'});
   await click(all + ' header button');
+  await click('.compose-quick-dialog button:first-child');
   assert(await visible(all));
-  await page.command('Runtime.evaluate', {expression: 'window.confirm=()=>true'});
   await click(all + ' header button');
+  await click('.compose-quick-dialog button.danger');
   await until('discarded after confirmation', async () => !await visible(all));
   await click('[data-read-source="server"]');
   await click('[data-thread="imap-9"]');
@@ -510,11 +678,11 @@ try {
   await until('uncertain SMTP outcome locks sending', async () => (await text(liveEditor + ' .compose-status')).includes('не подтвердил результат'));
   assert(!await visible(liveEditor + ' [data-compose-send]'));
   const ack = () => evaluate('Array.from(' + q(liveEditor) + '.querySelectorAll("button")).find(b=>b.textContent === "Закрыть после проверки").click()');
-  await page.command('Runtime.evaluate', {expression:'window.confirm=()=>false'});
   await ack();
+  await click('.compose-quick-dialog button:first-child');
   assert.equal(outgoing.get('reply-fixture-live-selector').status, 'unknown');
-  await page.command('Runtime.evaluate', {expression:'window.confirm=()=>true'});
   await ack();
+  await click('.compose-quick-dialog button.primary');
   await until('manual resolution never resends', () => outgoing.get('reply-fixture-live-selector').status === 'unknown_closed');
   assert.deepEqual(sendCalls.filter(id => id === 'reply-fixture-live-selector'), ['reply-fixture-live-selector']);
   await click('[data-read-source="archive"]');
@@ -557,6 +725,10 @@ try {
     await openThread(anchor);
     await until('sending receipt restored on return', () => visible(card + '[data-outgoing="sending"]'));
     await page.navigate('http://127.0.0.1:' + port + '/');
+    // Page.navigate can resolve while the old mobile reader is still visible.
+    // Wait for the new document's inbox before deciding which pane to leave.
+    await until('fresh inbox after delivery reload', () =>
+      evaluate('!window.beforeSendFolder && ' + q('[data-thread="archive-' + anchor + '"]') + '?.checkVisibility()'));
     await selectFolder('INBOX');
     await openThread(anchor);
     await until('reload recovers pending delivery', () => visible(card + '[data-outgoing="sending"]'));

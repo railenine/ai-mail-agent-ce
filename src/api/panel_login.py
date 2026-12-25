@@ -21,8 +21,11 @@ COOKIE = "__Host-panel_session"
 LIFETIME = 30 * 24 * 3600
 THREAD_PATH = re.compile(r"/mail/thread/[1-9][0-9]{0,9}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-LOGIN_PAGE = Template((Path(__file__).resolve().parents[2] / "design/panel-login.html").read_text("utf-8"))
-TOTP_PAGE = Template((Path(__file__).resolve().parents[2] / "design/panel-totp.html").read_text("utf-8"))
+DESIGN = Path(__file__).resolve().parents[2] / "design"
+# Before sign-in only the logo is public. Embed the same stylesheet in both steps.
+LOGIN_STYLES = (DESIGN / "panel-login.css").read_text("utf-8")
+LOGIN_PAGE = Template((DESIGN / "panel-login.html").read_text("utf-8"))
+TOTP_PAGE = Template((DESIGN / "panel-totp.html").read_text("utf-8"))
 
 
 def destination(value: str) -> str:
@@ -60,11 +63,21 @@ async def signed_in(request: Request) -> bool:
     return expires is not None and expires > time.time()
 
 
+def render_step(template: Template, message: str, status: int, **fields) -> HTMLResponse:
+    alert = f'<p id="login-error" role="alert">{escape(message)}</p>' if message else ""
+    error_attrs = 'aria-describedby="login-error"' if message else ""
+    if status == 401:
+        error_attrs += ' aria-invalid="true"'
+    html = template.substitute(styles=LOGIN_STYLES, alert=alert, error_attrs=error_attrs, **fields)
+    return HTMLResponse(html, status_code=status)
+
+
 def login_page(target: str, message: str = "", status: int = 200):
-    alert = f'<p class="error" role="alert">{message}</p>' if message else ""
-    hint = "После входа откроется выбранная ветка." if target != "/" else "Введите данные вашей почтовой панели."
-    return HTMLResponse(LOGIN_PAGE.substitute(target=escape(target, quote=True), alert=alert, hint=hint),
-                        status_code=status)
+    two_steps = settings.panel_totp_enabled
+    hint = "После входа откроется выбранная ветка." if target != "/" else "Введите логин и пароль от почтовой панели."
+    return render_step(LOGIN_PAGE, message, status, target=escape(target, quote=True), hint=hint,
+                       step='<small class="step">Шаг 1 из 2</small>' if two_steps else "",
+                       submit="Продолжить" if two_steps else "Войти")
 
 
 async def login(request: Request):
@@ -105,10 +118,13 @@ async def login(request: Request):
 
 
 def challenge_page(challenge: str, target: str, message: str = "", status: int = 200):
-    alert = f'<p class="error" role="alert">{message}</p>' if message else ""
     restart = "/login?" + urlencode({"next": target})
-    return HTMLResponse(TOTP_PAGE.substitute(challenge=escape(challenge, quote=True), alert=alert,
-                                             restart=escape(restart, quote=True)), status_code=status)
+    hint = "Введите шесть цифр из Google Authenticator."
+    if target != "/":
+        hint += " После входа откроется выбранная ветка."
+    return render_step(TOTP_PAGE, message, status, challenge=escape(challenge, quote=True),
+                       restart=escape(restart, quote=True), hint=hint,
+                       submit="Открыть ветку" if target != "/" else "Войти")
 
 
 async def verify_code(request, raw, code):

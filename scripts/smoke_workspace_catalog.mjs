@@ -20,6 +20,7 @@ assert(chrome, 'Pass a Chromium executable as the first argument');
 const assets = new Map();
 for (const [route, file, type] of [
   ['/', 'design/mail-workspace.html', 'text/html'],
+  ['/static/mail-settings-navigation.js', 'static/mail-settings-navigation.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-reading-layout.js', 'static/mail-reading-layout.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.css', 'static/mail-settings.css', 'text/css; charset=utf-8'],
   ['/static/mail-settings.js', 'static/mail-settings.js', 'text/javascript; charset=utf-8'],
@@ -27,6 +28,9 @@ for (const [route, file, type] of [
   ['/static/mail-settings-server.js', 'static/mail-settings-server.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.js', 'static/mail-theme.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.css', 'static/mail-theme.css', 'text/css; charset=utf-8'],
+  ['/static/mail-redesign.css', 'static/mail-redesign.css', 'text/css; charset=utf-8'],
+  ['/static/mail-bird.svg', 'static/mail-bird.svg', 'image/svg+xml'],
+  ['/static/hermes-core.svg', 'static/hermes-core.svg', 'image/svg+xml'],
   ['/static/mail-reading.css', 'static/mail-reading.css', 'text/css; charset=utf-8'],
   ['/static/mail-assistant.js', 'static/mail-assistant.js', 'text/javascript'],
   ['/static/mail-compose.js', 'static/mail-compose.js', 'text/javascript'],
@@ -344,12 +348,12 @@ try {
     const mismatch = await refreshCatalog(name);
     assert.deepEqual((await snapshot()).map(row => row.badge), [null, '10', '6', null],
       `${name}: retained counts are still visible while the full response is held`);
-    assert.equal(await activeBadge(), '6');
+    assert.equal(await activeBadge(), null, 'Unread badges belong only in the folder tree');
     mismatch.release();
     await settle(mismatch);
     assert((await snapshot()).every(row => row.badge === null && row.badgeLabel === null),
       `${name}: context mismatch clears retained badges and does not apply counts from the mismatched response`);
-    assert.equal(await activeBadge(), null, `${name}: the retained active-folder count is cleared too`);
+    assert.equal(await activeBadge(), null, 'Unread badges belong only in the folder tree');
     const verifiedAgain = await refreshCatalog(`restore-${name}`);
     assert((await snapshot()).every(row => row.badge === null),
       `${name}: a later deferred response cannot revive discarded counts`);
@@ -360,7 +364,7 @@ try {
 
   await until('SSE stream is connected', () => events.size);
   const beforeQuiet = await snapshot();
-  assert.equal(await activeBadge(), '6');
+  assert.equal(await activeBadge(), null, 'Unread badges belong only in the folder tree');
   const quiet = beginCase('quiet');
   for (const stream of events) stream.write('event: sync\ndata: {}\n\n');
   await waitRequest(quiet.name, 'deferred');
@@ -369,11 +373,11 @@ try {
     row.pathname === `${catalogRoute}/threads` && row.path === child && row.scenario === quiet.name));
   assert.equal(await evaluate(`window.fixtureCatalogSettled['quiet:1']`), undefined);
   assert.deepEqual(await snapshot(), beforeQuiet, 'The same quiet catalog keeps hydrated sidebar counts while full is held');
-  assert.equal(await activeBadge(), '6', 'The active folder title keeps its hydrated count during quiet refresh');
+  assert.equal(await activeBadge(), null, 'Unread badges belong only in the folder tree');
   quiet.release();
   await settle(quiet);
   assert.deepEqual((await snapshot()).map(row => row.badge), ['2', '13', '8', null]);
-  assert.equal(await activeBadge(), '8', 'Verified replacement updates the active title too');
+  assert.equal(await activeBadge(), null, 'Unread badges belong only in the folder tree');
   await verifyMoveTargets();
 
   assert(journal.every(row => row.method === 'GET'), 'The smoke must never send a mail write');

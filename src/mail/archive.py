@@ -269,6 +269,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
     complete = errors = reused_count = 0
     coverage = {}
     accelerated = set()
+    indexed_drafts = {}
     next_uids = {}
     reported = {}
     retried = set()
@@ -288,10 +289,18 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             scan.check(path)
             next_uids[folder.path] = getattr(client, "last_examine_uidnext", None)
             saved = 0
+            # The editor owns these transient versions. Archiving each autosave
+            # would keep old drafts indefinitely after replacement or discard.
+            mirrored = set()
+            if getattr(folder, "kind", None) == "drafts" and any((h.message_id or "").startswith("<draft-") for h in headers.values()):
+                from src.mail.draft_worker import mirrored_uids
+                mirrored = await asyncio.to_thread(mirrored_uids, storage_path, folder.path, validity, headers)
+                mirrored.difference_update(links)
+                mirrored.difference_update(uid for epoch, uid in excluded if epoch == validity)
             # Stream one new original at a time. Never hold a transaction or
             # the writer slot across IMAP. Finish all flag changes together.
             imported = set()
-            for uid in sorted(headers.keys() - links.keys(), reverse=True):
+            for uid in sorted(headers.keys() - links.keys() - mirrored, reverse=True):
                 if (validity, uid) in excluded:
                     continue
                 scan.check(path)
@@ -380,6 +389,9 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                         await asyncio.sleep(0)
                     if uid in imported:
                         continue
+                    if uid in mirrored:
+                        saved += 1
+                        continue
                     # Count the live IMAP copy for coverage, but never fetch it
                     # again while this exact UID and UIDVALIDITY remain valid.
                     if skipped := excluded.get((validity, uid)):
@@ -441,6 +453,12 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                         accelerated.add(path)
                 complete += 1
                 coverage[folder.path] = FolderCoverage.from_headers(validity, headers)
+                if mirrored:
+                    # Reconcile moves against the full IMAP scan. The index covers only
+                    # persisted UIDs, so replacing an editor copy must not rebuild it.
+                    indexed_drafts[folder.path] = FolderCoverage.from_unread_flags(
+                        validity, ((uid, h.unread) for uid, h in headers.items() if uid not in mirrored),
+                    )
             logger.info("Archived folder %s: %d/%d messages", folder.path, saved, total)
         except ScanConflict:
             await session.rollback()
@@ -464,6 +482,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             for stale_path in scan.dirty:
                 if coverage.pop(stale_path, None) is not None:
                     complete -= 1
+                indexed_drafts.pop(stale_path, None)
         if archive_status["last_scan_at"] is None:
             archive_status.update(folders_archived=complete, folders_total=len(paths), errors=errors)
     async with scan.writing():
@@ -512,6 +531,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             complete -= 1
         else:
             changed |= moved
+            coverage.update(indexed_drafts)
             changed |= await workspace_archive.publish(session, identity, generation, folders, move_enabled, coverage,
                                                        reported, membership_changed=moved)
     if cache is not None and not retry:

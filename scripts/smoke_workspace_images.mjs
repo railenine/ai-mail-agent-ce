@@ -272,7 +272,7 @@ try {
   let hold = false, redirect = false, servedRedirectId, syncConnected = false;
   let holdThreadList = true, threadListRequest, startupEventsRequest;
   let offerSmokeFolder = false, smokeFolderArchived = false, omitLocalAlias = false, localWithoutAlias = 0;
-  let lazyReader = false, lazyRevision = 1, thirdRevision = 1;
+  let lazyReader = false, lazyRevision = 1, thirdRevision = 1, localLists = 0;
   const lazyDetails = [], bodyReads = [];
   const offFolder = {folder: 'Off-folder fixture', uid_validity: 928, uid: 88};
   const thirdLocation = {...offFolder, uid: 89};
@@ -298,6 +298,7 @@ try {
     }
   });
   on('Network.responseReceived', ({response}) => {
+    if (response.url.startsWith(origin+'/api/workspace/threads?') && response.status===200) localLists++;
     if (response.url === `${origin}/api/workspace/events` && response.status === 200) syncConnected = true;
   });
   on('Network.loadingFailed', event => failed.set(event.requestId, event));
@@ -465,7 +466,13 @@ try {
       return;
     }
     assert.match(text, /Doe, Jane/);
-    assert.match(text, /primary-to@example\.test/);
+    const recipient = main+' [data-message-headers] [data-contact]';
+    assert.doesNotMatch(text, /primary-to@example\.test/);
+    await click(recipient);
+    assert.match(await cardText(main), /primary-to@example\.test/);
+    assert.equal(await evaluate(q(recipient)+'.getAttribute("aria-expanded")'),'true');
+    await click(recipient);
+    assert.doesNotMatch(await cardText(main), /primary-to@example\.test/);
     assert.match(text, /primary-cc@example\.test/);
     assert.equal(await subjectText(main), undefined);
     assert.doesNotMatch(text, /Image consent smoke|sibling-cc@example\.test/i);
@@ -668,7 +675,19 @@ try {
   await loaded(2);
   await click(content+' .mail-photo-open');
   await waitFor('approved frame expanded', () => evaluate(visible(content+' [role="dialog"] iframe')));
+  const photoScale = () => evaluate(q(content+' .mail-photo-tools output')+'.value');
+  assert.equal(await photoScale(), '100%');
   await click(content+' .mail-photo-tools [aria-pressed]');
+  assert.equal(await photoScale(), '150%');
+  await click(content+' .mail-photo-tools [aria-label="Уменьшить"]');
+  assert.equal(await photoScale(), '100%');
+  await click(content+' .mail-photo-tools [aria-pressed]');
+  await click(content+' .mail-photo-tools [aria-pressed]');
+  await click(content+' .photo-nav [aria-label="Сдвинуть вниз"]');
+  assert.equal(await photoScale(), '225%');
+  assert(await evaluate(q(frame)+'.style.transform.includes("64px")'));
+  await click(content+' .mail-photo-tools button:first-of-type');
+  assert.equal(await photoScale(), '100%');
   await click(content+' .mail-photo-tools [aria-label="Закрыть просмотр"]');
   await expectRequests(2);
   assert.equal(await evaluate(visible(frame)), true);
@@ -959,6 +978,7 @@ try {
   assert.match(replacementDetail.formatted.html, /Replacement formatted body/);
   await waitFor('new headers are displayed in the same selected thread',
     () => evaluate(`${q(`${main} [data-message-headers]`)}?.textContent.includes('replacement-to@example.test')`));
+  const afterReplacement = localLists;
   const contentState = await evaluate(`({
     oldFrameDisconnected: !window.smokeReplacedFrame.isConnected,
     framePresent: Boolean(${q(frame)}),
@@ -1049,7 +1069,11 @@ try {
   await expectRequests(finalRequests);
 
   phase = 'lazy server-folder reader loads only open cards';
+  // The replacement SSE triggers a second catalog refresh after the burst.
+  // Finish that scenario before holding a body request for a different sync.
+  await waitFor('post-replacement list returned', () => localLists > afterReplacement);
   await send('Emulation.clearDeviceMetricsOverride');
+  await waitFor('desktop layout after geometry checks', () => evaluate('innerWidth > 700'));
   lazyReader = true;
   smokeFolderArchived = false;
   // Let held synthetic responses reach application code even after an abort. This

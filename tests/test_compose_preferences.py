@@ -60,3 +60,28 @@ async def test_draft_persists_format_and_quotes_through_delivery(panel, monkeypa
     body = mime.get_body(preferencelist=("plain",)).get_content()
     assert "Answer" in body
     assert ("Earlier words" in body) is (quote or mode == "forward")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_markup", [False, True])
+async def test_switch_draft_format_keeps_source_identity_and_quote_preference(panel, include_markup):
+    params = {"source": {"archive_id": 1}, "mode": "reply", "include_quote": False}
+    draft = (await panel.http.post("open", json=params)).json()
+    fields = dict(to=["source@example.test"], subject="Test", body="**literal**\n<img>")
+    path = draft["id"]
+    plain_edit = dict(fields, version=1, plain_text=True, body_html="<b>Removed</b>")
+    plain = (await panel.http.put(path, json=plain_edit)).json()
+    assert plain["plain_text"] is True and plain["body_html"] is None
+    assert plain["source"] == draft["source"] and plain["include_quote"] is False
+    assert (await panel.http.get(path)).json() == plain
+    rich_edit = dict(fields, version=plain["version"], plain_text=False)
+    if include_markup:
+        rich_edit["body_html"] = "<b>Rich</b><script>hidden</script>"
+    rich = (await panel.http.put(path, json=rich_edit)).json()
+    assert rich["plain_text"] is False and rich["include_quote"] is False
+    assert rich["body_html"] == ("<b>Rich</b>" if include_markup else "**literal**<br>&lt;img&gt;")
+    assert (await panel.http.put(path, json=plain_edit)).status_code == 409
+    assert (await panel.http.post("open", json=params)).json() == rich
+    async with panel.sessions() as db:
+        row = await db.get(compose.ComposeDraft, path)
+        assert row.source["sha256"] == "0" * 64 and row.source["archive_id"] == 1

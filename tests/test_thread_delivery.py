@@ -4,6 +4,7 @@ import asyncio
 import imaplib
 import os
 import ssl
+from datetime import timedelta
 from contextlib import asynccontextmanager
 from email import policy
 from email.message import EmailMessage
@@ -19,6 +20,7 @@ from sqlalchemy import select
 from src.config import settings
 from src.api.workspace_reader import LiveCard, issue_read_selector
 from src.db import AsyncSessionLocal, Email, init_db
+from src.mail import draft_worker
 from src.mail.archive import archive_status, sync_imap_archive
 from src.mail.archive_workspace import workspace_archive
 from src.mail.imap_client import IMAPClient
@@ -82,6 +84,7 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
     with imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=ssl.create_default_context(), timeout=8) as mail:
         mail.login("smoke", settings.imap_password)
         assert mail.create("Sent")[0] == "OK"
+        assert mail.create("Drafts")[0] == "OK"
         assert mail.append("INBOX", None, None, original.as_bytes(policy=policy.SMTP))[0] == "OK"
     # Reconnect the same worker, as in production. A stable second scan
     # must actually use UID FLAGS, not silently fall back to full headers.
@@ -116,6 +119,18 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
             row, = response.json()["threads"]
             return row["has_draft"]
 
+        monkeypatch.setattr(draft_worker, "SETTLE", timedelta(0))
+
+        async def check_drafts(expected_count):
+            assert await draft_worker.sync_drafts(AsyncSessionLocal, settings.mail_storage_path) == 0
+            with imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=ssl.create_default_context(), timeout=8) as box:
+                box.login("smoke", settings.imap_password)
+                status, count = box.select("Drafts", readonly=True)
+                assert status == "OK" and int(count[0]) == expected_count
+                if expected_count:
+                    flags = box.fetch("1", "(FLAGS)")[1][0]
+                    assert b"\\Draft" in flags and b"\\Seen" in flags
+
         for mode in ("reply", "reply_all", "forward", "new"):
             source = {"read_binding":token} if mode == "forward" else {"archive_id":anchor}
             opened = (await client.post(base+"/new", json={"request_id":str(uuid4())}) if mode == "new" else
@@ -142,6 +157,20 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
             })
             assert update.status_code == 200, update.text
             version = {"version":update.json()["version"]}
+            await check_drafts(1)
+            await scan()
+            async with AsyncSessionLocal() as db:
+                current = workspace_archive.current(db)
+                assert current and current.coverage["INBOX"].validity == live.uid_validity
+                assert not current.index.live_uids.get("Drafts")
+            if mode == "new":
+                updated = await client.put(url, json={
+                    "version": version["version"], "to": update.json()["to"], "cc": [], "bcc": [],
+                    "subject": update.json()["subject"], "body": update.json()["body"], "attachment_ids": ids,
+                })
+                assert updated.status_code == 200
+                version = {"version": updated.json()["version"]}
+                await check_drafts(1)
             queued = await client.post(url+"/send", params={"background": True}, json=version)
             assert queued.status_code == 202 and queued.json()["status"] == "sending", queued.text
             # A second browser submission with the original version must
@@ -157,6 +186,7 @@ async def test_new_mail_replies_and_forward_deliver_files_and_store_one_sent_cop
                     await asyncio.sleep(.15)
             sent = await client.get(url)
             assert sent.status_code == 200 and sent.json()["status"] == "sent", sent.text
+            await check_drafts(0)
             assert not await thread_has_draft()
             repeated = await client.post(url+"/send", json=version)
             assert repeated.status_code in {200,409}

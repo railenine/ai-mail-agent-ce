@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+<title>Mail Core</title>
+<defs>
+<linearGradient id="mc-shell" gradientUnits="userSpaceOnUse" x1="140" y1="134" x2="464" y2="466">
+<stop stop-color="#4986E2"/><stop offset=".32" stop-color="#3467CA"/><stop offset=".55" stop-color="#2B56B9"/><stop offset=".76" stop-color="#3657BA"/><stop offset="1" stop-color="#565AC1"/>
+</linearGradient>
+<radialGradient id="mc-halo">
+<stop offset=".56" stop-color="#65D9FF" stop-opacity=".44"/><stop offset=".66" stop-color="#63D1FF" stop-opacity=".29"/><stop offset=".8" stop-color="#59BBFF" stop-opacity=".11"/><stop offset="1" stop-color="#57ACFF" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="mc-core" cx="39%" cy="35%" r="67%">
+<stop stop-color="#9BDEFF"/><stop offset=".58" stop-color="#83CFFF"/><stop offset="1" stop-color="#69B6FA"/>
+</radialGradient>
+</defs>
+<path fill="url(#mc-shell)" d="M281 76.01a38 38 0 0 1 38 0L484.5 171.56a38 38 0 0 1 19 32.91V395.53a38 38 0 0 1-19 32.91L319 523.99a38 38 0 0 1-38 0L115.5 428.44a38 38 0 0 1-19-32.91V204.47a38 38 0 0 1 19-32.91Z"/>
+<circle cx="300" cy="300" r="151" fill="url(#mc-halo)"/>
+<circle cx="300" cy="300" r="88" fill="url(#mc-core)"/>
+</svg>

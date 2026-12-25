@@ -240,9 +240,27 @@ async function exercise(browser, port, width) {
   }
   async function filter(value) {
     const selector = '[data-filter="'+value+'"]';
-    if (!await visible(selector)) await click('.list-menu > summary');
+    await click('.list-menu > summary');
+    assert(!await visible(selector));
+    await click('#listShowFilters');
+    assert(await page.inspect('document.activeElement.matches("#listFilters [aria-pressed=true]")'));
+    await noOverflow('Filter menu');
+    assert(await page.inspect(`(() => {
+      const r = document.querySelector('#listFilters').getBoundingClientRect();
+      return r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1;
+    })()`),'Filter menu fits the viewport');
+    if (mobile) {
+      assert(!await visible('#listShowFilters'));
+      await click('#listFiltersBack');
+    } else {
+      assert(await visible('#listShowFilters'));
+      await key('Escape','Escape',27);
+    }
+    assert(await visible('#listShowFilters[aria-expanded=false]'));
+    assert(!await visible(selector));
+    await click('#listShowFilters');
     await click(selector);
-    if (await visible(selector)) await click('.list-menu > summary');
+    assert(await page.inspect('!document.querySelector(".list-menu").open'));
   }
   async function noOverflow(where) {
     assert(await page.inspect('document.documentElement.scrollWidth <= innerWidth+1'),'No horizontal overflow in '+where);

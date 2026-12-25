@@ -346,26 +346,30 @@ def text_as_html(text):
     return html.escape(text).replace("\n", "<br>")
 
 
-def delivery_headers(draft):
+def delivery_headers(draft, *, draft_copy=False):
     headers = {"Subject": _header(draft.subject)}
     envelope, seen = [], set()
     for field in ("to", "cc", "bcc"):
         addresses = _without_seen((_address(value) for value in getattr(draft, field)), seen)
         envelope.extend(addresses)
-        if addresses and field != "bcc":
+        if addresses and (field != "bcc" or draft_copy):
             headers[field] = ", ".join(addresses)
-    if not envelope:
+    if not envelope and not draft_copy:
         raise ComposeError(422, "Укажите хотя бы одного получателя.")
     return headers, envelope
 
 
-def _build_mime(draft, message, message_id):
+def _build_mime(draft, message, message_id, *, draft_copy=False):
     mime = EmailMessage(policy=policy.SMTP)
     try:
-        mime["From"] = sender_address()
+        if draft_copy and settings.smtp_user.strip() in {"", "user@example.com"} and not settings.smtp_from_address.strip():
+            if "@" in settings.imap_user:
+                mime["From"] = _address(settings.imap_user)
+        else:
+            mime["From"] = sender_address()
     except DeliveryRejected as exc:
         raise ComposeError(503, str(exc)) from exc
-    headers, envelope = delivery_headers(draft)
+    headers, envelope = delivery_headers(draft, draft_copy=draft_copy)
     for field, value in headers.items():
         mime[field] = value
     if not _MSG_ID.fullmatch(message_id):
@@ -413,6 +417,16 @@ def _build_mime(draft, message, message_id):
 
 
 async def prepare_outgoing(db, draft, message_id: str) -> tuple[bytes, list[str]]:
+    return await _serialize(db, draft, message_id, draft_copy=False)
+
+
+async def prepare_draft_copy(db, draft, message_id: str) -> bytes:
+    # Bcc belongs in the owner's editable draft only. Never return an SMTP envelope.
+    raw, _ = await _serialize(db, draft, message_id, draft_copy=True)
+    return raw
+
+
+async def _serialize(db, draft, message_id, *, draft_copy):
     message = None
     if draft.mode != "new":
         message, digest = await _original(db, _saved_source(draft.source))
@@ -420,7 +434,7 @@ async def prepare_outgoing(db, draft, message_id: str) -> tuple[bytes, list[str]
             raise ComposeError(409, "Исходное письмо изменилось. Откройте новый черновик.")
     # Quoting, base64 and final serialization can otherwise block unrelated
     # folder requests on the API event loop for multi-megabyte emails.
-    mime, envelope, forwarded_bytes = await asyncio.to_thread(_build_mime, draft, message, message_id)
+    mime, envelope, forwarded_bytes = await asyncio.to_thread(_build_mime, draft, message, message_id, draft_copy=draft_copy)
     await add_to_message(db, getattr(draft, "id", None), mime, forwarded_bytes=forwarded_bytes)
     return await asyncio.to_thread(mime.as_bytes), envelope
 

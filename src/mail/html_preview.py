@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 import nh3
 from pydantic import BaseModel
 from src.mail.archive_attachments import ArchiveLimitExceeded, _parts, payload_is_downloadable
-from src.mail.html_folds import fold_hint, fold_mail_html
+from src.mail.html_folds import authored_html_text, fold_hint, fold_mail_html
 
 _IMAGE_LIMIT = 3 * 1024 * 1024
 _MESSAGE_LIMIT = 6 * 1024 * 1024
@@ -190,6 +190,15 @@ def _media_url(tag, value, images):
 
 def format_mail_html(raw: str | None, images: InlineImages | None = None,
                      *, budget: ImageBudget | None = None) -> FormattedMail | None:
+    return _prepare_mail(raw, images, budget)
+
+
+def translation_html_text(raw: str) -> str:
+    """Sanitize as for reading, without building any media or embedding URLs."""
+    return _prepare_mail(raw, None, None, translation=True) or ""
+
+
+def _prepare_mail(raw, images, budget, *, translation=False):
     if not raw or not raw.strip():
         return None
     remaining = min(_MESSAGE_LIMIT, budget.remaining) if budget else _MESSAGE_LIMIT
@@ -259,9 +268,13 @@ def format_mail_html(raw: str | None, images: InlineImages | None = None,
                 "video": {"controls": "", "preload": "none"},
             },
         )
+        if translation:
+            return authored_html_text(sanitized)
         return fold_mail_html(sanitized, hide_media=not media)
 
     html = clean(False)
+    if translation:
+        return html
     with_media = clean(True) if re.search(r"<(?:img|audio|video|source)\b", raw, re.I) else None
     if with_media and not local_image and not _MEDIA_SOURCE.search(with_media):
         with_media = None

@@ -31,6 +31,7 @@ const server = createServer(async (req, res) => {
       '<meta name="mail-draft-scope" content="' + 'a'.repeat(64) + '"></head>') : raw);
   }
   if (pathname === api + '/compose/lookup' && req.method === 'POST') return json({drafts:[]});
+  if (pathname === api + '/signature' && req.method === 'GET') return json({version:1,enabled:true,text:'Team'});
   const section = pathname.match(/^\/api\/workspace\/settings\/(sync|profile|learning)$/)?.[1];
   if (section) {
     if (req.method === 'GET') {
@@ -78,7 +79,13 @@ async function exercise(page, port, width) {
   };
   reads = [];
   writes = [];
-  const mobile = width === 390;
+  const mobile = width <= 700;
+  async function shot(label) {
+    if (!process.env.MAIL_SETTINGS_SHOTS) return;
+    const {writeFile} = await import('node:fs/promises');
+    const {data} = await page.command('Page.captureScreenshot',{format:'png'});
+    await writeFile(process.env.MAIL_SETTINGS_SHOTS + '/prefs-' + width + '-' + label + '.png',Buffer.from(data,'base64'));
+  }
   await page.command('Emulation.setDeviceMetricsOverride', {width,height:844,mobile,deviceScaleFactor:1});
   await page.command('Emulation.setTouchEmulationEnabled', {enabled:mobile});
   const {until,visible,click,set} = browserFormControls(page, mobile);
@@ -88,7 +95,10 @@ async function exercise(page, port, width) {
   async function checkTab(tab) {
     const section = dialog + ' [data-settings-section="' + tab + '"]';
     await until('Active settings section ' + tab, () => visible(section));
-    assert(await visible(dialog + ' [data-settings-nav="' + tab + '"][aria-selected="true"]'));
+    if (mobile) {
+      assert(await visible('#mailSettingsBack'));
+      assert(!await visible('.settings-tabs'));
+    } else assert(await visible(dialog + ' [data-settings-nav="' + tab + '"][aria-selected="true"]'));
     assert(await page.inspect(`(() => {
       const panel = document.querySelector(${JSON.stringify(section)});
       const box = panel.getBoundingClientRect();
@@ -97,10 +107,11 @@ async function exercise(page, port, width) {
     })()`), 'Section must fit the viewport: ' + tab);
   }
   async function select(tab) {
+    if (mobile && await visible('#mailSettingsBack')) await click('#mailSettingsBack');
     await click(dialog + ' [data-settings-nav="' + tab + '"]');
     await checkTab(tab);
   }
-  const opening = 'input[name="searchOpening"][value="message-thread"]';
+  const opening = '#searchOpening';
   const reading = ['#settingsAutoImages', '#settingsCollapseQuotes', '#settingsCollapseSignatures'];
   const widths = `['mail.reading.columns.v1', 'mail.assistant.width.v1'].map(key => localStorage.getItem(key))`;
   async function load() {
@@ -111,8 +122,11 @@ async function exercise(page, port, width) {
   }
   async function open() {
     await click('#mailSettingsButton');
-    await until('Settings open on search', () => visible(dialog + ' #defaultSearchScope'));
-    await checkTab('search');
+    await until('Settings open', () => visible(dialog + ' .settings-tabs'));
+    if (mobile) assert(!await visible(dialog+' [data-settings-section=appearance]'));
+    else await checkTab('appearance');
+    await shot(writes.length ? 'home' : 'dark');
+    await select('search');
   }
   async function close() {
     await click('#mailSettingsClose');
@@ -124,10 +138,14 @@ async function exercise(page, port, width) {
   await load();
   assert.deepEqual(await page.inspect(widths), ['[275,350]', '420']);
   await open();
-  await click(opening);
+  await set(opening, 'message-thread');
   await set('#defaultSearchScope', 'archive');
   await select('appearance');
-  await click('#themeToggle');
+  const currentDesign = () => page.inspect('document.documentElement.dataset.design');
+  assert.equal(await currentDesign(), 'next');
+  await set('#settingsDesign', 'classic');
+  assert.equal(await currentDesign(), 'classic');
+  await set('#settingsTheme', 'light');
   await set('#settingsDensity', 'compact');
   await click('#settingsResetWidths');
   assert.deepEqual(await page.inspect(widths), [null, null]);
@@ -136,7 +154,15 @@ async function exercise(page, port, width) {
   await set('#menuReaderOrder', 'oldest');
   for (const selector of reading) await click(selector);
   await select('compose');
-  assert(await visible(dialog + ' #signatureSettings'));
+  await until('Signature loaded', () => visible('#signatureText:enabled'));
+  await set('#signatureText','<b>test</b>');
+  assert.equal(await page.inspect('document.querySelector("#signaturePreview").textContent'),'<b>test</b>');
+  assert(!await visible('#signaturePreview b'));
+  await click('#mailSettingsClose');
+  await shot('exit');
+  await click('#settingsStay');
+  assert.equal(await value('#signatureText'),'<b>test</b>');
+  await set('#signatureText','Team');
   await select('folders');
   const orders = await page.inspect(`[...document.querySelector('#settingsRuleFolder').options]
     .find(option => option.textContent.includes('Orders'))?.value`);
@@ -166,7 +192,11 @@ async function exercise(page, port, width) {
   assert.deepEqual(reads, [], 'Opening local preferences does not fetch private server settings');
   assert.deepEqual(writes, [], 'Browser preferences must not change server settings');
   await select('sync');
-  await until('Sync controls loaded', () => visible('#settingsSaveSync:enabled'));
+  await until('Sync controls loaded', () => visible('#settingsInterval:enabled'));
+  settings.sync.connected = false;
+  await click('#settingsCheckSync');
+  await until('Live status refreshed', () => page.inspect('document.querySelector("#settingsConnection").textContent === "Нет подключения"'));
+  assert.equal(writes.length,0);
   assert.equal(await value('#settingsInterval'), '30');
   assert.equal(await value('#settingsReserve'), '2');
   assert(await checked('#settingsIncrementalImap'));
@@ -174,6 +204,7 @@ async function exercise(page, port, width) {
   assert(!await checked('#settingsIncrementalImap'));
   await set('#settingsInterval', '60');
   await set('#settingsReserve', '5');
+  assert(await visible('#settingsCheckSync:disabled'));
   await click('#settingsSaveSync');
   await until('Sync saved', () => writes.length === 1);
   assert.deepEqual(writes[0], {section:'sync',payload:{revision:'1',interval_seconds:60,reserve_gb:5,incremental_imap:false}});
@@ -200,9 +231,15 @@ async function exercise(page, port, width) {
     ['light', 'compact']);
   assert.equal(await value('#searchScope'), 'archive');
   await open();
-  assert.equal(await checked(opening), true);
+  assert.equal(await value(opening), 'message-thread');
   assert.equal(await value('#defaultSearchScope'), 'archive');
   await select('appearance');
+  assert.equal(await value('#settingsDensity'), 'compact');
+  assert.equal(await currentDesign(), 'classic');
+  assert.equal(await value('#settingsDesign'), 'classic');
+  await set('#settingsDesign', 'next');
+  await shot('appearance');
+  assert.equal(await currentDesign(), 'next');
   assert.equal(await value('#settingsDensity'), 'compact');
   await select('reading');
   assert.equal(await value('#menuReaderOrder'), 'oldest');
@@ -225,6 +262,43 @@ async function exercise(page, port, width) {
   assert.deepEqual(writes[3], {section:'learning',payload:{revision:'1',mode:'all'}});
   await close();
   assert.equal(writes.length, 4);
+  await open();
+  await select('compose');
+  await until('Preview restored', () => visible('#signatureText:enabled'));
+  await shot('write');
+  await select('hermes');
+  await until('Profile reloaded', () => visible('#settingsProfileName:enabled'));
+  await until('Mode reloaded', () => visible('#settingsLearningMode:enabled'));
+  assert.equal(await page.inspect('document.querySelector("#settingsPanel-hermes").scrollTop'),0);
+  await shot('hermes');
+  await set('#settingsDuties','x'.repeat(221));
+  await select('reading');
+  await click('#mailSettingsClose');
+  await click('#settingsCommit');
+  await until('Invalid field brought into view',()=>page.inspect('document.activeElement.id === "settingsDuties"'));
+  assert.equal(writes.length,4,'Invalid settings must not be sent');
+  await set('#settingsDuties','Контроль поставок');
+  settings.profile.revision = '3';
+  settings.profile.name = 'Updated';
+  await set('#settingsProfileName', 'My draft');
+  await click('#settingsSaveProfile');
+  await click('#settingsReloadProfile');
+  await click('#settingsKeepProfile');
+  assert.equal(await value('#settingsProfileName'),'My draft');
+  await click('#settingsReloadProfile');
+  await click('#settingsDiscardProfile');
+  await until('Conflict resolved',async()=>await value('#settingsProfileName') === 'Updated');
+  await set('#settingsProfileName','Final');
+  await select('sync');
+  await until('Sync loaded again',()=>visible('#settingsInterval:enabled'));
+  await set('#settingsInterval','120');
+  await click('#mailSettingsClose');
+  await until('Unsaved sections',()=>page.inspect('document.querySelector("#settingsExitChanges").textContent.includes("Hermes") && document.querySelector("#settingsExitChanges").textContent.includes("Синхронизация")'));
+  await click('#settingsCommit');
+  await until('Batch save closed',async()=>!await visible(dialog));
+  assert.equal(settings.profile.name,'Final');
+  assert.equal(settings.sync.interval_seconds,120);
+  assert.equal(writes.length,7);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(page.counts, {runtimeExceptions:0,blockedHttpDestinations:0});
   console.log('PASS ' + width + 'px: settings navigation, persistence, width reset, folder actions, shortcuts, sync, profile and learning scope');
@@ -236,7 +310,7 @@ try {
   await once(server, 'listening');
   const {port} = server.address();
   browser = await startBrowser(chrome, port, {width:1440,height:844}, 7000);
-  for (const width of [1440,390]) {
+  for (const width of [1440,768,390,320]) {
     const page = await browser.page();
     try { await exercise(page, port, width); }
     finally { await page.close(); }

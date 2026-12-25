@@ -1,6 +1,28 @@
 (() => {
   const ui = window.mailSettingsWorkspace;
   const byId = id => document.getElementById(id);
+  const opening = byId('searchOpening');
+  const searchKey = 'mail.search.opening.v1';
+  const notice = byId('mailSettingsStatus');
+  const sessionOnly = 'Не удалось сохранить выбор в браузере. Он действует до перезагрузки страницы.';
+  function restoreOpening() {
+    try {
+      const value = localStorage.getItem(searchKey);
+      opening.value = [...opening.options].some(o => o.value === value) ? value : 'thread';
+      notice.textContent = 'Выбор сохраняется в этом браузере.';
+    } catch { notice.textContent = sessionOnly; }
+  }
+  restoreOpening();
+  window.mailPreferences = {searchOpening:() => opening.value};
+  window.addEventListener('storage', event => {
+    if (event.key === searchKey || event.key === null) restoreOpening();
+  });
+  opening.addEventListener('change', () => {
+    try {
+      localStorage.setItem(searchKey, opening.value);
+      notice.textContent = 'Сохранено в этом браузере. Действует со следующего открытия письма из поиска.';
+    } catch { notice.textContent = sessionOnly; }
+  });
   const local = (id, fallback, apply) => {
     const field = byId(id);
     const key = 'mail.' + id + '.v1';
@@ -58,7 +80,7 @@
   filing.addEventListener('click', () => {
     const tab = document.querySelector('[data-settings-nav="filing"]');
     tab.click();
-    tab.focus({preventScroll:true});
+    if (tab.getClientRects().length) tab.focus({preventScroll:true});
   });
   function updateActions() {
     const item = selectedFolder();

@@ -27,14 +27,80 @@
   margin-block-start: calc(8px + var(--reader-card-gap));
 }
 
-.history-progress[data-history-progress] {
-  justify-self: start;
-  max-inline-size: 100%;
-  block-size: auto;
-  min-block-size: 3.25rem;
-  padding-block: 8px;
+/* A quiet divider below the open letter, shared by archive and live readers. */
+.history-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  justify-self: center;
+  gap: 10px;
+  inline-size: min(100%, 28rem);
+  min-inline-size: 0;
+  min-block-size: 2rem;
+  margin: 0;
+  padding-block: 5px;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  line-height: 1.45;
   overflow-anchor: none;
 }
+
+.history-progress::before,
+.history-progress::after {
+  content: "";
+  flex: 1 1 0;
+  block-size: 1px;
+  background: linear-gradient(90deg, transparent, var(--line) 75%, var(--line));
+}
+.history-progress::after { transform: scaleX(-1); }
+
+.history-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.history-spinner {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: conic-gradient(from 25deg, var(--accent-bg), var(--accent-border) 52%, var(--brand) 94%);
+  mask: radial-gradient(closest-side, transparent 67%, black 74% 93%, transparent);
+  animation: history-spin .9s linear infinite;
+}
+
+@keyframes history-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .history-spinner { animation: none; }
+}
+@media (forced-colors: active) {
+  .history-spinner { mask: none; border: 2px solid CanvasText; border-right-color: transparent; }
+}
+
+.history-progress[data-history-complete] .history-status::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 5px;
+  border: solid var(--success, var(--brand));
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.history-progress:has(.history-retry:is(:focus, :not([aria-disabled="true"]))) {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.history-progress:has(.history-retry:is(:focus, :not([aria-disabled="true"])))::before,
+.history-progress:has(.history-retry:is(:focus, :not([aria-disabled="true"])))::after {
+  content: none;
+}
+.history-retry[aria-disabled="true"]:focus { opacity: .65; }
 
 .history-progress[data-history-progress]:not(:first-child) {
   margin-block-start: var(--reader-card-gap);
@@ -54,13 +120,6 @@
   display: none;
 }
 
-@media (max-width: 480px) {
-  .history-progress[data-history-progress] {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: start;
-    align-content: center;
-  }
-}
 
 .mail-body-placeholder .letter {
   padding-block-start: 13px;

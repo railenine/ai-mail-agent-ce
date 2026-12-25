@@ -51,6 +51,36 @@ async def test_standalone_restore_list_delete_and_owner(panel, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_all_modes_picker_paginates_owner_drafts_and_resumes_by_id(panel, monkeypatch):
+    original = await new(panel)
+    modes = ("reply", "reply_all", "forward")
+    drafts = [original, *[await open_draft(panel, mode) for mode in modes]]
+    assert [row["id"] for row in (await panel.http.get("new")).json()["drafts"]] == [original["id"]]
+    picker = "new?all_modes=true&limit=2"
+    first = (await panel.http.get(picker)).json()
+    last = (await panel.http.get(picker + "&offset=2")).json()
+    assert first["has_more"] and not last["has_more"]
+    rows = first["drafts"] + last["drafts"]
+    assert len(rows) == 4
+    assert {row["mode"]: row["id"] for row in rows} == {d["mode"]: d["id"] for d in drafts}
+    for row in rows:
+        assert set(row) == {"id", "mode", "subject", "to", "status", "error", "updated_at", "version"}
+        restored = (await panel.http.get(row["id"])).json()
+        assert restored in drafts
+    async with panel.sessions() as db:
+        for draft, status in zip(drafts, ("sent", "unknown_closed", "unknown", "copy_pending")):
+            row = await db.get(compose.ComposeDraft, draft["id"])
+            row.status = status
+        await db.commit()
+    pending = (await panel.http.get(picker)).json()
+    assert not pending["has_more"]
+    assert {d["status"] for d in pending["drafts"]} == {"unknown", "copy_pending"}
+    monkeypatch.setattr(settings, "app_auth_username", "different-owner")
+    assert (await panel.http.get(picker)).json() == {"drafts": [], "has_more": False}
+    assert (await panel.http.get(drafts[-1]["id"])).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_new_delivery_uses_no_source_and_retries_only_the_sent_copy(panel, monkeypatch):
     monkeypatch.setattr(compose.service, "prepare_outgoing", prepare_outgoing)
     original = AsyncMock(side_effect=AssertionError("a standalone draft has no source message"))
@@ -88,3 +118,4 @@ async def test_standalone_endpoints_require_owner_panel_session(panel, monkeypat
     monkeypatch.setattr(panel_login, "signed_in", AsyncMock(return_value=False))
     assert (await panel.http.post("new", json={"request_id": str(uuid4())})).status_code == 401
     assert (await panel.http.get("new")).status_code == 401
+    assert (await panel.http.get("new?all_modes=true")).status_code == 401

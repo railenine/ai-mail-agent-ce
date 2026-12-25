@@ -1,0 +1,24 @@
+<svg role="img" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="266.35 116.25 454 454">
+<title>Mail Bird</title>
+<defs>
+<linearGradient id="mba-0" gradientUnits="userSpaceOnUse" x1="392" y1="134" x2="574" y2="289"><stop offset="0%" stop-color="#7064cb"/><stop offset="20%" stop-color="#525dcb"/><stop offset="45%" stop-color="#335fc7"/><stop offset="77%" stop-color="#2c6dd1"/><stop offset="100%" stop-color="#3688e7"/></linearGradient>
+<linearGradient id="mba-1" gradientUnits="userSpaceOnUse" x1="356" y1="516" x2="648" y2="247"><stop offset="0%" stop-color="#7164c8"/><stop offset="18%" stop-color="#505dca"/><stop offset="33%" stop-color="#335fc0"/><stop offset="48%" stop-color="#2b56b9"/><stop offset="68%" stop-color="#3875d6"/><stop offset="84%" stop-color="#4099e9"/><stop offset="100%" stop-color="#5fb9f4"/></linearGradient>
+<linearGradient id="mba-2" gradientUnits="userSpaceOnUse" x1="276" y1="195" x2="599" y2="323"><stop offset="0%" stop-color="#2f66c3"/><stop offset="27%" stop-color="#448fea"/><stop offset="56%" stop-color="#62bafd"/><stop offset="78%" stop-color="#87d6ff"/><stop offset="100%" stop-color="#69b6fa"/></linearGradient>
+<linearGradient id="mba-3" gradientUnits="userSpaceOnUse" x1="405" y1="481" x2="716" y2="297"><stop offset="0%" stop-color="#4949a9"/><stop offset="26%" stop-color="#2c49ac"/><stop offset="54%" stop-color="#284fae"/><stop offset="78%" stop-color="#2863c5"/><stop offset="100%" stop-color="#337ed6"/></linearGradient>
+<linearGradient id="mba-4" gradientUnits="userSpaceOnUse" x1="464" y1="399" x2="540" y2="380"><stop offset="0%" stop-color="#233fa3"/><stop offset="60%" stop-color="#203f9f"/><stop offset="100%" stop-color="#2b56b9"/></linearGradient>
+<radialGradient id="mba-5" gradientUnits="userSpaceOnUse" cx="714" cy="292" r="130"><stop offset="0%" stop-color="#80d9ff" stop-opacity="1"/><stop offset="12%" stop-color="#6ec9fc" stop-opacity="1"/><stop offset="25%" stop-color="#59b7f4" stop-opacity="1"/><stop offset="42%" stop-color="#52adee" stop-opacity="0.97"/><stop offset="69%" stop-color="#419cec" stop-opacity="0.66"/><stop offset="100%" stop-color="#3894e4" stop-opacity="0"/></radialGradient>
+<radialGradient id="mba-6" gradientUnits="userSpaceOnUse" cx="271" cy="197" r="152"><stop offset="0%" stop-color="#2c50a7" stop-opacity="0.91"/><stop offset="100%" stop-color="#3464cc" stop-opacity="0"/></radialGradient>
+<radialGradient id="mba-7" gradientUnits="userSpaceOnUse" cx="714" cy="292" r="105"><stop offset="0%" stop-color="#3095d9" stop-opacity="1"/><stop offset="18%" stop-color="#2c8bd5" stop-opacity="0.93"/><stop offset="30%" stop-color="#2b7fd1" stop-opacity="0.87"/><stop offset="54%" stop-color="#2c6ec7" stop-opacity="0.72"/><stop offset="100%" stop-color="#2a5abf" stop-opacity="0"/></radialGradient>
+<clipPath id="mba-cut"><path d="M270.3 195.6 C334.9 224.7 402.1 235 468.8 245.4 C499 250.1 516 253 532.2 268.6 C548.1 283.8 558 298.3 573.9 311.3 C600.3 303.4 611.3 271.1 643.2 265.7 C662.9 261.7 679.7 266.6 692.4 282.1 Q705.6 284.6 716.4 290.5 C681.8 300.9 670.9 328.6 658.3 359.2 C639.3 406.1 605.5 436.1 553 448.9 C510.8 459.1 476.7 453 432.7 478.9 C400.7 497.9 366.4 531.9 345.5 558.6 Q359 513.3 394.8 473.2 Q340.9 484.5 287.6 472.6 C358.6 463.4 437.9 436.4 487.7 384.5 C461 382.1 435.6 369.9 415.1 351.5 Q448.9 348.2 480.3 333.6 C411.1 348.2 353.3 332.8 327.8 284.9 Q378.5 298.5 447.3 292.4 C356.5 285.5 292.8 273.8 270.3 195.6Z"/></clipPath>
+</defs>
+<path d="M387.65 127.9 C432.7 165 487.3 190 535 212.7 C559 224 571 232.6 578.4 252.6 C583.8 267.1 584.9 278.5 590.3 290.6 Q582.1 297.3 574.5 300 C556.6 282.3 544.6 261.9 522.2 250.5 C500.8 239.8 470 237.8 417.1 228.1 Q408 214.4 403 198.2 Q422 208.7 444.9 215.1 C408.4 192.4 386.3 170.3 387.65 127.9Z" fill="url(#mba-0)"/>
+<g clip-path="url(#mba-cut)">
+<path d="M260 180H729V570H260Z" fill="url(#mba-1)"/>
+<path d="M261 187H440V359H261Z" fill="url(#mba-6)"/>
+<path d="M269 191 L546 238 L573.9 311.3 Q588.2 324.6 604.5 330.3 C554.7 327.9 540 283.3 498.7 273.4 C447.6 261.2 322.1 269.7 270.3 195.6Z" fill="url(#mba-2)"/>
+<path d="M717 290.5 C680.9 292.7 654.6 309.5 640.2 344.5 C624.7 384 604.8 410.6 563.1 424.4 C536.8 433.2 509.6 433.5 480.8 444.8 Q443.5 460.1 413 492 L421 529 L690 499 L753 301Z" fill="url(#mba-3)"/>
+<path d="M461.8 405.9 Q507.7 403.2 538.3 378.2 Q514.8 387.2 487.7 384.5 L467 382Z" fill="url(#mba-4)"/>
+<path d="M565 233H729V435H565Z" fill="url(#mba-5)"/>
+<path d="M717 290.5 C680.9 292.7 654.6 309.5 640.2 344.5 C624.7 384 604.8 410.6 563.1 424.4 C536.8 433.2 509.6 433.5 480.8 444.8 Q443.5 460.1 413 492 L421 529 L690 499 L753 301Z" fill="url(#mba-7)"/>
+</g>
+</svg>

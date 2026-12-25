@@ -12,8 +12,11 @@ async def test_login_brand_is_available_before_sign_in(monkeypatch):
     monkeypatch.setattr(settings, "app_auth_enabled", True)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
         page = await client.get("/login")
-        assert page.status_code == 200 and 'src="/static/mail-logo.svg"' in page.text
-        logo = await client.get("/static/mail-logo.svg")
+        url = "/static/mail-logo.svg?v=bird-1"
+        assert page.status_code == 200 and f'src="{url}"' in page.text
+        assert f'href="{url}"' in page.text
+        logo = await client.get(url)
+        assert "<title>Mail Bird</title>" in logo.text
         assert logo.status_code == 200 and logo.headers["content-type"].startswith("image/svg+xml")
         assert (await client.head("/static/mail-logo.svg")).status_code == 200
         assert (await client.post("/static/mail-logo.svg")).status_code == 401
