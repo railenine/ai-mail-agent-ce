@@ -123,6 +123,9 @@
       <label class="settings-row"><span>Проверять почту<small class="settings-help">Уведомления IMAP могут запустить обновление раньше.</small></span>
         <select id="settingsInterval"><option value="30">Каждые 30 с</option><option value="60">Каждую минуту</option><option value="120">Раз в 2 мин</option><option value="300">Раз в 5 мин</option></select>
       </label>
+      <label class="settings-row"><span>Ускоренная синхронизация<small class="settings-help">Если сервер IMAP поддерживает этот режим, запрашиваем только изменения. При расхождениях или отключении возвращаемся к обычной сверке.</small></span>
+        <input type="checkbox" id="settingsIncrementalImap" role="switch">
+      </label>
       <label class="settings-row"><span>Резерв места на VPS<small class="settings-help">Если свободного места меньше резерва, запись новых оригиналов приостановится. Сохранённые письма останутся в архиве.</small></span>
         <select id="settingsReserve"><option value="2">2 ГиБ</option><option value="5">5 ГиБ</option><option value="10">10 ГиБ</option></select>
       </label>
@@ -130,10 +133,12 @@
     fill(data) {
       byId('settingsInterval').value = data.interval_seconds;
       byId('settingsReserve').value = data.reserve_gb;
+      byId('settingsIncrementalImap').checked = data.incremental_imap !== false;
       byId('settingsConnection').textContent = data.connected ? 'IMAP подключён' : 'Нет подключения к IMAP';
       byId('settingsLastScan').textContent = 'Архив · ' + (statuses[data.state] || 'Ожидание') +
         (data.last_scan_at ? ' · Проверка ' + date(data.last_scan_at) : '');
     },
-    read:() => ({interval_seconds:Number(byId('settingsInterval').value), reserve_gb:Number(byId('settingsReserve').value)}),
+    read:() => ({interval_seconds:Number(byId('settingsInterval').value), reserve_gb:Number(byId('settingsReserve').value),
+      incremental_imap:byId('settingsIncrementalImap').checked}),
   });
 })();

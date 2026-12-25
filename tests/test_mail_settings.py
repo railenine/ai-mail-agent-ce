@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from src.api import archive_assist, panel_login
 from src.config import settings
 from src.db import Email
-from src.mail import archive, hermes_learning as learning
+from src.mail import archive, hermes_learning as learning, sync_preferences
 from src.mail.owner_work_profile import _profile_path, read_owner_work_profile
 from src.mail.sync_preferences import read_sync
 from src.main import app
@@ -64,6 +64,51 @@ async def test_sync_wakes_worker_and_enforces_reserve(panel, tmp_path, monkeypat
         context.setattr(archive.shutil, "disk_usage", lambda _: SimpleNamespace(free=4 * 1024**3))
         with pytest.raises(OSError, match="Insufficient"):
             archive.save_original(tmp_path, b"mail")
+
+
+@pytest.mark.asyncio
+async def test_incremental_toggle_preserves_legacy_preferences_and_is_scoped(panel, tmp_path, monkeypatch):
+    http, _ = panel
+    path = "settings/sync"
+    prefs = sync_preferences._path(tmp_path)
+    legacy = b'{"interval_seconds":120,"reserve_gb":10}'
+    sync_preferences.write_private(prefs, legacy)
+    initial = (await http.get(path)).json()
+    assert initial["incremental_imap"] is True
+    payload = dict(revision=initial["revision"], incremental_imap=False)
+    assert (await http.put(path, json=dict(payload, incremental_imap="false"))).status_code == 422
+    saved = (await http.put(path, json=payload)).json()
+    assert saved["incremental_imap"] is False
+    assert (saved["interval_seconds"], saved["reserve_gb"]) == (120, 10)
+    assert prefs.read_bytes() == legacy
+    assert not read_sync(tmp_path).incremental_imap
+    assert (await http.put(path, json=payload)).status_code == 409
+    with monkeypatch.context() as context:
+        context.setattr(settings, "imap_user", "other@example.test")
+        assert read_sync(tmp_path).incremental_imap
+
+    # A client predating the toggle can still save the other two options.
+    changed = (await http.put(path, json=dict(revision=saved["revision"], interval_seconds=60))).json()
+    assert changed["incremental_imap"] is False
+    assert json.loads(prefs.read_bytes()) == {"interval_seconds": 60, "reserve_gb": 10}
+    restored = await http.put(path, json=dict(revision=changed["revision"], incremental_imap=True))
+    assert restored.json()["incremental_imap"] is True and read_sync(tmp_path).incremental_imap
+
+
+def test_failed_settings_write_restores_sync_mode(tmp_path, monkeypatch):
+    before = read_sync(tmp_path)
+    write = sync_preferences.write_private
+
+    def fail_preferences(path, raw):
+        if path == sync_preferences._path(tmp_path):
+            raise OSError("Sync preferences not writable")
+        write(path, raw)
+
+    monkeypatch.setattr(sync_preferences, "write_private", fail_preferences)
+    with pytest.raises(OSError):
+        sync_preferences.save_sync(tmp_path, sync_preferences.SyncPreferences(
+            incremental_imap=False, interval_seconds=60))
+    assert read_sync(tmp_path) == before
 
 
 @pytest.mark.asyncio

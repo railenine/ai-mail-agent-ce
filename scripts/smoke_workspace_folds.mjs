@@ -94,6 +94,8 @@ const messages = [
     '2026年3月15日', 'B <b@example.test> 写道：', 'Older answer in full',
     '> Earliest detail', 'Continuation of older answer',
   ].join('\n')},
+  {archive_id:44, subject:'Large plain report', body_text:Array.from({length:1800},
+    (_, i) => 'Shipment '+i+' with numbered items <sample> and totals').join('\n')},
 ].map(item => ({...item, id:item.archive_id, uid:item.archive_id, folder:'INBOX',
   received_at:'2026-01-10T09:00:00Z', sender:'sender@example.test', to:['test@example.test'], cc:[],
   unread:false, attachments:item.attachments || []}));
@@ -321,6 +323,14 @@ try {
       assert.match(await body(), /Earliest detail/);
       await click(plainQuote+' > summary');
       assert.doesNotMatch(await body(), /Previous answer|Older answer|Earliest detail|Continuation/);
+      if (mobile) await click('[data-pane-target=list]');
+      await click('[data-thread="archive-44"]');
+      const report = 'document.querySelector('+JSON.stringify(letter+' .letter-body')+')';
+      await until('Large plain report rendered in blocks', async () =>
+        await page.inspect(report+'?.querySelectorAll("[data-text-lines]").length > 1'));
+      assert.equal(await page.inspect(report+'.textContent === '+JSON.stringify(messages.at(-1).body_text)), true);
+      assert.equal(await page.inspect('getComputedStyle('+report+'.firstElementChild).contentVisibility'), 'auto');
+      assert.equal(await page.inspect('document.documentElement.scrollWidth <= innerWidth'), true);
       assert.deepEqual(page.counts, {runtimeExceptions:0, blockedHttpDestinations:0});
       console.log('PASS '+width+'px: signature, business tables, inline answers, Chinese history and message spacing');
     } finally { await page.close(); }

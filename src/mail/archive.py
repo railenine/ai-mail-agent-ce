@@ -14,14 +14,18 @@ from email.parser import BytesParser
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from sqlalchemy import and_, case, delete, func, select, text
+from sqlalchemy import and_, case, delete, func, select, text, update
 
 from src.config import settings
 from src.db import AsyncSessionLocal
 from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox, LiveMailMark
+from src.mail.mail_work import run_mail_work
 from src.mail.message_marks import account_key
 from src.db.models import Email
 from src.mail.archive_attachments import attachment_parts, download_ids, payload_is_downloadable
+from src.mail.archive_checkpoints import load_checkpoints, save_checkpoints
+from src.mail.archive_guard import ScanConflict, archive_folder_lock
+from src.mail.archive_headers import ArchiveHeaders, scan_headers
 from src.mail.archive_purge import is_excluded, retry_purge_cleanup
 from src.mail.archive_workspace import MAX_LOCATIONS, FolderCoverage, account, workspace_archive
 from src.mail.events import mail_events
@@ -32,7 +36,6 @@ from src.mail.sync_preferences import read_sync
 logger = logging.getLogger(__name__)
 _SCAN_INTERVAL = 30.0
 _MIN_SCAN_PAUSE = 2.0
-archive_folder_lock = asyncio.Lock()
 archive_status = {"state": "starting", "folders_archived": 0, "folders_total": 0,
                   "last_scan_at": None, "errors": 0}
 
@@ -77,49 +80,102 @@ def attachment_name(value, index):
     return f"{index:03d}-{name or 'attachment'}"
 
 
-def save_attachment_index(message, raw, storage_path, email_id):
+def _decoded_parts(message, raw, *, consume=False):
     part_ids = download_ids(message, raw)
-    directory = Path(storage_path).resolve() / "attachments" / str(email_id)
-    metadata = []
     for item in attachment_parts(message, bounded=False):
         payload = item.part.get_payload(decode=True)
-        target = directory / attachment_name(item.part.get_filename(), item.walk_index)
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target.write_bytes(payload or b"")
-        metadata.append({
+        yield attachment_name(item.part.get_filename(), item.walk_index), payload or b"", {
             "filename": item.filename,
             "is_attachment": item.is_attachment,
             "content_type": item.part.get_content_type(),
             "size": len(payload or b""),
-            "path": str(target),
             "download_part_id": item.part_id
             if item.part_id in part_ids and payload_is_downloadable(item.part, payload) else None,
-        })
+        }
+        if consume and not item.part.is_multipart():
+            # The worker owns this parse tree. Drop encoded data before
+            # decoding the next part, including on oversized originals.
+            item.part.set_payload("")
+
+
+def _write_parts(parts, storage_path, email_id):
+    directory = Path(storage_path).resolve() / "attachments" / str(email_id)
+    metadata = []
+    for name, payload, fields in parts:
+        target = directory / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_bytes(payload)
+        metadata.append(dict(fields, path=str(target)))
     return metadata
+
+
+def save_attachment_index(message, raw, storage_path, email_id):
+    return _write_parts(_decoded_parts(message, raw), storage_path, email_id)
+
+
+def _decode_original(raw):
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    recipients = [str(value).replace("\x00", "") for name in ("To", "Cc")
+                  for value in message.get_all(name, [])]
+    plain, html = body(message, "plain"), body(message, "html")
+    parts = list(_decoded_parts(message, raw, consume=True))
+    return plain, html, recipients, parts
+
+
+def _prepare_import(storage_path, raw):
+    digest = hashlib.sha256(raw).hexdigest()
+    path = Path(storage_path).resolve() / digest[:2] / (digest + ".eml")
+    # Existing originals are normally MOVE/COPY. Defer parsing to the rare
+    # case in which the file exists but the DB record has not been filled.
+    if path.exists():
+        return digest, None
+    try:
+        return digest, _decode_original(raw)
+    except Exception as exc:
+        # Purged items must remain skippable even if their MIME is invalid.
+        return digest, exc.with_traceback(None)
+
+
+_MEMBERSHIP = text("""
+    INSERT INTO archived_folder_memberships (email_id, folder, is_read)
+    VALUES (:email_id, :folder, :is_read)
+    ON CONFLICT (email_id, folder) DO UPDATE SET is_read = excluded.is_read
+""")
 
 
 async def remember_folder(session, email_id, folder, is_read):
     # A single original can acquire another UID after COPY or a UIDVALIDITY change.
-    await session.execute(text("""
-        INSERT INTO archived_folder_memberships (email_id, folder, is_read)
-        VALUES (:email_id, :folder, :is_read)
-        ON CONFLICT (email_id, folder) DO UPDATE SET is_read = excluded.is_read
-    """), {"email_id": email_id, "folder": folder, "is_read": is_read})
+    await session.execute(_MEMBERSHIP, {"email_id": email_id, "folder": folder, "is_read": is_read})
+
+
+async def _flush_flags(session, folder, changes):
+    # Keep one atomic folder transaction and the original UID order for copies
+    # that share an archive membership. Bound statement sizes on both databases.
+    for seen in (False, True):
+        ids = [row.id for row, value in changes if value == seen]
+        if ids:
+            await session.execute(update(EmailMailbox).where(EmailMailbox.id.in_(ids)).values(is_read=seen))
+    if changes:
+        await session.execute(_MEMBERSHIP, [
+            {"email_id": row.email_id, "folder": folder, "is_read": value} for row, value in changes
+        ])
 
 
 async def sync_imap_archive(client, session, storage_path):
-    # The single worker and explicit archive MOVE requests share the same
-    # location table. Never apply pre-MOVE observations after the filing command.
-    async with archive_folder_lock:
-        retry = await _sync_imap_archive(client, session, storage_path)
-    if retry:
-        # A MOVE landed between two EXAMINEs. Give queued user commands a turn
-        # before re-reading; bound the retry when a mailbox is continuously busy.
-        async with archive_folder_lock:
-            await _sync_imap_archive(client, session, storage_path)
+    # Bound retries for catalog changes, ambiguous moves and busy mailboxes.
+    for _ in range(2):
+        async with archive_folder_lock.scanning() as scan:
+            try:
+                if not await _sync_imap_archive(client, session, storage_path, scan):
+                    archive_folder_lock.filing_ready = archive_status["state"] in ("ready", "folder_conflict")
+                    return
+            except ScanConflict:
+                await session.rollback()
+                session.expire_all()
+                logger.info("Archive changed during scan, discarding unverified observations")
 
 
-async def reconcile_folder_moves(session, folders, coverage, *, verify_earlier=None, filing_enabled=False):
+async def reconcile_folder_moves(session, folders, coverage, *, scan, verify_earlier, filing_enabled):
     """Compare complete scans. A copy, an expunge or a mailbox reset alone isn't a MOVE."""
     location = EmailMailbox
     membership = ArchivedFolderMembership
@@ -151,33 +207,45 @@ async def reconcile_folder_moves(session, folders, coverage, *, verify_earlier=N
                     or (before is None and after and known_elsewhere)
                 ):
                     ambiguous.add(row.folder)
+        # No writes yet. Release the read transaction before network verification.
+        await session.commit()
         if ambiguous and not await verify_earlier(ambiguous, filing_paths):
             return None
 
-    moved = False
-    for delta in by_email.values():
-        for row, _, after, _ in delta:
-            row.last_live_epoch = after
-        if len(delta) != 2:
-            continue
-        lost = next((row for row, before, after, _ in delta if after is None and row.folder in filing_paths
-                     and before == coverage[row.folder].validity), None)
-        gained = next((row for row, before, after, _ in delta if before is None and after
-                       and row.folder in filing_paths), None)
-        if lost is not None and gained is not None:
-            # Only one old location vanished and one new location has this
-            # identical saved MIME original. Other historical copies stay filed.
-            await session.delete(lost)
-            moved = True
-    for inbox_member, _ in filed:
-        await session.delete(inbox_member)
-    return moved or bool(filed)
+    async with scan.writing():
+        moved = False
+        for delta in by_email.values():
+            for row, _, after, _ in delta:
+                row.last_live_epoch = after
+            if len(delta) != 2:
+                continue
+            lost = next((row for row, before, after, _ in delta if after is None and row.folder in filing_paths
+                         and before == coverage[row.folder].validity), None)
+            gained = next((row for row, before, after, _ in delta if before is None and after
+                           and row.folder in filing_paths), None)
+            if lost is not None and gained is not None:
+                # Only one old location vanished and one new location has this
+                # identical saved MIME original. Other historical copies stay filed.
+                await session.delete(lost)
+                moved = True
+        for inbox_member, _ in filed:
+            await session.delete(inbox_member)
+        await session.commit()
+        return moved or bool(filed)
 
 
-async def _sync_imap_archive(client, session, storage_path):
-    await retry_purge_cleanup(session, storage_path)
+async def _sync_imap_archive(client, session, storage_path, scan):
     identity = account(session, storage_path, client)
-    generation = workspace_archive.generation
+    # The worker reconnects each pass using the same client. Keep only the
+    # last successful set of folder observations for this exact account.
+    mode = getattr(client, "archive_resync", None)
+    previous = getattr(client, "_archive_headers", None)
+    if not isinstance(previous, ArchiveHeaders) or previous.identity != identity:
+        try:
+            previous = await run_mail_work(load_checkpoints, identity) if mode else None
+        except ConnectionError:
+            previous = None
+    cache = ArchiveHeaders(identity) if hasattr(client, "archive_uid_flags") else None
     before_status = {k: v for k, v in archive_status.items() if k != "last_scan_at"}
     changed = False
     if settings.imap_move_enabled:
@@ -187,163 +255,242 @@ async def _sync_imap_archive(client, session, storage_path):
     if not any(folder.selectable for folder in folders):
         raise ConnectionError("IMAP did not return any selectable folders")
     from src.mail.physical_folders import reconcile_folder_names
-    conflicts = await reconcile_folder_names(session, folders)
-    if session.dirty:
+    async with scan.writing():
+        await retry_purge_cleanup(session, storage_path)
+        conflicts = await reconcile_folder_names(session, folders)
+        owner = account_key()
+        excluded_paths = set(await session.scalars(select(ExcludedMailbox.folder).where(
+            ExcludedMailbox.account == owner).distinct()))
+        pending_paths = set(await session.scalars(select(LiveMailMark.folder).where(
+            LiveMailMark.account == owner).distinct()))
         await session.commit()
     folders = [folder for folder in folders if folder.path not in conflicts]
     paths = {folder.path for folder in folders if folder.selectable}
-    complete = errors = 0
+    complete = errors = reused_count = 0
     coverage = {}
+    accelerated = set()
     next_uids = {}
     reported = {}
-    owner = account_key()
-    pending_marks = {(r.folder, r.epoch, r.uid): r for r in await session.scalars(
-        select(LiveMailMark).where(LiveMailMark.account == owner))}
-    excluded_paths = set(await session.scalars(select(ExcludedMailbox.folder).where(
-        ExcludedMailbox.account == owner).distinct()))
-    for folder in folders:
-        if not folder.selectable:
-            continue
+    retried = set()
+    queue = [folder for folder in folders if folder.selectable]
+    while queue:
+        folder = queue.pop(0)
+        path = folder.path
+        await scan.begin(path)
+        if path in retried and cache is not None:
+            cache.forget(folder)
+            accelerated.discard(path)
         try:
             validity, total = await client.examine_folder(folder)
+            total, headers, links, excluded, reused, stale_epoch, rounds = await scan_headers(
+                client, folder, validity, total, previous, session, owner, excluded_paths, scan,
+            )
+            scan.check(path)
             next_uids[folder.path] = getattr(client, "last_examine_uidnext", None)
-            headers = {h.uid: h for h in await client.all_folder_headers(total)}
-            links = {link.uid: link for link in (await session.scalars(select(EmailMailbox).where(
-                EmailMailbox.folder == folder.path, EmailMailbox.uid_validity == validity,
-            ))).all()}
-            excluded = {}
-            if folder.path in excluded_paths:
-                excluded = {(row.uid_validity, row.uid): row for row in await session.scalars(
-                    select(ExcludedMailbox).where(ExcludedMailbox.account == owner, ExcludedMailbox.folder == folder.path)
-                )}
             saved = 0
-            for uid, header in sorted(headers.items(), reverse=True):
-                # Count the live IMAP copy for coverage, but never fetch it
-                # again while this exact UID and UIDVALIDITY remain valid.
-                if skipped := excluded.get((validity, uid)):
-                    if skipped.is_read != (not header.unread):
-                        skipped.is_read = not header.unread
-                        changed = True
-                    saved += 1
+            # Stream one new original at a time. Never hold a transaction or
+            # the writer slot across IMAP. Finish all flag changes together.
+            imported = set()
+            for uid in sorted(headers.keys() - links.keys(), reverse=True):
+                if (validity, uid) in excluded:
                     continue
-                link = links.get(uid)
-                if link:
-                    if len(reported) < MAX_LOCATIONS:
-                        reported[link.email_id] = (header.message_id, header.sent_at)
-                    if link.is_read != (not header.unread):
-                        link.is_read = not header.unread
-                        await remember_folder(session, link.email_id, folder.path, link.is_read)
-                        changed = True
-                    saved += 1
-                    continue
+                scan.check(path)
+                header = headers[uid]
                 originals = dict(await client.fetch_folder_messages_full({uid}))
+                if getattr(client, "archive_selection_changed", False):
+                    raise ConnectionError("Archive selection changed during message fetch")
                 if uid not in originals:
                     continue  # May have moved between FETCH commands. Retry next pass.
                 raw = originals[uid]
                 own_id = header.message_id or ""
-                digest = (await asyncio.to_thread(hashlib.sha256, raw)).hexdigest()
-                # A MOVE, COPY or mailbox reset can give the same MIME a new UID.
-                # Resolve the exclusion before creating any files or archive rows.
-                if await is_excluded(session, digest, own_id):
-                    session.add(ExcludedMailbox(account=owner, folder=folder.path, uid_validity=validity,
-                                                uid=uid, is_read=not header.unread))
-                    changed = True
-                    saved += 1
-                    continue
-                path, digest = await asyncio.to_thread(_save_original, storage_path, raw, digest)
-                email = None
-                usable_id = bool(own_id and len(own_id) <= 255 and "\x00" not in own_id)
-                if usable_id:
-                    email = await session.scalar(select(Email).where(Email.message_id == own_id))
-                new_key = own_id if usable_id and email is None else "sha256:" + digest
-                if email and email.raw_archive_path and email.raw_archive_path != path:
-                    email = None  # Reused Message-ID must not overwrite a different original.
-                if email is None:
-                    key = "sha256:" + digest
-                    email = await session.scalar(select(Email).where(Email.message_id == key))
-                if email is None:
-                    email = Email(message_id=new_key,
-                        sender=header.sender.replace("\x00", "")[:255], subject=header.subject.replace("\x00", "")[:500],
-                        received_at=header.received_at or datetime.now(UTC), is_read=not header.unread)
-                    session.add(email)
-                    # Attachment paths use the database-assigned ID.
-                    await session.flush()
-                if not email.raw_archive_path:
-                    message = await asyncio.to_thread(BytesParser(policy=policy.default).parsebytes, raw)
-                    email.raw_archive_path = path
-                    email.imap_identifiers = [identifier for identifier in header.identifiers if "\x00" not in identifier]
-                    email.body_text = body(message, "plain")
-                    email.body_html = body(message, "html")
-                    email.recipients = [str(value).replace("\x00", "") for name in ("To", "Cc")
-                                        for value in message.get_all(name, [])]
-                    email.received_at = header.received_at or email.received_at or datetime.now(UTC)
-                    email.attachments_metadata = await asyncio.to_thread(
-                        save_attachment_index, message, raw, storage_path, email.id,
-                    )
-                await session.flush()
-                if len(reported) < MAX_LOCATIONS:
-                    reported[email.id] = (header.message_id, header.sent_at)
-                pending = pending_marks.pop((folder.path, validity, uid), None)
-                if pending:
-                    if pending.is_favorite:
-                        email.is_favorite = True
-                    if pending.follow_up:
-                        email.follow_up = pending.follow_up
-                    await session.delete(pending)
-                await remember_folder(session, email.id, folder.path, not header.unread)
-                session.add(EmailMailbox(email_id=email.id, folder=folder.path, uid=uid, uid_validity=validity,
-                                         is_read=not header.unread, last_seen_at=datetime.now(UTC)))
-                await session.commit()
-                saved += 1
-                changed = True
-                mail_events.changed()
-            # Sequence numbers can shift during enumeration. Remove stale links only
-            # after a complete header scan. Keep archived originals on disk.
-            if len(headers) == total:
-                # Only a complete, successful scan may retire a vanished live locator.
-                for (epoch, uid), skipped in excluded.items():
-                    if epoch != validity or uid not in headers:
-                        await session.delete(skipped)
+                # No DB connection or writer lock while MIME is decoded. Nothing
+                # is persisted until the scan and purge exclusion are rechecked.
+                digest, prepared = await run_mail_work(_prepare_import, storage_path, raw)
+                async with scan.writing(path):
+                    if getattr(client, "archive_selection_changed", False):
+                        raise ConnectionError("Archive selection changed during message parsing")
+                    workspace_archive.pending_coverage.add(path)
+                    # A MOVE, COPY or mailbox reset can give the same MIME a new UID.
+                    # Resolve the exclusion before creating any files or archive rows.
+                    if await is_excluded(session, digest, own_id):
+                        del prepared
+                        session.add(ExcludedMailbox(account=owner, folder=folder.path, uid_validity=validity,
+                                                    uid=uid, is_read=not header.unread))
+                        await session.commit()
                         changed = True
-                for key in list(pending_marks):
-                    if key[0] == folder.path and (key[1] != validity or key[2] not in headers):
-                        await session.delete(pending_marks.pop(key))
-                stale = [link.id for uid, link in links.items() if uid not in headers]
-                if stale:
+                        saved += 1
+                        continue
+                    original_path, digest = await asyncio.to_thread(_save_original, storage_path, raw, digest)
+                    email = None
+                    usable_id = bool(own_id and len(own_id) <= 255 and "\x00" not in own_id)
+                    if usable_id:
+                        email = await session.scalar(select(Email).where(Email.message_id == own_id))
+                    new_key = own_id if usable_id and email is None else "sha256:" + digest
+                    if email and email.raw_archive_path and email.raw_archive_path != original_path:
+                        email = None  # Reused Message-ID must not overwrite a different original.
+                    if email is None:
+                        key = "sha256:" + digest
+                        email = await session.scalar(select(Email).where(Email.message_id == key))
+                    if email is None:
+                        email = Email(message_id=new_key,
+                            sender=header.sender.replace("\x00", "")[:255], subject=header.subject.replace("\x00", "")[:500],
+                            received_at=header.received_at or datetime.now(UTC), is_read=not header.unread)
+                        session.add(email)
+                        # Attachment paths use the database-assigned ID.
+                        await session.flush()
+                    if not email.raw_archive_path:
+                        if isinstance(prepared, Exception):
+                            raise prepared
+                        if prepared is None:
+                            prepared = await run_mail_work(_decode_original, raw)
+                        email.raw_archive_path = original_path
+                        email.imap_identifiers = [identifier for identifier in header.identifiers if "\x00" not in identifier]
+                        email.body_text, email.body_html, email.recipients, parts = prepared
+                        email.received_at = header.received_at or email.received_at or datetime.now(UTC)
+                        email.attachments_metadata = await asyncio.to_thread(
+                            _write_parts, parts, storage_path, email.id,
+                        )
+                        del parts
+                    del prepared
+                    await session.flush()
+                    if len(reported) < MAX_LOCATIONS:
+                        reported[email.id] = (header.message_id, header.sent_at)
+                    pending = await session.get(LiveMailMark, (owner, folder.path, validity, uid))
+                    if pending:
+                        if pending.is_favorite:
+                            email.is_favorite = True
+                        if pending.follow_up:
+                            email.follow_up = pending.follow_up
+                        await session.delete(pending)
+                    await remember_folder(session, email.id, folder.path, not header.unread)
+                    imported.add(uid)
+                    links[uid] = EmailMailbox(email_id=email.id, folder=folder.path, uid=uid, uid_validity=validity,
+                                              is_read=not header.unread, last_seen_at=datetime.now(UTC))
+                    session.add(links[uid])
+                    if getattr(client, "archive_selection_changed", False):
+                        raise ConnectionError("Archive selection changed before commit")
+                    await session.commit()
+                    saved += 1
                     changed = True
-                    for start in range(0, len(stale), 500):
-                        await session.execute(delete(EmailMailbox).where(EmailMailbox.id.in_(stale[start:start + 500])))
-                previous_epochs = await session.execute(delete(EmailMailbox).where(
-                    EmailMailbox.folder == folder.path, EmailMailbox.uid_validity != validity))
-                changed |= previous_epochs.rowcount > 0
-            await session.commit()
+                    mail_events.changed()
+            async with scan.writing(path):
+                flag_changes = []
+                for offset, (uid, header) in enumerate(sorted(headers.items(), reverse=True)):
+                    if offset and offset % 256 == 0:
+                        await asyncio.sleep(0)
+                    if uid in imported:
+                        continue
+                    # Count the live IMAP copy for coverage, but never fetch it
+                    # again while this exact UID and UIDVALIDITY remain valid.
+                    if skipped := excluded.get((validity, uid)):
+                        if skipped.is_read != (not header.unread):
+                            skipped.is_read = not header.unread
+                            changed = True
+                        saved += 1
+                        continue
+                    link = links.get(uid)
+                    if link:
+                        if len(reported) < MAX_LOCATIONS:
+                            reported[link.email_id] = (header.message_id, header.sent_at)
+                        if link.is_read != (not header.unread):
+                            flag_changes.append((link, not header.unread))
+                            if len(flag_changes) == 256:
+                                await _flush_flags(session, path, flag_changes)
+                                flag_changes.clear()
+                            changed = True
+                        saved += 1
+                        continue
+                if flag_changes:
+                    await _flush_flags(session, path, flag_changes)
+                # Sequence numbers can shift during enumeration. Remove stale links only
+                # after a complete header scan. Keep archived originals on disk.
+                if saved == total and len(headers) == total and not getattr(client, "archive_selection_changed", False):
+                    # Only a complete, successful scan may retire a vanished live locator.
+                    for (epoch, uid), skipped in excluded.items():
+                        if epoch != validity or uid not in headers:
+                            workspace_archive.pending_coverage.add(path)
+                            await session.delete(skipped)
+                            changed = True
+                    if path in pending_paths or path in retried:
+                        pending = await session.scalars(select(LiveMailMark).where(
+                            LiveMailMark.account == owner, LiveMailMark.folder == path))
+                        for mark in pending:
+                            if mark.epoch != validity or mark.uid not in headers:
+                                await session.delete(mark)
+                    stale = [link.id for uid, link in links.items() if uid not in headers]
+                    if stale:
+                        workspace_archive.pending_coverage.add(path)
+                        changed = True
+                        for start in range(0, len(stale), 500):
+                            await session.execute(delete(EmailMailbox).where(EmailMailbox.id.in_(stale[start:start + 500])))
+                    if stale_epoch:
+                        previous_epochs = await session.execute(delete(EmailMailbox).where(
+                            EmailMailbox.folder == folder.path, EmailMailbox.uid_validity != validity))
+                        if previous_epochs.rowcount > 0:
+                            workspace_archive.pending_coverage.add(path)
+                            changed = True
+                if getattr(client, "archive_selection_changed", False):
+                    raise ConnectionError("Archive selection changed during import")
+                await session.commit()
             if saved == total and len(headers) == total:
+                reused_count += reused
+                if cache is not None and getattr(client, "archive_selection_intact", True):
+                    marker = getattr(client, "archive_checkpoint", None) if mode else None
+                    cache.remember(folder, validity, headers, links, marker, rounds)
+                    if rounds:
+                        accelerated.add(path)
                 complete += 1
                 coverage[folder.path] = FolderCoverage.from_headers(validity, headers)
             logger.info("Archived folder %s: %d/%d messages", folder.path, saved, total)
+        except ScanConflict:
+            await session.rollback()
+            if scan.catalog_changed or path in retried:
+                raise
+            retried.add(path)
+            session.expire_all()
+            queue.insert(0, folder)
+            continue
         except Exception as exc:
             await session.rollback()
             errors += 1
             logger.warning("Archive folder synchronization failed (%s)", type(exc).__name__)
+        if not queue and scan.dirty:
+            # An action may also target a folder visited earlier in this pass.
+            if retried.intersection(scan.dirty):
+                raise ScanConflict
+            retried.update(scan.dirty)
+            session.expire_all()
+            queue.extend(f for f in folders if f.path in scan.dirty)
+            for stale_path in scan.dirty:
+                if coverage.pop(stale_path, None) is not None:
+                    complete -= 1
         if archive_status["last_scan_at"] is None:
             archive_status.update(folders_archived=complete, folders_total=len(paths), errors=errors)
-    if excluded_paths - paths:
-        removed = await session.execute(delete(ExcludedMailbox).where(
-            ExcludedMailbox.account == owner, ExcludedMailbox.folder.not_in(paths)))
-        changed |= removed.rowcount > 0
-    removed_folders = await session.execute(delete(EmailMailbox).where(EmailMailbox.folder.not_in(paths)))
-    changed |= removed_folders.rowcount > 0
-    await session.commit()
+    async with scan.writing():
+        if not errors and complete == len(paths):
+            if excluded_paths - paths:
+                removed = await session.execute(delete(ExcludedMailbox).where(
+                    ExcludedMailbox.account == owner, ExcludedMailbox.folder.not_in(paths)))
+                changed |= removed.rowcount > 0
+            removed_folders = await session.execute(delete(EmailMailbox).where(EmailMailbox.folder.not_in(paths)))
+            changed |= removed_folders.rowcount > 0
+        await session.commit()
+
     async def verify_earlier(ambiguous, filing_paths):
         # Only earlier observations can miss the other half of an atomic MOVE.
         # Deduplicate checks when several originals moved during the same pass.
-        last = max(i for i, folder in enumerate(folders) if folder.path in ambiguous)
-        for folder in folders[:last]:
+        # A rechecked folder now comes last in coverage, even when it
+        # appeared first in LIST. Keep UI order separate from scan order.
+        by_path = {folder.path: folder for folder in folders}
+        order = list(coverage)
+        last = max(i for i, path in enumerate(order) if path in ambiguous)
+        for path in order[:last]:
+            folder = by_path[path]
             if folder.path not in filing_paths:
                 continue
             seen = coverage[folder.path]
             validity, total = await client.examine_folder(folder)
-            if validity != seen.validity or total != seen.total:
+            if validity != seen.validity or total != seen.total or getattr(client, "archive_selection_changed", False):
                 return False
             next_uid = getattr(client, "last_examine_uidnext", None)
             if next_uid is not None and next_uids[folder.path] is not None:
@@ -351,38 +498,50 @@ async def _sync_imap_archive(client, session, storage_path):
                     return False
             else:
                 headers = {h.uid: h for h in await client.all_folder_headers(total)}
-                if FolderCoverage.from_headers(validity, headers) != seen:
+                if getattr(client, "archive_selection_changed", False) or FolderCoverage.from_headers(validity, headers) != seen:
                     return False
         return True
 
     retry = False
     if not errors and complete == len(paths):
-        moved = await reconcile_folder_moves(session, folders, coverage, verify_earlier=verify_earlier,
+        generation = workspace_archive.generation
+        moved = await reconcile_folder_moves(session, folders, coverage, scan=scan, verify_earlier=verify_earlier,
                                             filing_enabled=move_enabled and settings.imap_move_enabled and not conflicts)
         retry = moved is None
         if retry:
-            # Only the comparison SELECT is open. Release its read transaction
-            # before yielding the filing lock, including on SQLite.
-            await session.rollback()
             complete -= 1
         else:
             changed |= moved
-            await session.commit()
             changed |= await workspace_archive.publish(session, identity, generation, folders, move_enabled, coverage,
                                                        reported, membership_changed=moved)
+    if cache is not None and not retry:
+        scan.check()
+        client._archive_headers = cache
+        if mode and not errors and complete == len(paths):
+            if (previous is None or previous.checkpoints != cache.checkpoints
+                    or any(previous.folders.get(k) != cache.folders[k] for k in cache.checkpoints)):
+                try:
+                    await run_mail_work(save_checkpoints, cache)
+                except ConnectionError:
+                    logger.info("Skipping optional archive checkpoint write")
+                scan.check()
+            logger.info("IMAP incremental scan: %s, %d folders accelerated, %d checkpointed",
+                        mode, len(accelerated), len(cache.checkpoints))
     state = "error" if errors else "starting" if complete != len(paths) else "folder_conflict" if conflicts else "ready"
     archive_status.update(state=state, folders_archived=complete, folders_total=len(paths) + len(conflicts), errors=errors,
                           last_scan_at=datetime.now(UTC))
     if changed or any(archive_status[k] != value for k, value in before_status.items()):
         mail_events.changed()
-    logger.info("IMAP archive scan finished for %d selectable folders", len(paths))
+    logger.info("IMAP archive scan finished for %d selectable folders, %d headers skipped", len(paths), reused_count)
     return retry
 
 
 async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None, settings_changed=None):
     wakeup = wakeup if wakeup is not None else asyncio.Event()
     loop = asyncio.get_running_loop()
+    retry_extensions_at = 0.0
     while True:
+        attempting_changes = False
         wakeup.clear()
         if settings_changed is not None:
             settings_changed.clear()
@@ -393,9 +552,21 @@ async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None
                 interval = preferences.interval_seconds
             deadline = loop.time() + interval
             await client.connect(select_mailbox=False)
+            if (preferences.incremental_imap and loop.time() >= retry_extensions_at
+                    and hasattr(client, "enable_archive_changes")):
+                attempting_changes = True
+                try:
+                    await client.enable_archive_changes()
+                except Exception as exc:
+                    # An interrupted ENABLE leaves the connection state unknown.
+                    logger.info("Retrying without archive extensions (%s)", type(exc).__name__)
+                    retry_extensions_at = loop.time() + 600
+                    attempting_changes = False
+                    await client.disconnect()
+                    await client.connect(select_mailbox=False)
             async with AsyncSessionLocal() as session:
                 await sync_imap_archive(client, session, storage_path)
-                if filing_ready is not None and archive_status["state"] in ("ready", "folder_conflict"):
+                if filing_ready is not None and archive_folder_lock.filing_ready:
                     filing_ready.set()
         except Exception as exc:
             changed = archive_status["state"] != "error" or archive_status["errors"] != 1
@@ -406,6 +577,8 @@ async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None
         finally:
             await client.disconnect()
         if archive_status["state"] == "error":
+            if attempting_changes:
+                retry_extensions_at = loop.time() + 600
             # Only an owner correction should bypass the retry delay. Repeated
             # IMAP notifications must not spin the worker on an unhealthy disk.
             if settings_changed is None:

@@ -84,7 +84,7 @@ async def confirmed_sent_links(db, rows, reported=None):
 
 
 class ArchiveIndex:
-    def __init__(self, rows, folders, reported, storage, salt, sent_links=()):
+    def __init__(self, rows, folders, reported, storage, salt, sent_links=(), *, prior=None):
         self.salt = salt
         self.locations = {}
         self.by_folder = {}
@@ -126,6 +126,9 @@ class ArchiveIndex:
                 if header.sent_at:
                     self.sent_dates[row.id] = header.sent_at
         self.own_ids = own_ids
+        self._sent_links = tuple(sent_links)
+        if prior is not None and self._reuse_groups(prior):
+            return
         duplicates = {key for key, count in Counter(v for v in own_ids.values() if v).items() if count > 1}
         headers = []
         no_topic = set()
@@ -153,11 +156,7 @@ class ArchiveIndex:
                                   not row.is_read, own if own not in duplicates else None, ids)
             self.title_headers[row.id] = header
             headers.append(header)
-            aliases = [(r.folder, r.uid_validity, r.uid, r.is_read) for r in self.locations[row.id]]
-            sent = self.sent_dates.get(row.id)
-            identity = (row.id, row.subject, row.sender, row.received_at.isoformat(), sent.isoformat() if sent else None,
-                        row.raw_archive_path, header.message_id, ids, aliases, row.follow_up, getattr(row, "is_favorite", False))
-            fingerprints[row.id] = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).digest()
+            fingerprints[row.id] = self._fingerprint(row.id)
         # A cross-folder group is built once per distinct set of matching rules.
         self.groups = {}
         self.revisions = {}
@@ -166,20 +165,77 @@ class ArchiveIndex:
             by_member = {}
             revisions = {}
             partial = set()
-            for group in group_headers(headers, by_cargo=cargo, no_topic_match=no_topic, sent_links=sent_links):
+            for group in group_headers(headers, by_cargo=cargo, no_topic_match=no_topic, sent_links=self._sent_links):
                 ids = tuple(header.uid for header in group)
                 by_member.update(dict.fromkeys(ids, ids))
-                version = hashlib.blake2b(key=salt, digest_size=16)
                 if uncertain.intersection(ids):
                     partial.add(ids[0])
-                    version.update(b"partial")
-                for i in ids:
-                    version.update(fingerprints[i])
-                revisions[ids[0]] = version.hexdigest()
+                revisions[ids[0]] = self._version(ids, ids[0] in partial, fingerprints)
             self.groups[cargo] = by_member
             self.revisions[cargo] = revisions
             self.partial[cargo] = partial
         self.anchors = {folder.path: self._anchors(folder) for folder in folders if folder.selectable}
+
+    def _fingerprint(self, email_id):
+        row = self.locations[email_id][0]
+        header = self.title_headers[email_id]
+        aliases = [(r.folder, r.uid_validity, r.uid, r.is_read) for r in self.locations[email_id]]
+        sent = self.sent_dates.get(email_id)
+        identity = (email_id, row.subject, row.sender, row.received_at.isoformat(), sent.isoformat() if sent else None,
+                    row.raw_archive_path, header.message_id, header.identifiers, aliases, row.follow_up,
+                    getattr(row, "is_favorite", False))
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).digest()
+
+    def _version(self, ids, partial, fingerprints):
+        version = hashlib.blake2b(key=self.salt, digest_size=16)
+        if partial:
+            version.update(b"partial")
+        for i in ids:
+            if i not in fingerprints:
+                fingerprints[i] = self._fingerprint(i)
+            version.update(fingerprints[i])
+        return version.hexdigest()
+
+    def _reuse_groups(self, prior):
+        """Reuse only thread topology. The DB remains authoritative for every copy.
+
+        Runs on the index worker. A foreground read may patch the old rows and
+        revisions meanwhile, so never mutate them. publish() fences the result
+        against concurrent writes with its generation check.
+        """
+        if (self.folders != prior.folders or self.own_ids != prior.own_ids
+                or self.sent_dates != prior.sent_dates or self._sent_links != prior._sent_links
+                or self.locations.keys() != prior.locations.keys()):
+            return False
+        changed = set()
+        for mid, copies in self.locations.items():
+            previous = prior.locations[mid]
+            if len(copies) != len(previous):
+                return False
+            for row, old in zip(copies, previous):
+                # load_index projects the two read flags last. A foreground
+                # patch preserves column order when replacing a SQLAlchemy row.
+                fields = tuple(vars(old).values()) if isinstance(old, SimpleNamespace) else old
+                if row[:-2] != fields[:-2]:
+                    return False
+                if row[-2:] != fields[-2:]:
+                    changed.add(mid)
+
+        self.groups = prior.groups
+        self.partial = prior.partial
+        self.title_headers = prior.title_headers.copy()
+        for mid in changed:
+            self.title_headers[mid] = replace(self.title_headers[mid], unread=not self.locations[mid][0].is_read)
+        # Rebind anchors to the fresh rows, including locally patched reads.
+        self.anchors = {path: [self.by_folder[path][a.id] for a in anchors]
+                        for path, anchors in prior.anchors.items()}
+        self.revisions = {}
+        fingerprints = {}
+        for cargo, groups in self.groups.items():
+            revisions = self.revisions[cargo] = prior.revisions[cargo].copy()
+            for first in {groups[mid][0] for mid in changed}:
+                revisions[first] = self._version(groups[first], first in self.partial[cargo], fingerprints)
+        return True
 
     def members(self, path, ids):
         return [next((r for r in self.locations[i] if r.folder == path), self.locations[i][0])
@@ -291,8 +347,9 @@ async def message_read_locations(db, email_ids, *, folder=None):
     return preferred, aliases
 
 
-async def load_index(db, folders, coverage, reported, storage, salt):
+async def load_index(db, folders, coverage, reported, storage, salt, *, prior=None):
     locations = archive_read_locations()
+    # Keep is_read and read_sync_pending last for ArchiveIndex._reuse_groups.
     query = select(
         Email.id, Email.subject, Email.sender, Email.received_at, Email.message_id, Email.imap_identifiers,
         Email.raw_archive_path, Email.archive_trashed_at, Email.follow_up, Email.is_favorite,
@@ -340,7 +397,7 @@ async def load_index(db, folders, coverage, reported, storage, salt):
     links = await confirmed_sent_links(db, rows, reported)
     paths = {f.path for f in folders}
     extra_folders = [f for f in await local_folders(db) if f.path not in paths]
-    return await asyncio.to_thread(ArchiveIndex, rows, [*folders, *extra_folders], reported, storage, salt, links)
+    return await asyncio.to_thread(ArchiveIndex, rows, [*folders, *extra_folders], reported, storage, salt, links, prior=prior)
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +417,9 @@ class WorkspaceArchive:
         self._local_snapshot = None
         self._load_lock = asyncio.Lock()
         self._created_imap = {}
+        # A user may move mail between two other folders while new UIDs
+        # have already been committed but the next catalog is still pending.
+        self.pending_coverage = set()
 
     def remember_imap_creation(self, db, folder):
         self._created_imap[(account(db, settings.mail_storage_path), folder.path)] = folder
@@ -482,10 +542,9 @@ class WorkspaceArchive:
             generation = self.generation
             if previous is not None:
                 coverage = dict(previous.coverage)
-                # The worker and this operation share the folder lock. After a
-                # confirmed COPYUID the only affected live UID sets are these
-                # two; rehash them before publishing the replacement index.
-                for path in moved_folders:
+                # Recount both sides of COPYUID and any partial imports. Never
+                # promote an unverified epoch or catalog into a live snapshot.
+                for path in set(moved_folders) | self.pending_coverage.intersection(coverage):
                     epoch = coverage[path].validity
                     flags = await db.execute(select(EmailMailbox.uid, ~EmailMailbox.is_read).where(
                         EmailMailbox.folder == path, EmailMailbox.uid_validity == epoch,
@@ -493,7 +552,9 @@ class WorkspaceArchive:
                     excluded = await db.execute(select(ExcludedMailbox.uid, ~ExcludedMailbox.is_read).where(
                         ExcludedMailbox.account == account_key(), ExcludedMailbox.folder == path,
                         ExcludedMailbox.uid_validity == epoch))
-                    coverage[path] = FolderCoverage.from_unread_flags(epoch, [*flags, *excluded])
+                    marker = FolderCoverage.from_unread_flags(epoch, [*flags, *excluded])
+                    # Rebuild with the scanner's authoritative dates and IDs later.
+                    coverage[path] = replace(marker, digest=b"") if path in self.pending_coverage else marker
                 # Filing or changing visibility affects locations, not the
                 # original's own Message-ID or Date used for thread ordering.
                 if previous.index is None:
@@ -521,19 +582,26 @@ class WorkspaceArchive:
         def catalog(items):
             return [(f.path, f.delimiter, f.selectable, f.kind, f.flags, f.wire_name) for f in items]
 
-        unchanged = (not membership_changed and previous is not None and previous.identity == identity
-                     and previous.coverage == coverage and previous.move_enabled == move_enabled
-                     and catalog(previous.folders) == catalog(folders))
+        same_catalog = (not membership_changed and previous is not None and previous.identity == identity
+                        and previous.move_enabled == move_enabled and catalog(previous.folders) == catalog(folders))
+        unchanged = same_catalog and previous.coverage == coverage
         if unchanged:
             index = previous.index
         else:
             salt = (previous.index.salt if previous and previous.identity == identity and previous.index
                     else secrets.token_bytes(16))
-            index = await load_index(db, folders, coverage, reported or {}, identity[-1], salt)
+            prior = None
+            if (same_catalog and verified_catalog and not self.pending_coverage
+                    and previous.coverage.keys() == coverage.keys()
+                    and all((old := previous.coverage[path]).validity == marker.validity and old.total == marker.total
+                            for path, marker in coverage.items())):
+                prior = previous.index
+            index = await load_index(db, folders, coverage, reported or {}, identity[-1], salt, prior=prior)
         if generation == self.generation:
             self._local_snapshot = None
             self.snapshot = ArchiveSnapshot(identity, folders, move_enabled, coverage, datetime.now(UTC), index)
             if verified_catalog:
+                self.pending_coverage.clear()
                 self._created_imap = {key:f for key, f in self._created_imap.items() if key[0] != identity}
             return not unchanged
         return False

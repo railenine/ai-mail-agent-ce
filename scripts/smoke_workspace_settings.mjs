@@ -169,11 +169,14 @@ async function exercise(page, port, width) {
   await until('Sync controls loaded', () => visible('#settingsSaveSync:enabled'));
   assert.equal(await value('#settingsInterval'), '30');
   assert.equal(await value('#settingsReserve'), '2');
+  assert(await checked('#settingsIncrementalImap'));
+  await click('#settingsIncrementalImap');
+  assert(!await checked('#settingsIncrementalImap'));
   await set('#settingsInterval', '60');
   await set('#settingsReserve', '5');
   await click('#settingsSaveSync');
   await until('Sync saved', () => writes.length === 1);
-  assert.deepEqual(writes[0], {section:'sync',payload:{revision:'1',interval_seconds:60,reserve_gb:5}});
+  assert.deepEqual(writes[0], {section:'sync',payload:{revision:'1',interval_seconds:60,reserve_gb:5,incremental_imap:false}});
   await select('hermes');
   await until('Profile loaded', async () => await visible('#settingsProfileName:enabled') &&
     await value('#settingsProfileName') === 'Алексей');
@@ -208,6 +211,7 @@ async function exercise(page, port, width) {
   await until('Sync restored', async () => await visible('#settingsInterval:enabled') &&
     await value('#settingsInterval') === '60');
   assert.equal(await value('#settingsReserve'), '5');
+  assert(!await checked('#settingsIncrementalImap'));
   await select('hermes');
   await until('Profile restored', async () => await visible('#settingsProfileRole:enabled') &&
     await value('#settingsProfileRole') === changedProfile.role);

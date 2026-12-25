@@ -109,6 +109,11 @@ async def run_filing_batch(db):
     if not (settings.imap_enabled and settings.imap_move_enabled and settings.mail_sync_on_start):
         return False
     async with archive_folder_lock:
+        # New UIDs are imported newest first. A cursor must never skip the
+        # lower UIDs that a partial scan has yet to commit.
+        if not archive_folder_lock.filing_ready:
+            archive_folder_lock.affect()
+            return False
         # The owner and worker take the same folder lock. Also serialize revisions in PostgreSQL.
         account = account_key()
         config = await db.get(ImapFilingConfig, account, with_for_update=True, populate_existing=True)

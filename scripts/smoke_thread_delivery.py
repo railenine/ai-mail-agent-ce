@@ -119,6 +119,9 @@ log_path = /dev/stderr
             run_test("tests/test_folder_delivery.py", {
                 **options, "TEST_PANEL_FOLDERS": "1", "IMAP_MOVE_ENABLED": "true", "IMAP_USER": "folder-smoke",
             })
+            run_test("tests/test_archive_delta_delivery.py", {
+                **options, "TEST_ARCHIVE_DELTA": "1", "IMAP_MOVE_ENABLED": "true", "IMAP_USER": "delta-smoke",
+            })
             run_test("tests/test_filing_delivery.py", {
                 **options, "TEST_IMAP_FILING": "1", "IMAP_MOVE_ENABLED": "true", "IMAP_USER": "filing-smoke",
             })

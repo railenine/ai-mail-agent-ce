@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from email.errors import MessageError
 from email.header import decode_header
 from email.message import Message
+from functools import partial
 from hashlib import sha256
+from itertools import islice
 from typing import Any, Dict, List, Optional
 
 import aioimaplib
@@ -28,10 +30,13 @@ from src.mail.folder_browse import (
     parse_exact_reader_message,
     parse_folder_headers,
     parse_folder_messages,
+    parse_header_literals,
     parse_reader_header_row,
 )
 from src.mail.folders import MailboxFolder, parse_folders
 from src.mail.html_preview import ImageBudget
+from src.mail.mail_work import run_mail_work
+from src.mail.archive_delta import parse_modseq_fetch
 from src.mail.reader_headers import parse_reader_headers
 from src.mail.imap_move import (
     IMAPMoveError,
@@ -93,13 +98,75 @@ _FLAGS_UPDATE = re.compile(
     rb"([1-9][0-9]{0,9}) FETCH \((?:UID ([1-9][0-9]{0,9}) )?FLAGS \([^)\r\n]*\)"
     rb"(?: UID ([1-9][0-9]{0,9}))?\)", re.I,
 )
+_ARCHIVE_FLAGS = re.compile(
+    rb"([1-9][0-9]{0,9}) FETCH \((?:UID ([1-9][0-9]{0,9}) )?FLAGS \(([^()\r\n]*)\)"
+    rb"(?: UID ([1-9][0-9]{0,9}))?\)", re.I,
+)
+_ARCHIVE_FLAG = re.compile(rb'\\?[^\x00-\x20\x7f-\xff(){%*"\\\]]+')
+_MEMBERSHIP_UPDATE = re.compile(rb"^\* (?:[0-9]+ (?:EXISTS|EXPUNGE)|VANISHED)\b", re.I)
 _EPOCH_RESPONSE_CODE = re.compile(rb"^\[(?:UIDVALIDITY|UIDNOTSTICKY)(?: |\])", re.I)
 _UNTAGGED_EPOCH_STATUS = re.compile(rb"^\* (OK|NO|BAD) +", re.I)
 _EXACT_UIDVALIDITY_CODE = re.compile(rb"^\[UIDVALIDITY ([1-9][0-9]{0,9})\](?: |$)", re.I)
 
 
+def _checkpoint(lines, total):
+    """Only trust a single structured code of each type in an exact EXAMINE."""
+    codes = {}
+    for line in lines:
+        if not re.match(rb"(?:\* )?(?:OK|NO|BAD) +\[(?:UIDNEXT|HIGHESTMODSEQ|NOMODSEQ)\b", line, re.I):
+            continue
+        match = re.match(rb"(?:\* )?OK \[(UIDNEXT|HIGHESTMODSEQ) ([1-9][0-9]{0,18})\](?: |$)", line, re.I)
+        if not match or match[1].upper() in codes:
+            return None
+        codes[match[1].upper()] = int(match[2])
+    uidnext, highest = codes.get(b"UIDNEXT", 0), codes.get(b"HIGHESTMODSEQ", 0)
+    if total < uidnext < 2**32 and 0 < highest < 2**63:
+        return uidnext, highest
+    return None
+
+
 class IMAPReceiptOrderUnavailable(ConnectionError):
     """The mailbox cannot be paged reliably within the receipt-order limits."""
+
+
+# Keep the network window large but release the shared parser between
+# chunks. Each FETCH literal includes its suffix (which can carry the UID).
+_HEADER_CHUNK = 32
+_FLAG_CHUNK = 250
+
+
+async def _decode_headers(lines) -> list[FolderHeader]:
+    literals = _fetch_literals(lines)
+    headers = {}
+    while batch := list(islice(literals, _HEADER_CHUNK)):
+        decoded = await run_mail_work(parse_header_literals, batch)
+        headers.update((header.uid, header) for header in decoded)
+    return sorted(headers.values(), key=lambda header: header.uid)
+
+
+def _flag_rows(lines, start, stop):
+    rows = {}
+    error = "Incomplete or inconsistent archive flag scan"
+    for line in lines:
+        match = _ARCHIVE_FLAGS.fullmatch(line)
+        if not match and b"MODSEQ (" in line.upper():
+            try:
+                seq, uid, mod, unread = parse_modseq_fetch(line)
+            except ConnectionError as exc:
+                raise IMAPReceiptOrderUnavailable(error) from exc
+            if not start <= seq <= stop or seq in rows or not valid_uid(uid) or mod > 2**63 - 1:
+                raise IMAPReceiptOrderUnavailable(error)
+            rows[seq] = (uid, unread)
+            continue
+        if not match or bool(match[2]) == bool(match[4]):
+            raise IMAPReceiptOrderUnavailable(error)
+        seq, uid = int(match[1]), int(match[2] or match[4])
+        flags = match[3].lower().split(b" ") if match[3] else []
+        if (not start <= seq <= stop or seq in rows or not valid_uid(uid)
+                or not all(map(_ARCHIVE_FLAG.fullmatch, flags))):
+            raise IMAPReceiptOrderUnavailable(error)
+        rows[seq] = (uid, rb"\seen" not in flags)
+    return rows
 
 
 class IMAPReceiptOrderFallback(IMAPReceiptOrderUnavailable):
@@ -280,6 +347,9 @@ class _FolderProtocol(aioimaplib.IMAP4ClientProtocol):
     section_literal_limit = 0
     section_lines = 0
     section_line_limit = 100
+    archive_count: int | None = None
+    archive_invalidated = False
+    expect_earlier = False
     unexpected_epoch_revision = 0
     unexpected_uid_validity = None
 
@@ -289,6 +359,7 @@ class _FolderProtocol(aioimaplib.IMAP4ClientProtocol):
     def _observe_unexpected_epoch(self, status: bytes, text: bytes) -> None:
         if self._examining() or not _EPOCH_RESPONSE_CODE.match(text):
             return
+        self.archive_invalidated = True
         self.unexpected_epoch_revision += 1
         match = _EXACT_UIDVALIDITY_CODE.match(text) if status.upper() == b"OK" else None
         validity = int(match[1]) if match else None
@@ -315,6 +386,12 @@ class _FolderProtocol(aioimaplib.IMAP4ClientProtocol):
     def _handle_line(self, line: bytes, current_cmd):
         # The parser consumes literal bytes separately, before this line callback.
         # Observe status before aioimaplib can discard an unsolicited response.
+        # RFC 7162 historical removals belong to this UID FETCH. A live
+        # VANISHED, EXPUNGE or EXISTS still invalidates the observation.
+        earlier = (self.expect_earlier is True and line.upper().startswith(b"* VANISHED (EARLIER) ")
+                   and self.pending_async_commands.get("FETCH") is not None)
+        if not earlier and _MEMBERSHIP_UPDATE.match(line) and not self._examining():
+            self.archive_invalidated = True
         if status := _UNTAGGED_EPOCH_STATUS.match(line):
             self._observe_unexpected_epoch(status[1], line[status.end():])
         if self.section_budget is not None:
@@ -345,7 +422,10 @@ class _FolderProtocol(aioimaplib.IMAP4ClientProtocol):
         # aioimaplib 1.1 removes every "* " in a line, including from quoted
         # LIST names. Preserve the exact mailbox name returned by the server.
         if line.startswith(b"* "):
-            if self.section_budget is not None and re.match(rb"[1-9][0-9]* FETCH \(", line[2:], re.I):
+            if self.section_budget is not None and (
+                re.match(rb"[1-9][0-9]* FETCH \(", line[2:], re.I)
+                or (self.expect_earlier is True and line.upper().startswith(b"* VANISHED "))
+            ):
                 if command := self.pending_async_commands.get("FETCH"):
                     command.append_to_resp(line[2:])
                     return command
@@ -403,8 +483,11 @@ class IMAPClient:
         self.client: Optional[aioimaplib.IMAP4] = None
         self._connection_lost = asyncio.Event()
         self._selected = False
+        self.archive_resync = None
+        self.archive_checkpoint = None
         self._reader_epoch_revision: int | None = None
         self.image_budget = ImageBudget()
+        self._image_budget_lock = asyncio.Lock()
         self._reader_page_identity: _ReaderPageIdentity | None = None
 
     @property
@@ -451,6 +534,7 @@ class IMAPClient:
 
     async def _connect(self, *, select_mailbox: bool, client_type: type[aioimaplib.IMAP4]) -> None:
         """Connect and authenticate to IMAP server."""
+        self.archive_resync = self.archive_checkpoint = None
         lost = self._connection_lost = asyncio.Event()
         self._selected = False
         # IMAP4_SSL in aioimaplib 1.1 does not expose the disconnect callback.
@@ -529,6 +613,8 @@ class IMAPClient:
         client = self.client
         if not client:
             raise ConnectionError("Not connected to IMAP server")
+        if self._connection_lost.is_set():
+            raise ConnectionError("IMAP connection lost")
         if special_use:
             # Ordinary LIST is allowed to omit special-use attributes.
             response = await self._while_connected(asyncio.wait_for(
@@ -546,6 +632,8 @@ class IMAPClient:
         client = self.client
         if not client:
             raise ConnectionError("Not connected to IMAP server")
+        if self._connection_lost.is_set():
+            raise ConnectionError("IMAP connection lost")
         protocol = client.protocol
         # Refresh after authentication: greeting capabilities need not match.
         response = await self._while_connected(asyncio.wait_for(
@@ -880,6 +968,10 @@ class IMAPClient:
 
     async def _examine_folder_lines(self, folder: MailboxFolder) -> list[bytes]:
         self._reader_epoch_revision = None
+        protocol = getattr(self.client, "protocol", None)
+        if isinstance(protocol, _FolderProtocol):
+            protocol.archive_count = None
+            protocol.archive_invalidated = False
         page = self._reader_page_identity
         if page is not None and page.wire_key == mailbox_wire_key(folder):
             # Counts may reselect the source after reading its page. Do not
@@ -889,7 +981,14 @@ class IMAPClient:
             page = None
         if not self.client:
             raise ConnectionError("Not connected to IMAP server")
-        response = await self._while_connected(self.client.examine(folder.quoted_name()))
+        mailbox = folder.quoted_name()
+        if self.archive_resync == "condstore":
+            response = await self._while_connected(self.client.examine(mailbox + " (CONDSTORE)"))
+            if response.result != "OK":
+                self.archive_resync = None
+                response = await self._while_connected(self.client.examine(mailbox))
+        else:
+            response = await self._while_connected(self.client.examine(mailbox))
         if response.result == "NO":
             raise IMAPFolderUnavailable("IMAP EXAMINE declined")
         if response.result != "OK":
@@ -909,6 +1008,7 @@ class IMAPClient:
 
     async def examine_folder(self, folder: MailboxFolder, *, require_sticky: bool = False) -> tuple[int, int]:
         """Select a server-listed folder in IMAP read-only mode."""
+        self.archive_checkpoint = None
         revision = self.mailbox_epoch_revision if require_sticky else None
         lines = await self._examine_folder_lines(folder)
         next_uid = re.search(rb"\[UIDNEXT ([1-9][0-9]*)\]", b"\n".join(lines), re.I)
@@ -922,7 +1022,19 @@ class IMAPClient:
             if not self.reader_identity_intact:
                 raise IMAPReaderMetadataUnavailable("Reader epoch could not be tracked")
             return identity
-        return self._browse_examine_identity(lines)
+        identity = self._browse_examine_identity(lines)
+        protocol = getattr(self.client, "protocol", None)
+        if isinstance(protocol, _FolderProtocol):
+            # Keep the existing browse fallback, but do not reuse cached UIDs
+            # unless the server supplied one exact, persistent mailbox epoch.
+            try:
+                if examine_identity(lines, error="stale_source") == identity:
+                    protocol.archive_count = identity[1]
+                    if self.archive_resync and self.archive_selection_intact:
+                        self.archive_checkpoint = _checkpoint(lines[:-1], identity[1])
+            except IMAPMoveError:
+                pass
+        return identity
 
     @staticmethod
     def _browse_examine_identity(lines: list[bytes]) -> tuple[int, int]:
@@ -959,7 +1071,7 @@ class IMAPClient:
         response = await self._while_connected(self.client.fetch(span, _THREAD_HEADERS))
         if response.result != "OK":
             raise ConnectionError("IMAP header FETCH failed")
-        return parse_folder_headers(response.lines[:-1])
+        return await _decode_headers(response.lines[:-1])
 
     async def browse_received_headers(self, total: int, offset: int = 0) -> list[FolderHeader]:
         """Page the read-only folder by INTERNALDATE, then descending UID."""
@@ -1024,7 +1136,7 @@ class IMAPClient:
             lambda: self.client.fetch(f"{sequences.start}:{sequences.stop - 1}", _THREAD_HEADERS),
             _HEADER_LIMIT, _RECEIPT_HEADER_WIRE_LIMIT, line_limit=_RECEIPT_HEADER_LINE_LIMIT,
         )
-        return _receipt_headers(response, sequences)
+        return await run_mail_work(_receipt_headers, response, sequences)
 
     async def _received_uid_order(self, total: int) -> list[int] | None:
         protocol = self.client.protocol
@@ -1056,7 +1168,7 @@ class IMAPClient:
             reason = bytes(response.lines[0]).lstrip().upper()
             if re.match(rb"^\[BADCHARSET(?: |\])", reason) or (reason and not reason.startswith(b"[")):
                 return None
-        ranked = _receipt_uid_list(response, total)
+        ranked = await run_mail_work(_receipt_uid_list, response, total)
         if set(ranked) != set(await self._receipt_members(total)):
             raise IMAPReceiptOrderUnavailable("IMAP SORT membership does not match the folder")
 
@@ -1162,14 +1274,14 @@ class IMAPClient:
         response = await self._bounded_folder_response(
             lambda: self.client.uid_search("ALL", charset=None), 0, 11 * total + 4096, line_limit=64,
         )
-        return _receipt_uid_list(response, total)
+        return await run_mail_work(_receipt_uid_list, response, total)
 
     async def _receipt_uid_headers(self, uids: list[int]) -> tuple[list[FolderHeader], bool]:
         response = await self._bounded_folder_response(
             lambda: self.client.uid("FETCH", ",".join(map(str, sorted(uids))), _THREAD_HEADERS),
             _HEADER_LIMIT, _RECEIPT_HEADER_WIRE_LIMIT, line_limit=_RECEIPT_HEADER_LINE_LIMIT,
         )
-        return _receipt_headers(response, set(uids))
+        return await run_mail_work(_receipt_headers, response, set(uids))
 
     async def browse_folder_uid_headers(self, uids: list[int]) -> list[FolderHeader]:
         """Fetch a bounded set of known UIDs without changing the selection."""
@@ -1211,7 +1323,9 @@ class IMAPClient:
             )
             if not self.reader_identity_intact:
                 raise IMAPReaderMetadataUnavailable("Reader epoch changed during header FETCH")
-            headers, _ = _receipt_headers(response, uids, reader=True)
+            headers, _ = await run_mail_work(partial(_receipt_headers, reader=True), response, set(uids))
+            if not self.reader_identity_intact or self._connection_lost.is_set():
+                raise IMAPReaderMetadataUnavailable("Reader epoch changed during header decoding")
         except (OSError, aioimaplib.AioImapException, ValueError) as exc:
             raise IMAPReaderMetadataUnavailable("Cannot verify reader headers") from exc
         return headers
@@ -1239,7 +1353,8 @@ class IMAPClient:
             lines.pop()
         if len(lines) != 3:
             return None
-        return parse_exact_reader_message(lines, uid)
+        message = await run_mail_work(parse_exact_reader_message, lines, uid)
+        return message if self.reader_identity_intact and not self._connection_lost.is_set() else None
 
     async def browse_folder_messages(self, uids: set[int]):
         if not self.client:
@@ -1250,7 +1365,13 @@ class IMAPClient:
         ))
         if response.result != "OK":
             raise ConnectionError("IMAP message FETCH failed")
-        return parse_folder_messages(response.lines[:-1], uids, budget=self.image_budget)
+        # A cancelled decode must not mutate the budget of a later request.
+        async with self._image_budget_lock:
+            budget = ImageBudget(self.image_budget.remaining)
+            messages = await run_mail_work(partial(parse_folder_messages, budget=budget),
+                                           response.lines[:-1], set(uids))
+            self.image_budget.remaining = budget.remaining
+            return messages
 
     async def fetch_bounded_folder_message(self, uid: int) -> bytes | None:
         """Re-read one complete bounded PEEK literal from the EXAMINEd folder."""
@@ -1376,6 +1497,102 @@ class IMAPClient:
         )
         return section_literal(lines, uid, size, section, offset, count, limit)
 
+    @property
+    def archive_selection_changed(self) -> bool:
+        """A change during the read invalidates even a full header scan."""
+        protocol = getattr(self.client, "protocol", None)
+        return self._connection_lost.is_set() or (isinstance(protocol, _FolderProtocol) and protocol.archive_invalidated)
+
+    @property
+    def archive_selection_intact(self) -> bool:
+        protocol = getattr(self.client, "protocol", None)
+        return (isinstance(protocol, _FolderProtocol) and protocol.archive_count is not None
+                and not self.archive_selection_changed)
+
+    async def enable_archive_changes(self):
+        """Negotiate only on the dedicated archive connection, after LOGIN."""
+        self.archive_resync = None
+        protocol = self.client.protocol
+        caps = await self._bounded_folder_response(
+            lambda: protocol.execute(aioimaplib.Command("CAPABILITY", protocol.new_tag(), loop=protocol.loop)),
+            0, 8192, line_limit=16, timeout=15,
+        )
+        if caps.result != "OK":
+            return
+        try:
+            tokens = authenticated_capabilities(caps.lines)
+        except IMAPMoveError:
+            return
+        if {"QRESYNC", "ENABLE"} <= tokens:
+            reply = await self._bounded_folder_response(
+                lambda: protocol.execute(aioimaplib.Command("ENABLE", protocol.new_tag(), "QRESYNC",
+                                                           loop=protocol.loop)),
+                0, 4096, line_limit=8, timeout=15,
+            )
+            if (reply.result == "OK" and len(reply.lines) == 2
+                    and reply.lines[0].upper() in (b"ENABLED QRESYNC", b"ENABLED CONDSTORE QRESYNC",
+                                                   b"ENABLED QRESYNC CONDSTORE")):
+                self.archive_resync = "qresync"
+                return
+        if "CONDSTORE" in tokens:
+            self.archive_resync = "condstore"
+
+    async def archive_delta(self, previous_modseq: int):
+        """Return bounded untagged changes only. Never request bodies or mark mail seen."""
+        if not self.archive_resync or not self.archive_selection_intact:
+            raise ConnectionError("Archive selection unavailable")
+        protocol = self.client.protocol
+        protocol.expect_earlier = self.archive_resync == "qresync"
+        suffix = " VANISHED" if protocol.expect_earlier else ""
+        try:
+            reply = await self._bounded_folder_response(
+                lambda: self.client.uid("FETCH", "1:*", f"(UID FLAGS MODSEQ) (CHANGEDSINCE {previous_modseq}{suffix})"),
+                0, 4 * 1024 * 1024, line_limit=50032, timeout=20,
+            )
+        finally:
+            protocol.expect_earlier = False
+        if reply.result != "OK" or not reply.lines or not self.archive_selection_intact:
+            raise ConnectionError("IMAP changes unavailable")
+        return reply.lines[:-1]
+
+    async def archive_uid_flags(self, total: int) -> dict[int, bool]:
+        """Read the selected folder's exact UID -> unread map without any header literals."""
+        error = "Incomplete or inconsistent archive flag scan"
+        if not self.archive_selection_intact or self.client.protocol.archive_count != total:
+            raise IMAPReceiptOrderUnavailable(error)
+        unread = {}
+        last_uid = 0
+        for start in range(1, total + 1, 500):
+            stop = min(start + 499, total)
+            size = stop - start + 1
+            reply = await self._bounded_folder_response(
+                lambda: self.client.fetch(f"{start}:{stop}", "(UID FLAGS)"),
+                0, size * 2048 + 4096, line_limit=size + 16, timeout=_RECEIPT_TIMEOUT_SECONDS,
+            )
+            if reply.result != "OK" or len(reply.lines) != size + 1 or not self.archive_selection_intact:
+                raise IMAPReceiptOrderUnavailable(error)
+            # FETCH rows may arrive out of order. Require one per sequence and
+            # strictly increasing UIDs in mailbox order, including across batches.
+            rows = {}
+            for offset in range(0, size, _FLAG_CHUNK):
+                lines = reply.lines[offset:min(offset + _FLAG_CHUNK, size)]
+                if size <= FOLDER_WINDOW:
+                    rows.update(_flag_rows(lines, start, stop))
+                else:
+                    rows.update(await run_mail_work(_flag_rows, lines, start, stop))
+                    if not self.archive_selection_intact:
+                        raise IMAPReceiptOrderUnavailable(error)
+            # Duplicate sequences in different chunks also invalidate the scan.
+            if len(rows) != size:
+                raise IMAPReceiptOrderUnavailable(error)
+            for seq in range(start, stop + 1):
+                uid, is_unread = rows[seq]
+                if uid <= last_uid:
+                    raise IMAPReceiptOrderUnavailable(error)
+                unread[uid] = is_unread
+                last_uid = uid
+        return unread
+
     async def all_folder_headers(self, total: int):
         """Read headers for every message in the currently EXAMINEd folder."""
         if not self.client or not total:
@@ -1385,7 +1602,10 @@ class IMAPClient:
             response = await self._while_connected(self.client.fetch(f"{start}:{min(start + 499, total)}", _THREAD_HEADERS))
             if response.result != "OK":
                 raise ConnectionError("IMAP header FETCH failed")
-            headers.update((header.uid, header) for header in parse_folder_headers(response.lines[:-1]))
+            decoded = await _decode_headers(response.lines[:-1])
+            if self.archive_selection_changed:
+                raise ConnectionError("Archive selection changed during header decoding")
+            headers.update((header.uid, header) for header in decoded)
         return list(headers.values())
 
     async def fetch_folder_messages_full(self, uids: set[int]):
@@ -1433,7 +1653,7 @@ class IMAPClient:
         ))
         if response.result != "OK":
             raise ConnectionError("IMAP thread header FETCH failed")
-        return parse_folder_headers(response.lines[:-1]), len(uids) > limit
+        return await _decode_headers(response.lines[:-1]), len(uids) > limit
 
     async def movement_headers(self, terms):
         """Find candidate subjects in the selected folder; callers verify exact keys."""
@@ -1468,7 +1688,7 @@ class IMAPClient:
             "FETCH", ",".join(map(str, uids[:200])), _THREAD_HEADERS))
         if result.result != "OK":
             raise ConnectionError("IMAP subject headers unavailable")
-        return parse_folder_headers(result.lines[:-1]), limited or len(uids) > 200
+        return await _decode_headers(result.lines[:-1]), limited or len(uids) > 200
 
     async def _while_connected(self, operation):
         running = asyncio.ensure_future(operation)
@@ -1555,17 +1775,20 @@ class IMAPClient:
             logger.warning("IMAP message %s was not returned", message_id)
             return None
 
-        # Parse raw email
-        raw_email = response.lines[1]
+        return await run_mail_work(self._decode_message, response.lines[1])
+
+    @staticmethod
+    def _decode_message(raw_email: bytes) -> Dict[str, Any]:
         reader_headers = parse_reader_headers(raw_email)
         message = email.message_from_bytes(raw_email)
 
-        data = self._parse_message(message)
+        data = IMAPClient._parse_message(message)
         data["original_sha256"] = sha256(raw_email).hexdigest()
         data["reader_headers"] = reader_headers
         return data
 
-    def _parse_message(self, message: Message) -> Dict[str, Any]:
+    @staticmethod
+    def _parse_message(message: Message) -> Dict[str, Any]:
         """Parse email.Message into a structured dict."""
         
         def decode_str(value: str) -> str:
