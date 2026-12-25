@@ -23,6 +23,27 @@ def rule(name="Invoices", destination="Billing", term="invoice"):
             "filters":[{"field":"subject","operator":"contains","value":term}]}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, matches", [
+    ("Supplier(Office）  <Sales@example.test>", True),
+    ("Supplier（Office) <sales@example.test>", True),
+    ("Supplier (Office) <sales@example.test>", True),
+    ("Supplier（Office） <sales@example.test>", True),
+    ("Supplier(Office） <sales@example.test.invalid>", False),
+    ("Supplier(sales@example.test） <other@example.test>", False),
+    ("Supplier(Office） <other@example.test>", False),
+    ("Supplier(Office） <sales@example.test> <other@example.test>", False),
+    ("Supplier(Office） <sales@example.test>\r\nTo: other@example.test", False),
+])
+async def test_exact_filing_sender_mixed_parentheses(sender, matches):
+    exact = rule()
+    exact["filters"] = [{"field":"sender", "operator":"equals", "value":"sales@example.test"}]
+    row = SimpleNamespace(sender=sender, subject="invoice", recipients=[])
+    fallback = rule(destination="Other")
+    assert await filing_filters.match_filing_row(row, [exact, fallback]) == (
+        exact if matches else fallback, False)
+
+
 ROWS = [b'() "/" INBOX', b'() "/" Billing', b'() "/" Nested/Invoices', b'(\\Sent) "/" Sent',
         b'(\\Trash) "/" Deleted', b'(\\NoSelect) "/" Container', b'() "/" Collides',
         b'() "/" Ambiguous', b'() "/" Ambiguous']

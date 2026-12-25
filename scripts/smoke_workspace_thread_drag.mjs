@@ -195,6 +195,8 @@ async function threadMove(page,live) {
   await drop();
   await click('#moveOne');
   assert.deepEqual(await selection(),[42]);
+  await click(box(42));
+  assert.deepEqual(await selection(),[42], 'Clicking a single choice twice must keep it selected');
   await click(box(41));
   assert.deepEqual(await selection(),[41]);
   await click('#moveWholeThread');

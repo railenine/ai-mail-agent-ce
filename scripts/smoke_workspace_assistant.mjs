@@ -420,6 +420,12 @@ try {
   await click('[data-pane-target="list"]');
   assert(await visible('[data-thread="archive-2"]'), 'Back to list returns to the owning thread');
   await page.command('Emulation.setDeviceMetricsOverride', {width: 1600, height: 900, mobile: false, deviceScaleFactor: 1});
+  // The fixture sees POST before the browser receives its job ID. Reload
+  // only once the tab has persisted that ID, while the job is still running.
+  await until('pending job ID stored before reload', () => evaluate(`
+    Object.keys(sessionStorage).some(key => key.startsWith('mail.assistant.jobs.v1.') &&
+      JSON.parse(sessionStorage.getItem(key)).includes(${JSON.stringify(acrossReload.job.id)}))`));
+  assert.equal(acrossReload.job.status, 'running');
   await page.navigate('http://127.0.0.1:' + port + '/');
   await openThread(2);
   await click('#reader details.message:not([open]) > summary');

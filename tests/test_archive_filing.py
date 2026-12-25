@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.api import archive_move, workspace, workspace_move
 from src.db import Email
-from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, PhysicalArchiveFolder
+from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox, PhysicalArchiveFolder
+from src.mail.message_marks import account_key
 from src.mail.imap_move import IMAPMoveError, IMAPMoveResult
 from test_archive_first_workspace import panel  # noqa: F401
 
@@ -202,6 +203,75 @@ async def test_archive_checklist_exact_selection_and_one_time_sent_consent(check
     assert c.calls == [("INBOX", 1), ("Sent", 3)]
     assert len(c.state.snapshot.index.by_folder["Empty"]) == 2
     assert c.mail.messages["Trash"] and c.mail.messages["Filed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["read", "flag"])
+async def test_archive_checklist_move_one_after_badge_changed(checklist, event):
+    c = checklist
+    plan = (await c.preview()).json()
+    if event == "read":
+        c.state.read_changed(c.anchor["email_id"], {"INBOX"})
+    else:
+        c.state.follow_up_changed(c.anchor["email_id"])
+    result = await c.confirm(plan, "INBOX")
+    assert result.status_code == 200, result.text
+    assert [r["status"] for r in result.json()["results"]] == ["moved"]
+    assert c.calls == [("INBOX", 1)]
+    assert c.anchor["email_id"] in c.state.snapshot.index.by_folder["Empty"]
+    assert c.anchor["email_id"] not in c.state.snapshot.index.by_folder.get("INBOX", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["partial", "grouping", "title", "alias", "identity"])
+async def test_archive_checklist_context_still_required(checklist, monkeypatch, change):
+    c = checklist
+    plan = (await c.preview()).json()
+    c.state.read_changed(c.anchor["email_id"], {"INBOX"})
+    if change == "alias":
+        locations = c.state.snapshot.index.locations[c.anchor["email_id"]]
+        locations.append(SimpleNamespace(folder="Filed", uid_validity=6, uid=58))
+    elif change == "identity":
+        headers = c.state.snapshot.index.title_headers
+        key = c.anchor["email_id"]
+        headers[key] = replace(headers[key], message_id="<changed@example.test>")
+    else:
+        original = workspace.indexed_branch
+
+        async def changed(*args):
+            ids, partial, version, name, revision = await original(*args)
+            return (ids, not partial if change == "partial" else partial, version,
+                    "New" if change == "title" else name, revision + int(change == "grouping"))
+
+        monkeypatch.setattr(workspace, "indexed_branch", changed)
+    result = await c.confirm(plan, "INBOX")
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "stale_source"
+    assert not c.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [None, "account", "epoch", "folder", "uid"])
+async def test_archive_checklist_imap_only_destination_uid(checklist, mismatch):
+    c = checklist
+    c.mail.add("Empty", 6, "purged-from-archive", 5)
+    async with c.sessions.begin() as db:
+        db.add(ExcludedMailbox(account=account_key() if mismatch != "account" else "other",
+                               folder="Empty" if mismatch != "folder" else "Filed",
+                               uid_validity=c.mail.epochs["Empty"] + int(mismatch == "epoch"),
+                               uid=6 if mismatch != "uid" else 7, is_read=False))
+    plan = (await c.preview()).json()
+    result = await c.confirm(plan, "INBOX")
+    if mismatch:
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"]["code"] == "stale_destination"
+        assert not c.calls
+    else:
+        assert result.status_code == 200, result.text
+        assert [r["status"] for r in result.json()["results"]] == ["moved"]
+        assert c.calls == [("INBOX", 1)]
+        assert set(c.mail.messages["Empty"]) == {6, 7}
+        assert set(c.state.snapshot.index.by_folder["Empty"]) == {c.anchor["email_id"]}
 
 
 @pytest.mark.asyncio
