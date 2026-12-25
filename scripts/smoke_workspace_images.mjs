@@ -607,14 +607,16 @@ try {
   await jsonResponse(threadListRequest, {threads: [], has_more: false});
   await waitFor('empty inbox', () => evaluate(`${listStatus}?.textContent === 'Веток не найдено.'`));
   threadListRequest = undefined;
-  await click('#refresh');
+  await click('.list-menu summary');
+  await click('#menuRefresh');
   await waitFor('next thread list request', () => threadListRequest);
   await waitFor('refresh returns to the loading skeleton', () => evaluate(visible('#rows [aria-busy="true"]')));
   await jsonResponse(threadListRequest, {detail: 'Synthetic list failure'}, 503);
   await waitFor('inbox error', () => evaluate(`${listStatus}?.textContent === 'Не удалось загрузить переписку.'`));
   await waitFor('startup event stream intercepted', () => startupEventsRequest);
   holdThreadList = false;
-  await click('#refresh');
+  await click('.list-menu summary');
+  await click('#menuRefresh');
 
   phase = 'primary route loads the live synthetic thread after refresh';
   await waitFor('seeded thread at the primary route', () => evaluate(`location.pathname === '/' && ${visible(thread)}`));
@@ -872,6 +874,8 @@ try {
   });
   assert.equal(archive.status, 204, await archive.text());
   await click('[data-folder="inbox"]');
+  // Navigation preserves the active IMAP tab until an archive row is opened.
+  await click(thread);
   await waitFor('local copy selected', () => evaluate(visible(`${thread}[aria-pressed="true"]`)));
   await blocked(withLiveImage);
   await reloadWorkspace();
@@ -933,6 +937,8 @@ try {
   const previousAliaslessReads = localWithoutAlias;
   omitLocalAlias = true;
   await click('[data-folder="inbox"]');
+  // Navigation preserves the active IMAP tab until an archive row is opened.
+  await click(thread);
   await waitFor('local copy selected', () => evaluate(visible(`${thread}[aria-pressed="true"]`)));
   await blocked(withSecondLiveImage);
   assert(localWithoutAlias > previousAliaslessReads, 'opened the local conversation without learning its mailbox alias');

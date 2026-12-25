@@ -383,3 +383,18 @@ async def test_archive_checklist_rejects_protected_folder_stale_anchor_and_anony
     c.http.headers["x-owner"] = "no"
     assert (await c.preview()).status_code == 403
     assert not c.calls
+
+
+@pytest.mark.asyncio
+async def test_exact_message_preview_ignores_thread_size_limit(checklist, monkeypatch):
+    from src.api import workspace_move
+    c = checklist
+    monkeypatch.setattr(workspace_move, "MAX_PREVIEW_ROWS", 2)
+    assert (await c.preview()).status_code == 409
+    response = await c.http.post("archive/move/preview", json={
+        "scope": "message", "anchor": c.anchor, "destination_folder": "Empty",
+    })
+    plan = response.json()
+    assert [r["folder"] for r in plan["rows"]] == ["INBOX"]
+    assert (await c.confirm(plan, "INBOX")).status_code == 200
+    assert c.calls == [("INBOX", 1)]

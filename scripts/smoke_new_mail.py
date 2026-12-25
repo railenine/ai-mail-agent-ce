@@ -50,12 +50,12 @@ async def run(temp, chrome, node):
 
     @fixture.get("/api/workspace/folders")
     def folders():
-        return {"enabled":True, "reader_account_context":"fixture", "archive":{"state":"ready"},
+        return {"enabled":True, "reader_account_context":"fixture", "archive":{"state":"ready","messages_archived":1},
                 "folders":[{"path":"INBOX", "kind":"inbox", "selectable":True, "archive_ready":True}]}
 
     @fixture.get("/api/workspace/folders/threads")
     def threads():
-        return {"threads":[], "archived":True, "total":0, "has_more":False}
+        return {"threads":[], "archived":True, "total":0, "scanned":0, "uid_validity":41, "has_more":False}
 
     fixture.get("/api/workspace/agent-folders")(lambda: [])
     fixture.get("/api/tasks/")(lambda: [])

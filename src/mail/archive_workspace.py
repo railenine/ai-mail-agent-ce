@@ -183,7 +183,7 @@ class ArchiveIndex:
         sent = self.sent_dates.get(email_id)
         identity = (email_id, row.subject, row.sender, row.received_at.isoformat(), sent.isoformat() if sent else None,
                     row.raw_archive_path, header.message_id, header.identifiers, aliases, row.follow_up,
-                    getattr(row, "is_favorite", False))
+                    getattr(row, "is_favorite", False), getattr(row, "is_important", False))
         return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).digest()
 
     def _version(self, ids, partial, fingerprints):
@@ -352,7 +352,7 @@ async def load_index(db, folders, coverage, reported, storage, salt, *, prior=No
     # Keep is_read and read_sync_pending last for ArchiveIndex._reuse_groups.
     query = select(
         Email.id, Email.subject, Email.sender, Email.received_at, Email.message_id, Email.imap_identifiers,
-        Email.raw_archive_path, Email.archive_trashed_at, Email.follow_up, Email.is_favorite,
+        Email.raw_archive_path, Email.archive_trashed_at, Email.follow_up, Email.is_favorite, Email.is_important,
         locations.c.folder, locations.c.uid, locations.c.uid_validity,
         func.coalesce(locations.c.is_read, Email.is_read).label("is_read"), locations.c.read_sync_pending,
     ).select_from(Email).outerjoin(locations, locations.c.email_id == Email.id).where(
@@ -502,7 +502,7 @@ class WorkspaceArchive:
                 if group := groups.get(email_id):
                     index.revisions[cargo][group[0]] = secrets.token_hex(16)
 
-    def read_changed(self, email_id, folders, *, uid=None, pending=()):
+    def read_changed(self, email_id, folders, *, uid=None, pending=(), is_read=True):
         """Patch cached headers without rebuilding every thread on each click."""
         self.follow_up_changed(email_id)  # Bump all containing thread revisions.
         for snapshot in (self.snapshot, self._local_snapshot):
@@ -514,16 +514,16 @@ class WorkspaceArchive:
                 sync_pending = (folder, row.uid) in pending
                 if folder not in folders or (uid is not None and row.uid != uid):
                     continue
-                if row.is_read and bool(row.read_sync_pending) == sync_pending:
+                if row.is_read == is_read and bool(row.read_sync_pending) == sync_pending:
                     continue
                 fields = vars(row) if isinstance(row, SimpleNamespace) else row._mapping
                 updated = SimpleNamespace(**fields)
                 updated.read_sync_pending = sync_pending
-                updated.is_read = True
+                updated.is_read = is_read
                 index.locations[email_id][i] = updated
                 if folder is not None and index.by_folder.get(folder, {}).get(email_id) is row:
                     index.by_folder[folder][email_id] = updated
-                    index.unread[folder] -= int(not row.is_read)
+                    index.unread[folder] += int(not is_read) - int(not row.is_read)
                 if row.uid is not None:
                     index.live_uids[folder][row.uid] = updated
                     if marker := snapshot.coverage.get(folder):
@@ -531,7 +531,7 @@ class WorkspaceArchive:
                         # even if another client reverses this write first.
                         snapshot.coverage[folder] = replace(marker, digest=b"")
                 if i == 0:
-                    index.title_headers[email_id] = replace(index.title_headers[email_id], unread=False)
+                    index.title_headers[email_id] = replace(index.title_headers[email_id], unread=not is_read)
 
     async def refresh_visibility(self, db, *, moved_folders=()):
         """Rebuild from the last verified catalog after a local trash or restore."""

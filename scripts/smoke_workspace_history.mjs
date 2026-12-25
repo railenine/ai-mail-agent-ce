@@ -57,6 +57,9 @@ const assets = new Map();
 for (const [route, file, type] of [
   ['/', 'design/mail-workspace.html', 'text/html; charset=utf-8'],
   ['/static/mail-reading-layout.js', 'static/mail-reading-layout.js', 'text/javascript; charset=utf-8'],
+  ['/static/mail-tabs.css', 'static/mail-tabs.css', 'text/css; charset=utf-8'],
+  ['/static/mail-tabs-view.js', 'static/mail-tabs-view.js', 'text/javascript; charset=utf-8'],
+  ['/static/mail-tabs.js', 'static/mail-tabs.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.css', 'static/mail-settings.css', 'text/css; charset=utf-8'],
   ['/static/mail-settings-navigation.js', 'static/mail-settings-navigation.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.js', 'static/mail-settings.js', 'text/javascript; charset=utf-8'],
@@ -1097,7 +1100,15 @@ try {
   });
   assert(reopenedImage.readerText.includes(image.otherSender), 'Reopening keeps verified history when the rich body is refreshed');
   assert.equal(await evaluate(`document.querySelectorAll('#reader .mail-image-frame').length`), 0);
-  await evaluate(`localStorage.removeItem(${JSON.stringify(imageAlias)}); document.querySelector('[data-folder="favorites"]').click()`);
+  await evaluate(`document.querySelector('[data-folder="favorites"]').click()`);
+  await until('favorites list is ready', () => rowText('Archived copy of image fixture'));
+  // A phone hides the reader while browsing the list. Its original card
+  // must still exist, with the explicit image block intact.
+  const retained = await evaluate(`document.querySelector('#reader details[open][data-reader-selected]')?.textContent`);
+  assert(retained?.includes(image.body) && retained.includes(imageBlockNotice) && !retained.includes(archiveSender),
+    'Browsing Favorites keeps the selected live letter and its image protection');
+  // Drop the live alias only when leaving the live card, before rendering the archive copy.
+  await evaluate(`localStorage.removeItem(${JSON.stringify(imageAlias)}); document.querySelector('#rows [data-thread]').click()`);
   const archiveState = await until('the archive copy without a live alias opens with images still hidden', async () => {
     const state = await snapshot(image);
     return state.readable && state.readerText.includes(archiveSender) && state;

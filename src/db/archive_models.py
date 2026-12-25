@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.models import Base, Email
@@ -15,6 +15,7 @@ class LiveMailMark(Base):
     epoch: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     uid: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_important: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     follow_up: Mapped[str | None] = mapped_column(String(16))
     subject: Mapped[str] = mapped_column(String(500))
     sender: Mapped[str] = mapped_column(String(255))

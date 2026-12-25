@@ -51,6 +51,16 @@ jobs:
         run: node scripts/smoke_folder_design.mjs /usr/bin/google-chrome
       - name: Verify unread counters and opening messages in desktop and mobile Chromium
         run: node scripts/smoke_workspace_unread.mjs /usr/bin/google-chrome
+      - name: Verify tabs, private annotations and task boards on desktop and mobile
+        run: |
+          node scripts/smoke_workspace_tabs.mjs /usr/bin/google-chrome
+          node scripts/smoke_workspace_personal.mjs /usr/bin/google-chrome
+          node scripts/smoke_flag_tasks.mjs /usr/bin/google-chrome
+      - name: Verify selection, attachments, unread and deletion actions
+        run: |
+          node scripts/smoke_selection.mjs /usr/bin/google-chrome
+          node scripts/smoke_thread_files.mjs /usr/bin/google-chrome
+          node scripts/smoke_workspace_delete.mjs /usr/bin/google-chrome
       - name: Verify reader flags and favorites on desktop and narrow screens
         run: node scripts/smoke_workspace_marks.mjs /usr/bin/google-chrome
       - name: Verify automatic paging, search scopes and shortcuts in desktop and mobile Chromium

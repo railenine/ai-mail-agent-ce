@@ -44,6 +44,13 @@ async def init_db(target_engine: Optional[AsyncEngine] = None) -> None:
                     "CREATE TRIGGER IF NOT EXISTS remember_email_id BEFORE DELETE ON emails BEGIN "
                     "UPDATE legacy_email_sequence SET last_id=MAX(last_id, OLD.id) WHERE id=1; END"
                 )
+            for table in ("emails", "live_mail_marks"):
+                columns = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+                if not any(row[1] == "is_important" for row in columns):
+                    await conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN is_important BOOLEAN NOT NULL DEFAULT 0")
+            await conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_emails_important ON emails (id) WHERE is_important IS 1"
+            )
             columns = (await conn.exec_driver_sql("PRAGMA table_info(compose_drafts)")).all()
             if not any(row[1] == "body_html" for row in columns):
                 await conn.exec_driver_sql("ALTER TABLE compose_drafts ADD COLUMN body_html TEXT")

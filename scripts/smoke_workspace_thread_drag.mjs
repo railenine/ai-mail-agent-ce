@@ -59,6 +59,7 @@ const server = createServer(async (req,res) => {
     return res.end(pathname === '/' ? raw.toString().replace('</head>',
       '<meta name="mail-draft-scope" content="'+'a'.repeat(64)+'"></head>') : raw);
   }
+  if (pathname===api+'/selection') return json({messages:messages(),partial:false});
   if (pathname.endsWith('/events')) {
     res.writeHead(200, {'Content-Type':'text/event-stream'});
     res.write(': synthetic stream\n\n');
@@ -248,13 +249,12 @@ async function phoneHold(page) {
   await touch('touchEnd');
   assert(!await visible('#moveDialog[open]'),'Scrolling does not open the picker');
   await touch('touchStart',point);
-  await page.inspect(`(() => {
-    const item = document.querySelector('${row}');
-    item.replaceWith(item.cloneNode(true));
-    return true;
-  })()`);
-  await until('Stationary hold opens folder picker', () => visible('#moveDialog[open] #moveDestination'));
+  await until('Stationary hold selects a message', () => visible('[data-bulk=exit]'));
   await touch('touchEnd');
+  await click('[data-bulk=exit]');
+  await click('[data-bulk=menu]');
+  await click('[data-thread-command=move]');
+  await until('Row menu opens folder picker', () => visible('#moveDialog[open] #moveDestination'));
   assert.deepEqual(writes,[]);
   await set('#moveDestination',filed);
   await click('#chooseMoveDestination');

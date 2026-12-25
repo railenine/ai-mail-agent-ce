@@ -718,7 +718,7 @@ class IMAPClient:
             raise IMAPMoveError("stale_source")
         return validity, search_uids(checked.lines, limit=count, error="stale_source")
 
-    async def mark_folder_uids_seen(self, folder: MailboxFolder, validity: int, uids: set[int], confirmed: set[int]):
+    async def mark_folder_uids_seen(self, folder: MailboxFolder, validity: int, uids: set[int], confirmed: set[int], *, seen: bool = True):
         if not uids or not valid_uid(validity) or not all(map(valid_uid, uids)):
             raise IMAPMoveError("invalid_source_identity")
         selected = await self._while_connected(self.client.select(folder.quoted_name()))
@@ -732,10 +732,16 @@ class IMAPClient:
             sequence = ",".join(map(str, batch))
             if self.mailbox_epoch_revision != revision:
                 raise IMAPMoveError("stale_source")
-            reply = await self._while_connected(self.client.uid("STORE", sequence, "+FLAGS.SILENT", r"(\Seen)"))
+            if not seen:
+                current = await self._while_connected(self.client.uid_search("UID", sequence, charset=None))
+                if (current.result != "OK" or self.mailbox_epoch_revision != revision or
+                        search_uids(current.lines, limit=len(batch), error="stale_source") != set(batch)):
+                    raise IMAPMoveError("stale_source")
+            op = "+FLAGS.SILENT" if seen else "-FLAGS.SILENT"
+            reply = await self._while_connected(self.client.uid("STORE", sequence, op, r"(\Seen)"))
             if reply.result != "OK" or self.mailbox_epoch_revision != revision:
                 raise IMAPMoveError("imap_unavailable")
-            checked = await self._while_connected(self.client.uid_search("UID", sequence, "SEEN", charset=None))
+            checked = await self._while_connected(self.client.uid_search("UID", sequence, "SEEN" if seen else "UNSEEN", charset=None))
             if (checked.result != "OK" or self.mailbox_epoch_revision != revision or
                     search_uids(checked.lines, limit=len(batch), error="stale_source") != set(batch)):
                 raise IMAPMoveError("stale_source")

@@ -82,6 +82,7 @@ _ATTACHMENT_TOO_LARGE = "Archived attachment exceeds download limits"
 
 class ThreadMarks(BaseModel):
     favorite_count: int = 0
+    important_count: int = 0
     follow_up_counts: dict[str, int] = Field(default_factory=dict)
     has_draft: bool = False
 
@@ -146,6 +147,7 @@ class ConversationMessage(BaseModel):
     has_attachments: bool = False
     message_id: str | None = None
     is_favorite: bool = False
+    is_important: bool = False
     read_sync_pending: bool = False
     id: int
     folder: str | None = None
@@ -206,6 +208,7 @@ class FolderThread(ThreadMarks):
     attachment_messages: list[AttachmentMessage] = Field(default_factory=list)
     group_anchor_id: int | None = None
     unread_uid: int | None = None
+    shown_uid: int | None = None
     uids: list[int]
     archive_ids: list[int] = Field(default_factory=list)
     unread_archive_ids: list[int] | None = None
@@ -271,6 +274,7 @@ class FolderMessage(LiveAttachmentFields):
     has_attachments: bool = False
     message_id: str | None = None
     is_favorite: bool = False
+    is_important: bool = False
     read_sync_pending: bool = False
     read_binding: str | None = None
     uid: int | None
@@ -697,6 +701,7 @@ async def list_imap_threads(
     response: Response = None,
     archive_first: bool = False,
     favorites_only: bool = False,
+    important_only: bool = False,
     unread_only: bool = False,
     request: Request = None,
 ) -> FolderThreads:
@@ -717,9 +722,12 @@ async def list_imap_threads(
     owner = request is not None and getattr(request.state, "panel_cookie_authenticated", False)
     thread_config = await grouping.setting(db, path=path) if archive_first or owner and live_only else None
     custom = grouping.has_custom_view(thread_config)
-    if not local_archive and favorites_only and (live_only or not settings.mail_sync_on_start):
+    if favorites_only and important_only:
+        raise HTTPException(422, detail="Choose a single mark filter")
+    marked_only = favorites_only or important_only
+    if not local_archive and marked_only and (live_only or not settings.mail_sync_on_start):
         from src.api.mail_marks import annotate_favorite_page, favorite_rows
-        rows = await favorite_rows(db, owner=owner, path=path, live=True, query=q)
+        rows = await favorite_rows(db, owner=owner, path=path, live=True, query=q, important=important_only)
         async with imap_session() as client:
             folder = find_server_folder(await client.list_folders(), path)
             epoch, _ = await client.examine_reader_folder(folder)
@@ -735,14 +743,15 @@ async def list_imap_threads(
                             threads=[FolderThread(**row, uids=[row["uid"]]) for row in page])
     if (settings.mail_sync_on_start or local_archive) and not live_only and (archive_first or order_mode == "received"):
         snapshot = await archive_for_read(db) if archive_first else None
-        if (local_archive or custom or (favorites_only or unread_only) and archive_first) and not snapshot:
+        if (local_archive or custom or (marked_only or unread_only) and archive_first) and not snapshot:
             snapshot = await workspace_archive.for_read(db, allow_cold=True)
             if not snapshot or snapshot.index is None:
                 raise HTTPException(503, detail="Archive folder index is unavailable")
         validity = None
         previews = {}
         rule_view = None
-        marks = await load_marks(db, owner=owner) if owner or favorites_only else None
+        marks = await load_marks(db, owner=owner) if owner or marked_only else None
+        selected_ids = (marks.important if important_only else marks.favorites) if marked_only else None
         if snapshot:
             if (custom and path not in snapshot.index.by_folder and
                     any(f.path == path for f in workspace_archive.pending_imap_folders(db))):
@@ -753,10 +762,10 @@ async def list_imap_threads(
             rule_view = await grouping.physical_view(db, snapshot.index, folder, thread_config)
             if rule_view:
                 total, page = rule_page(snapshot.index, folder, rule_view, normalize_subject(q), offset,
-                                        marks.favorites if favorites_only else None, unread_only=unread_only)
+                                        selected_ids, unread_only=unread_only)
             else:
                 total, page = snapshot.index.page(folder, normalize_subject(q), offset,
-                                                  **({"favorites": marks.favorites} if favorites_only else {}),
+                                                  **({"favorites": selected_ids} if marked_only else {}),
                                                   **({"unread_only": True} if unread_only else {}))
             stable_anchors = {}
             if unread_only:
@@ -775,8 +784,8 @@ async def list_imap_threads(
                         previews[row.id] = " ".join(row.preview.split())
         elif not archive_first:
             validity, groups = await archived_groups(db, path)
-            if favorites_only:
-                groups = [(a, group) for a, group in groups if any(m.id in marks.favorites for m in group)]
+            if marked_only:
+                groups = [(a, group) for a, group in groups if any(m.id in selected_ids for m in group)]
             query = normalize_subject(q)
             if query:
                 groups = [(anchor, members) for anchor, members in groups if any(
@@ -962,7 +971,7 @@ async def _list_live_imap_threads(
             received_at=representative.received_at, unread=any(item.unread for item in group),
             search_text=" ".join(f"{item.subject} {item.sender}" for item in group),
             message_count=count.total, message_count_partial=count.partial,
-            unread_uid=representative.uid if unread_only else None,
+            unread_uid=representative.uid if unread_only else None, shown_uid=representative.uid,
         )
         if body_key is not None and valid_uid(representative.uid):
             card = LiveCard(folder, validity, representative.uid, move_allowed=False)
@@ -1296,6 +1305,7 @@ async def _live_message_marks(db, messages, request):
             key = _location_key(loc)
             key = marks.aliases.get(key, key)
             msg["is_favorite"] = key in marks.favorites
+            msg["is_important"] = key in marks.important
             msg["follow_up"] = marks.tasks.get(key)
 
 
@@ -1553,7 +1563,7 @@ async def archived_reader_content(email: Email, headers: ReaderHeaders, *, budge
         "archive_id": email.id, "sender": email.sender, "received_at": email.received_at,
         "body_text": email.body_text or "", "formatted": formatted, "truncated": False,
         "attachments": attachments, "attachment_downloads": downloads,
-        "follow_up": email.follow_up, "is_favorite": email.is_favorite,
+        "follow_up": email.follow_up, "is_favorite": email.is_favorite, "is_important": email.is_important,
         **_reader_fields(email, headers),
     }
 
@@ -1807,6 +1817,7 @@ async def list_conversations(
     limit: int = Query(default=50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     favorites_only: bool = False,
+    important_only: bool = False,
     request: Request = None,
 ):
     """Find matching threads without excluding their other messages from the counts."""
@@ -1821,6 +1832,7 @@ async def list_conversations(
             func.row_number().over(partition_by=group, order_by=(Email.received_at.desc(), Email.id.desc())).label("rank"),
             func.count().over(partition_by=group).label("message_count"),
             func.sum(case((Email.is_favorite.is_(True), 1), else_=0)).over(partition_by=group).label("favorite_count"),
+            func.sum(case((Email.is_important.is_(True), 1), else_=0)).over(partition_by=group).label("important_count"),
             func.max(case((archived_read_state().is_(False), 1), else_=0)).over(partition_by=group).label("unread"),
         )
         .where(Email.is_archived == archived, Email.archive_trashed_at.is_(None))
@@ -1845,6 +1857,8 @@ async def list_conversations(
         stmt = stmt.where(ranked.c.unread == 1)
     if favorites_only:
         stmt = stmt.where(ranked.c.favorite_count > 0)
+    if important_only:
+        stmt = stmt.where(ranked.c.important_count > 0)
     if query:
         stmt = stmt.where(ranked.c.matches == 1)
 
@@ -1910,7 +1924,7 @@ async def get_conversation(key: str, archived: bool = False, db: AsyncSession = 
             folder=location.folder,
             archive_folder_detached=location.folder is not None and location.uid is None,
             read_sync_pending=location.read_sync_pending,
-            follow_up=email.follow_up, is_favorite=email.is_favorite,
+            follow_up=email.follow_up, is_favorite=email.is_favorite, is_important=email.is_important,
             sender=email.sender,
             thread_subject=subject,
             received_at=email.received_at,

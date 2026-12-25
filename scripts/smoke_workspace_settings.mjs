@@ -67,6 +67,7 @@ const server = createServer(async (req, res) => {
       threads:[{archive_id:700,uids:[100],message_count:1,sender:'Author 700',
         subject:'Test',received_at:'2026-04-04T10:00:00Z',unread:false}]});
   }
+  if (pathname==='/api/workspace/important/count' && req.method==='GET') return json({important_count:0});
   if (pathname.startsWith('/api/')) unexpected.push(req.method + ' ' + req.url);
   return json({}, 404);
 });
@@ -113,6 +114,8 @@ async function exercise(page, port, width) {
   }
   const opening = '#searchOpening';
   const reading = ['#settingsAutoImages', '#settingsCollapseQuotes', '#settingsCollapseSignatures'];
+  const confirmations = ['#settingsConfirmDeleteMessage', '#settingsConfirmDeleteList'];
+  const confirmationState = () => page.inspect("['Message','List'].map(s => localStorage.getItem('mail.settingsConfirmDelete'+s+'.v1') !== '0')");
   const widths = `['mail.reading.columns.v1', 'mail.assistant.width.v1'].map(key => localStorage.getItem(key))`;
   async function load() {
     const previous = await page.inspect('performance.timeOrigin');
@@ -140,6 +143,24 @@ async function exercise(page, port, width) {
   await open();
   await set(opening, 'message-thread');
   await set('#defaultSearchScope', 'archive');
+  await select('tabs');
+  const tabOptions = () => page.inspect(`Object.fromEntries(
+    [...document.querySelectorAll('#settingsTabs input, #settingsTabs select')].map(field =>
+      [field.id, field.type === 'checkbox' ? field.checked : field.value]))`);
+  const defaults = {tabsEnabled:true, tabsTarget:'current', tabsPreview:true, tabsRestore:true,
+    tabsActivate:true, tabsUnread:true, tabsHideOne:true};
+  assert.deepEqual(await tabOptions(), defaults);
+  await shot('tabs');
+  await page.inspect("window.addEventListener('mail-tab-settings', () => { document.documentElement.dataset.savedTabs = String(document.querySelector('#tabsEnabled').checked); })");
+  for (const selector of ['#tabsPreview', '#tabsRestore', '#tabsUnread', '#tabsHideOne']) await click(selector);
+  await set('#tabsTarget', 'new');
+  await click('#tabsActivate');
+  await click('#tabsEnabled');
+  assert(await visible('#tabsTarget:disabled'));
+  const changedTabs = {tabsEnabled:false, tabsTarget:'new', tabsPreview:false, tabsRestore:false,
+    tabsActivate:false, tabsUnread:false, tabsHideOne:false};
+  assert.equal(await page.inspect('document.documentElement.dataset.savedTabs'), 'false');
+  assert.deepEqual(await tabOptions(), changedTabs);
   await select('appearance');
   const currentDesign = () => page.inspect('document.documentElement.dataset.design');
   assert.equal(await currentDesign(), 'next');
@@ -152,6 +173,9 @@ async function exercise(page, port, width) {
   if (!mobile) assert.notEqual(await page.inspect('document.querySelector("#treeDivider").getAttribute("aria-valuenow")'), '275');
   await select('reading');
   await set('#menuReaderOrder', 'oldest');
+  assert.deepEqual(await Promise.all(confirmations.map(checked)), [true,true]);
+  await click(confirmations[0]);
+  assert.deepEqual(await confirmationState(), [false,true]);
   for (const selector of reading) await click(selector);
   await select('compose');
   await until('Signature loaded', () => visible('#signatureText:enabled'));
@@ -199,8 +223,10 @@ async function exercise(page, port, width) {
   assert.equal(writes.length,0);
   assert.equal(await value('#settingsInterval'), '30');
   assert.equal(await value('#settingsReserve'), '2');
-  assert(await checked('#settingsIncrementalImap'));
+  assert(await checked('#settingsIncrementalImap'), 'Default for existing settings');
+  await shot('sync');
   await click('#settingsIncrementalImap');
+  assert(await visible('#settingsSaveSync:enabled'));
   assert(!await checked('#settingsIncrementalImap'));
   await set('#settingsInterval', '60');
   await set('#settingsReserve', '5');
@@ -233,6 +259,15 @@ async function exercise(page, port, width) {
   await open();
   assert.equal(await value(opening), 'message-thread');
   assert.equal(await value('#defaultSearchScope'), 'archive');
+  await select('tabs');
+  assert.deepEqual(await tabOptions(), changedTabs);
+  assert(await visible('#tabsTarget:disabled'));
+  await click('#tabsEnabled');
+  assert(await visible('#tabsTarget:enabled'));
+  await click('#tabsActivate');
+  await set('#tabsTarget', 'current');
+  for (const selector of ['#tabsPreview', '#tabsRestore', '#tabsUnread', '#tabsHideOne']) await click(selector);
+  assert.deepEqual(await tabOptions(), defaults);
   await select('appearance');
   assert.equal(await value('#settingsDensity'), 'compact');
   assert.equal(await currentDesign(), 'classic');
@@ -243,6 +278,12 @@ async function exercise(page, port, width) {
   assert.equal(await value('#settingsDensity'), 'compact');
   await select('reading');
   assert.equal(await value('#menuReaderOrder'), 'oldest');
+  assert.deepEqual(await Promise.all(confirmations.map(checked)), [false,true]);
+  assert.deepEqual(await confirmationState(), [false,true]);
+  await click(confirmations[1]);
+  await click(confirmations[0]);
+  assert.deepEqual(await confirmationState(), [true,false]);
+  await click(confirmations[1]);
   assert.deepEqual(await Promise.all(reading.map(checked)), [true, false, false]);
   await select('sync');
   await until('Sync restored', async () => await visible('#settingsInterval:enabled') &&
@@ -291,6 +332,7 @@ async function exercise(page, port, width) {
   await set('#settingsProfileName','Final');
   await select('sync');
   await until('Sync loaded again',()=>visible('#settingsInterval:enabled'));
+  await click('#settingsIncrementalImap');
   await set('#settingsInterval','120');
   await click('#mailSettingsClose');
   await until('Unsaved sections',()=>page.inspect('document.querySelector("#settingsExitChanges").textContent.includes("Hermes") && document.querySelector("#settingsExitChanges").textContent.includes("Синхронизация")'));
@@ -298,6 +340,7 @@ async function exercise(page, port, width) {
   await until('Batch save closed',async()=>!await visible(dialog));
   assert.equal(settings.profile.name,'Final');
   assert.equal(settings.sync.interval_seconds,120);
+  assert.equal(settings.sync.incremental_imap,true);
   assert.equal(writes.length,7);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(page.counts, {runtimeExceptions:0,blockedHttpDestinations:0});

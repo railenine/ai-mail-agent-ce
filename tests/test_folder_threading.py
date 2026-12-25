@@ -25,7 +25,7 @@ def test_exact_text_matches_only_the_body():
 
 def test_virtual_branch_revision_detects_replaced_member_with_the_same_anchor_and_size():
     def row(i):
-        return SimpleNamespace(id=i, is_read=False, follow_up=None, is_favorite=False)
+        return SimpleNamespace(id=i, is_read=False, follow_up=None, is_favorite=False, is_important=False)
     config = SimpleNamespace(revision=1)
     assert agent_folders.branch_revision(config, [row(3), row(2)]) != agent_folders.branch_revision(config, [row(3), row(1)])
 

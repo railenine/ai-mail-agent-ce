@@ -33,10 +33,11 @@ function detail(item, live) {
   const identity = live ? {mailbox_locations:[{uid:item.uid, folder:item.folder, uid_validity:7}],
     body_context:item.folder+'-'+item.uid}
     : {id:item.uid, archive_id:item.uid};
+  // A signature logo can appear in the file list without setting the attachment indicator.
+  const attachments = item.has_attachments ? ['report.pdf','image.jpg'] : ['logo.png'];
   return {...item, ...identity, body_text:'Ответ '+item.uid,
-    // The existing file list can contain a signature logo. It must not
-    // override the explicit attachment indicator from the server.
-    attachments:item.has_attachments ? ['report.pdf'] : ['logo.png'],
+    attachments, attachment_downloads:!live && item.has_attachments ?
+      attachments.map((filename,part_id)=>({part_id,filename,original_sha256:'a'.repeat(64)})) : [],
     to:addresses('to', item.uid === 2 ? 8 : 1), cc:addresses('cc', item.uid === 2 ? 6 : 0)};
 }
 
@@ -142,6 +143,21 @@ async function exercise(page, width, live, port) {
     assert(await page.inspect('document.documentElement.scrollWidth <= innerWidth'));
   }
   await checkRecipients(false,false);
+  if (!live) {
+    // Hover backgrounds meet at a straight divider. Single downloads keep their own corners.
+    await until('Split attachment control present', () => visible(middle+' .file-preview-tile'));
+    const corners = await page.inspect(`(() => {
+      const tile = document.querySelector('.file-preview-tile');
+      const download = getComputedStyle(tile.querySelector('a'));
+      const preview = getComputedStyle(tile.querySelector('button'));
+      const single = getComputedStyle(document.querySelector('a.attachment[href*="/attachments/0"]'));
+      return [download.borderTopRightRadius, download.borderBottomRightRadius,
+        preview.borderTopLeftRadius, preview.borderBottomLeftRadius,
+        download.borderTopLeftRadius, preview.borderTopRightRadius, single.borderTopRightRadius].map(parseFloat);
+    })()`);
+    assert.deepEqual(corners.slice(0,4), [0,0,0,0]);
+    assert(corners.slice(4).every(radius => radius > 0));
+  }
   await activate(to);
   await checkRecipients(true,false);
   await activate(cc);

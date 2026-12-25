@@ -613,12 +613,6 @@ html[data-design="next"] .thread-total [data-count-label] {
   clip-path: inset(50%);
   overflow: hidden;
 }
-/* The same refresh action stays available in the overflow menu in narrow layouts. */
-#menuRefresh { display: none; }
-@media (max-width:1000px) {
-  html[data-design="next"] .list-header:has(.list-menu:not([hidden])) #refresh { display: none; }
-  html[data-design="next"] #menuRefresh { display: flex; }
-}
 html[data-design="next"] .list-header:has(#searchClose:not([hidden])) .compose-list-launch { display: none; }
 html[data-design="next"] .list-header:has(#searchClose:not([hidden])) .list-title { font-size: 0; }
 html[data-design="next"] .list-header:has(#searchClose:not([hidden])) .list-title::before {
@@ -761,6 +755,7 @@ html[data-design="next"] .list .thread {
 }
 html[data-design="next"] .thread:focus-visible { outline-offset: -2px; }
 html[data-design="next"] .list .thread:hover,
+html[data-design="next"] .list :where(.bulk-entry:has(> .bulk-pick:hover, > [data-bulk=menu]:hover)) .thread,
 html[data-design="next"] :is(.clip-group, .trash-row):hover > .thread {
   background: var(--hover);
 }
@@ -1010,7 +1005,9 @@ html[data-design="next"] {
     font-size: .8125rem; color: var(--text);
   }
   html[data-design="next"] .compose-action-label { display: inline; }
-  html[data-design="next"] .message-actions [data-action=favorite] { margin-left: auto; }
+}
+@media (min-width: 701px) {
+  html[data-design="next"] .message-actions [data-action=important] { margin-inline-start: auto; }
 }
 @container letter (max-width: 619px) {
   html[data-design="next"] .message > :is(.message-headers,.letter,.hermes-translation,.message-actions) { --letter-inset: 12px; }
@@ -1336,9 +1333,11 @@ html[data-design="next"] .file-preview-tile {
 }
 html[data-design="next"] .letter [data-mail-letter-meta] .file-preview-tile .attachment {
   margin: 0; min-width: 0; border: 0;
+  border-radius: var(--r) 0 0 var(--r);
 }
 html[data-design="next"] .file-preview-tile > [data-preview-file] {
   display: inline-flex; align-items: center; padding: 5px 8px; flex: none;
+  border-radius: 0 var(--r) var(--r) 0;
   border: 0; border-inline-start: 1px solid var(--divider); background: transparent;
   color: var(--accentText); font-size: var(--meta); cursor: pointer;
 }

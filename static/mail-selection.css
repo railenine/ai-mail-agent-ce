@@ -1,0 +1,136 @@
+/* D1. Keep the sender, time and conversation count on the same baseline
+   even when the list is narrower than the rest of the workspace. */
+.bulk-entry {
+  --pick: 40px;
+  --options: 30px;
+  position: relative;
+  container-type: inline-size;
+}
+#rows .bulk-entry .thread {
+  --list-pad: 10px;
+  padding-inline-start: var(--pick);
+  min-height: 72px;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+#rows .bulk-entry .thread .dot { left: var(--pick); }
+#rows .bulk-entry .row-top { padding-inline-end: calc(var(--options) - 5px); }
+#rows .bulk-entry .clip-group .row-top { padding-inline-end: calc(var(--options) + 22px); }
+#rows .bulk-entry .clip-group button.mail-clip { right: var(--options); }
+#rows .bulk-entry .msg-count { order: 2; justify-content: center; min-width: 20px; }
+#rows .bulk-entry .person { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bulk-entry.bulk-picked { background: var(--selected,var(--accent-bg)); }
+.bulk-button, .bulk-pick label {
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: var(--r,6px);
+  padding: 0;
+}
+.bulk-entry > [data-bulk=menu]:is(:hover:enabled,[aria-expanded=true]),
+.bulk-pick .bulk-button:is(:hover:enabled,[aria-expanded=true]) {
+  color: var(--accentText,var(--brand));
+}
+.bulk-button:not(.bulk-entry .bulk-button):is(:hover:enabled,[aria-expanded=true]) {
+  background: var(--hover,var(--surface-hover));
+  color: var(--accentText,var(--brand));
+}
+.bulk-button:disabled { opacity: .5; cursor: default; }
+.bulk-button[data-bulk=delete]:hover { color: var(--danger); }
+.bulk-pick, .bulk-entry [data-bulk=menu] { position: absolute; z-index: 1; top: max(1px,calc(var(--list-inset,12px) - 5px)); }
+.bulk-entry [data-bulk=menu] { right: 4px; }
+.bulk-entry [data-bulk=menu] svg { stroke-width: 3.5; }
+.bulk-pick { left: 4px; display: grid; justify-items: center; }
+.bulk-pick input,.bulk-children input,.bulk-dialog input {
+  cursor: pointer;
+  accent-color: var(--accentText,var(--brand));
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+}
+.bulk-pick [aria-expanded=true] svg { transform: rotate(180deg); }
+.bulk-children {
+  padding: 4px 8px 4px 16px;
+  font-size: .8125rem;
+  background: var(--canvas,var(--rail));
+  border-bottom: 1px solid var(--divider,var(--line));
+}
+.bulk-children label, .bulk-dialog label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+  cursor: pointer;
+  border-radius: var(--r,6px);
+}
+.bulk-children label + label { margin-top:2px; }
+.bulk-children label:hover { background: var(--hover,var(--surface-hover)); }
+.bulk-children label:has(:checked) { background: var(--selected,var(--accent-bg)); }
+.bulk-children span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-children small, .bulk-detail small { display: block; color: var(--muted); font-size: .75rem; }
+.bulk-children small { overflow: hidden; text-overflow: ellipsis; }
+.bulk-more { display:none; color:var(--accentText,var(--brand)); font-size:.75rem; cursor:help; }
+@container (max-width: 365px) {
+  #rows .bulk-entry .mark-set .mail-mark:nth-child(n+3 of :not([data-mark=important])) { display:none; }
+  .bulk-more { display:inline; }
+}
+.bulk-bar,.bulk-result {
+  display:flex;
+  align-items:center;
+  flex:none;
+  flex-wrap:wrap;
+  padding:4px 8px;
+  gap:4px;
+  font-size:.8125rem;
+  background:var(--canvas,var(--rail));
+  border-bottom:1px solid var(--divider,var(--line));
+}
+.bulk-bar[hidden],.bulk-result[hidden] { display:none; }
+.bulk-bar .bulk-button { width:28px; }
+.bulk-bar div { display:flex; flex-wrap:wrap; margin-left:auto; }
+.bulk-bar strong { font-weight:600; }
+.bulk-result { background:var(--selected,var(--accent-bg)); }
+.bulk-result span { flex:auto; }
+.bulk-result .tab,.bulk-children .tab { color:var(--accentText,var(--brand)); }
+.bulk-dialog {
+  width:min(440px,calc(100vw - 24px));
+  max-height:85dvh;
+  padding:0;
+  background:var(--elevated,var(--panel));
+  color:var(--text,var(--ink));
+  border:1px solid var(--divider,var(--line));
+  border-radius:12px;
+  box-shadow:var(--shadow);
+  font-size:.875rem;
+  overflow-wrap:anywhere;
+}
+.bulk-dialog[open] { display:flex; flex-direction:column; }
+.bulk-dialog::backdrop { background:var(--overlay,#0007); }
+.bulk-dialog header,.bulk-dialog footer { display:flex; align-items:center; gap:8px; padding:14px 16px; }
+.bulk-dialog footer { border-top:1px solid var(--divider,var(--line)); justify-content:flex-end; }
+.bulk-dialog h2 { font-size:1.125rem; }
+.bulk-dialog section { overflow:auto; padding:0 16px 14px; }
+.bulk-dialog p { margin:0 0 8px; }
+.bulk-dialog summary { cursor:pointer; padding:8px; color:var(--accentText,var(--brand)); }
+.bulk-dialog label:has(select) { display:grid; padding-inline:0; }
+.bulk-dialog select { width:100%; min-width:0; padding:8px; background:var(--surface,var(--panel)); border:1px solid var(--borderControl,var(--control-border)); border-radius:6px; }
+.bulk-dialog .button.bulk-danger { color:white; background:#b8333e; }
+.bulk-dialog .button:disabled { opacity:.5; cursor:default; }
+.bulk-detail { padding:8px; border-top:1px solid var(--divider,var(--line)); }
+@media (max-width:700px), (pointer:coarse) {
+  .bulk-entry { --pick:46px; --options:40px; }
+  .bulk-pick,.bulk-entry [data-bulk=menu] { top:0; }
+  .bulk-pick { left:0; }
+  .bulk-entry [data-bulk=menu] { right:0; }
+  .bulk-pick label,.bulk-button,.bulk-bar .bulk-button { width:44px; height:40px; }
+  #rows .bulk-entry .thread { min-height:82px; }
+  .bulk-children label,.bulk-dialog label { min-height:44px; }
+  .bulk-dialog { margin:auto auto 0; width:100%; max-width:100%; padding-bottom:env(safe-area-inset-bottom); border-radius:12px 12px 0 0; }
+  .bulk-dialog .button { min-height:40px; }
+}

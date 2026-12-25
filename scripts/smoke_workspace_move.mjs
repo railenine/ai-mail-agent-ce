@@ -21,6 +21,9 @@ for (const [route, file, type] of [
   ['/', 'design/mail-workspace.html', 'text/html'],
   ['/static/mail-settings-navigation.js', 'static/mail-settings-navigation.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-reading-layout.js', 'static/mail-reading-layout.js', 'text/javascript; charset=utf-8'],
+  ['/static/mail-tabs.css', 'static/mail-tabs.css', 'text/css; charset=utf-8'],
+  ['/static/mail-tabs-view.js', 'static/mail-tabs-view.js', 'text/javascript; charset=utf-8'],
+  ['/static/mail-tabs.js', 'static/mail-tabs.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.css', 'static/mail-settings.css', 'text/css; charset=utf-8'],
   ['/static/mail-settings.js', 'static/mail-settings.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings-compose.js', 'static/mail-settings-compose.js', 'text/javascript; charset=utf-8'],
@@ -829,7 +832,8 @@ try {
     const sort = select.getBoundingClientRect();
     return {value:select.value, sort:sort.toJSON(), boxes:boxes.map(box=>box.toJSON()), width:innerWidth};
   })()`);
-  assert(actionLayout.value === 'newest' && actionLayout.boxes.length === 4 &&
+  assert(await visible('#reader details[open] [data-action="important"]'));
+  assert(actionLayout.value === 'newest' && actionLayout.boxes.length === 5 &&
     actionLayout.boxes.every(box => box.height >= 44 && box.width >= 44 && box.top >= actionLayout.sort.bottom) &&
     [actionLayout.sort, ...actionLayout.boxes].every(box => box.left >= 0 && box.right <= actionLayout.width),
     `At 320px every action fits in the reader with a full touch target: ${JSON.stringify(actionLayout)}`);
@@ -1015,7 +1019,8 @@ try {
     countScenario = scenario;
     gateFullCount();
     const before = inboxReads().length;
-    await click('#refresh');
+    await click('.list-menu summary');
+    await click('#menuRefresh');
     await until('refresh requests full counts', () => inboxReads().slice(before).some(r => r.counts === 'full'));
     assert.deepEqual(await readCount(), ['≥2', 'Как минимум 2 письма']);
     releaseFullCount();
@@ -1142,7 +1147,8 @@ try {
   await rowText('Server page 2 quiet');
   assert.deepEqual(reviewedReads().slice(beforeOrder), [[0, 'server'], [1, 'server']]);
   await expectToastGone(toastStackCard, warningBox, warningBaseline);
-  await click('#refresh');
+  await click('.list-menu summary');
+  await click('#menuRefresh');
   await rowText('Server page 1 quiet');
   assert.equal(await orderWarnings(), 1, 'Append, SSE and manual refresh did not repeat the opening warning');
   await selectInbox();
@@ -1770,7 +1776,7 @@ try {
   }
   cardPreviewCase = undefined;
 
-  // A valid preview is not sufficient after navigation invalidates the original card.
+  // A folder change invalidates the pending move even though the original card stays visible.
   const beforeNavigation = posts().length;
   const gate = Promise.withResolvers();
   let progressStyle;
@@ -1783,7 +1789,7 @@ try {
     await assertNoDialog();
     await click(target);
     await rowText('Previously filed fixture');
-    assert(!await evaluate(`!!${element(inbound)}`), 'Navigation removes the original live card');
+    assert(await evaluate(`!!${element(inbound)}`), 'Folder navigation retains the original live card');
   } finally {
     gate.resolve();
     holdCardPreview = undefined;

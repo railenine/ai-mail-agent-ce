@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import and_, or_, select, tuple_
 
 from src.config import settings
 from src.db import Email, EmailMailbox
@@ -24,6 +24,13 @@ def account_key():
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
+def unlinked_mark():
+    """Only not-yet-imported identities may supply a pending IMAP mark."""
+    mark, link = LiveMailMark, EmailMailbox
+    return and_(mark.account == account_key(), ~select(link.id).where(
+        link.folder == mark.folder, link.uid_validity == mark.epoch, link.uid == mark.uid).exists())
+
+
 def owner_key():
     identity = [settings.app_auth_username, settings.imap_host.casefold(), settings.imap_port, settings.imap_user]
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
@@ -32,6 +39,7 @@ def owner_key():
 @dataclass
 class Marks:
     favorites: set = field(default_factory=set)
+    important: set = field(default_factory=set)
     tasks: dict = field(default_factory=dict)
     drafts: set = field(default_factory=set)
     aliases: dict = field(default_factory=dict)
@@ -40,6 +48,7 @@ class Marks:
     def summary(self, keys):
         members = {self.aliases.get(k, k) for k in keys}
         return {"favorite_count": len(members & self.favorites),
+                "important_count": len(members & self.important),
                 "follow_up_counts": dict(Counter(self.tasks[k] for k in members if k in self.tasks)),
                 "has_draft": not members.isdisjoint(self.drafts)}
 
@@ -52,6 +61,8 @@ async def load_marks(db, *, owner=False, live=False):
             marks.favorites.add(row.id)
         if row.follow_up:
             marks.tasks[row.id] = row.follow_up
+    # Keep both sparse index probes independent (including on SQLite).
+    marks.important.update(await db.scalars(select(Email.id).where(Email.is_important.is_(True))))
     if owner:
         unresolved = {}
         paths = []
@@ -73,16 +84,18 @@ async def load_marks(db, *, owner=False, live=False):
             marks.drafts.update(await db.scalars(select(EmailMailbox.email_id).where(
                 tuple_(EmailMailbox.folder, EmailMailbox.uid_validity, EmailMailbox.uid).in_(batch))))
     if live:
-        relevant = marks.favorites | marks.tasks.keys() | {k for k in marks.drafts if isinstance(k, int)}
+        relevant = marks.important | marks.favorites | marks.tasks.keys() | {k for k in marks.drafts if isinstance(k, int)}
         for batch in batches(relevant):
             for row in await db.execute(select(EmailMailbox.email_id, EmailMailbox.folder, EmailMailbox.uid_validity,
                                                EmailMailbox.uid).where(EmailMailbox.email_id.in_(batch))):
                 marks.aliases[row.folder, row.uid_validity, row.uid] = row.email_id
-        marks.pending = (await db.scalars(select(LiveMailMark).where(LiveMailMark.account == account_key()))).all()
+        marks.pending = (await db.scalars(select(LiveMailMark).where(unlinked_mark()))).all()
         for row in marks.pending:
             key = row.folder, row.epoch, row.uid
             if row.is_favorite:
                 marks.favorites.add(key)
+            if row.is_important:
+                marks.important.add(key)
             if row.follow_up:
                 marks.tasks[key] = row.follow_up
     return marks

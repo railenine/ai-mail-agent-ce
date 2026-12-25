@@ -1,0 +1,9 @@
+[data-mark="important"], [data-action="important"][aria-pressed="true"], [data-folder="important"] .icon {
+  --mark-ink: #f39985;
+  color: var(--mark-ink);
+}
+:root[data-theme="light"] :is([data-mark="important"],[data-action="important"][aria-pressed="true"],[data-folder="important"] .icon) {
+  --mark-ink: #ba4027;
+}
+html[data-design="next"] .message-tool[data-action="important"][aria-pressed="true"] { color:var(--mark-ink); }
+[data-mark="important"] .icon, [data-action="important"][aria-pressed="true"] .icon { fill: currentColor; }
