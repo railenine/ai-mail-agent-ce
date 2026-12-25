@@ -9,10 +9,11 @@ from fastapi import APIRouter, HTTPException, Request
 from src.api.archive_assist import _slots
 from src.api.mail_chat import ChatRequest, run_chat
 from src.api.panel_login import session_digest
+from src.api.workspace import MoveRoute
 from src.config import settings
 from src.db.session import AsyncSessionLocal
 
-router = APIRouter(prefix="/mail-chat/jobs")
+router = APIRouter(prefix="/mail-chat/jobs", route_class=MoveRoute)
 log = logging.getLogger(__name__)
 RESULT_LIFETIME = 2 * 60 * 60
 MAX_RECORDS = 96

@@ -5,7 +5,7 @@ import hashlib
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -229,6 +229,7 @@ class ArchiveAnchor(BaseModel):
 class ArchivePreview(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     anchor: ArchiveAnchor
+    scope: Literal["thread", "message"] = "thread"
     destination_folder: FolderPath
 
 
@@ -245,7 +246,7 @@ def _owner(request):
                            + ":" + str(settings.mail_storage_path)).encode()).hexdigest()
 
 
-async def _checklist(db, anchor, destination):
+async def _checklist(db, anchor, destination, *, single=False):
     snapshot = workspace_archive.current(db)
     if snapshot is None or workspace.archive_status["state"] not in ("ready", "folder_conflict"):
         raise conflict("sync_required")
@@ -275,6 +276,9 @@ async def _checklist(db, anchor, destination):
     ids, partial, version, name, grouping_revision = await workspace.indexed_branch(db, index, folder, anchor.email_id)
     if anchor.archive_revision and version != anchor.archive_revision:
         raise conflict("stale_source")
+    if single:
+        ids = [anchor.email_id]
+        partial = False
     if len(ids) > workspace_move.MAX_PREVIEW_ROWS:
         raise conflict("preview_too_large")
     # Initial preview checks the reader revision. Confirmation checks the
@@ -317,7 +321,7 @@ async def _checklist(db, anchor, destination):
         rows.append({
             "email_id": member.id, "folder": member.folder or "Без папки", "path": path, "epoch": retained.get(key),
             "uid_validity": member.uid_validity or 0, "uid": member.uid or member.id,
-            "scope": "archive_and_imap" if links else "archive", "is_anchor": member.id == anchor.email_id,
+            "scope": "archive_and_imap" if links else "archive", "is_anchor": member.id == anchor.email_id, "single": single,
             "context": context, "message_id": header.message_id, "identifiers": header.identifiers,
             "sent_at": index.sent_dates.get(member.id),
             "locations": tuple((r.folder, r.uid_validity, r.uid) for r in index.locations[member.id]),
@@ -331,7 +335,7 @@ async def _checklist(db, anchor, destination):
 async def preview_archive_move(change: ArchivePreview, request: Request, db: AsyncSession = Depends(get_db)):
     account = _owner(request)
     async with workspace_move.archive_move_slot():
-        data = await _checklist(db, change.anchor, change.destination_folder)
+        data = await _checklist(db, change.anchor, change.destination_folder, single=change.scope == "message")
         with workspace_move.operation_slot() as (journal, generation):
             archive_store.reserve_preview(generation)
             journal_account = hashlib.sha256(workspace._move_account_identity()).hexdigest()
@@ -394,7 +398,7 @@ async def confirm_archive_move(change: workspace_move.ConfirmRequest, request: R
             blocked = workspace_move.unresolved_pairs(journal, plan.journal_account)
         first = next(row for row in plan.rows.values() if row["is_anchor"])
         anchor = ArchiveAnchor(email_id=first["email_id"], folder=first["folder"])
-        current = await _checklist(db, anchor, plan.destination_folder)
+        current = await _checklist(db, anchor, plan.destination_folder, single=first["single"])
         if current["destination_uidvalidity"] != plan.destination_uidvalidity:
             raise conflict("stale_destination")
         for row in current["rows"]:

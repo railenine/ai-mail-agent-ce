@@ -139,7 +139,7 @@ async def groups_for(db, match: str, rules: list[dict]):
         return [], matched
     rows = (await db.execute(select(
         Email.id, Email.subject, Email.sender, Email.received_at, archived_read_state().label("is_read"),
-        Email.message_id, Email.imap_identifiers, Email.follow_up, Email.is_favorite,
+        Email.message_id, Email.imap_identifiers, Email.follow_up, Email.is_favorite, Email.is_important,
     ).where(Email.archive_trashed_at.is_(None)))).all()
     by_email = {row.id: row for row in rows}
     matched.intersection_update(by_email)
@@ -209,7 +209,8 @@ async def preview(data: Filter, db: AsyncSession = Depends(get_db)):
 
 
 def follow_up_revision(members):
-    flags = sorted((row.id, row.follow_up, row.is_favorite) for row in members if row.follow_up or row.is_favorite)
+    flags = sorted((row.id, row.follow_up, row.is_favorite, row.is_important) for row in members
+                   if row.follow_up or row.is_favorite or row.is_important)
     if not flags:
         return ""
     return hashlib.blake2b(json.dumps(flags).encode(), digest_size=16).hexdigest()
@@ -218,18 +219,20 @@ def follow_up_revision(members):
 def branch_revision(config, members):
     if not config:
         return follow_up_revision(members)
-    identities = sorted((r.id, r.is_read, r.follow_up, r.is_favorite) for r in members)
+    identities = sorted((r.id, r.is_read, r.follow_up, r.is_favorite, r.is_important) for r in members)
     return hashlib.blake2b(json.dumps([config.revision, identities]).encode(), digest_size=16).hexdigest()
 
 
 @router.get("/{folder_id}/threads")
 async def folder_threads(folder_id: int, offset: int = Query(0, ge=0), limit: int = Query(PAGE, ge=1, le=500),
-                         db: AsyncSession = Depends(get_db), favorites_only: bool = False, request: Request = None):
+                         db: AsyncSession = Depends(get_db), favorites_only: bool = False,
+                         important_only: bool = False, request: Request = None):
     folder = await find_folder(db, folder_id)
     config = await grouping.setting(db, agent_id=folder_id)
     view, rows = await agent_view(db, folder, config)
     marks = await load_marks(db, owner=request is not None and getattr(request.state, "panel_cookie_authenticated", False))
-    branches = [b for b in view.ordered if not favorites_only or any(rows[i].is_favorite for i in b.ids)]
+    branches = [b for b in view.ordered if (not favorites_only or any(rows[i].is_favorite for i in b.ids))
+                and (not important_only or any(rows[i].is_important for i in b.ids))]
     page = branches[offset:offset + limit]
     files = await attachment_ids(db, (i for branch in page for i in branch.ids))
     return {

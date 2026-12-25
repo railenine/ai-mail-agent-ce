@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {crc32,deflateRawSync} from 'node:zlib';
 import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {startBrowser} from './bench_navigation_browser.mjs';
@@ -170,7 +171,7 @@ try {
       await click(trashId);
       await click('#trashRetryList');
       await until('Two deleted messages in the regular list',()=>visible(row(113)));
-      assert(await visible('#refresh'), 'Refresh remains available when the archive trash hides the menu');
+      assert(!await page.inspect('!!document.querySelector(".list-header #refresh")'), 'No separate refresh action in the folder header');
       assert(await visible(row(113)+' .mail-clip'));
       assert(!await visible(row(112)+' .mail-clip'));
       assert(!await page.inspect('!!document.querySelector("dialog[open]")'));
@@ -298,6 +299,12 @@ try {
       await click(row(213));
       await confirmDialog('#trashPurgeMessage',1);
       await closeDialog();
+      // The open attribute clears before the native close event. Wait for
+      // cleanup and keep the next touch outside the previous tap sequence.
+      await until('Cancelled purge cleared its target',()=>page.inspect(
+        'document.querySelector("#trashPurgeSubject").textContent === ""'
+      ));
+      if (mobile) await delay(550);
       assert.deepEqual(state.purges,[]);
       assert(await includes('#reader',message(213).body_text));
       await confirmDialog('#trashPurgeMessage',1);

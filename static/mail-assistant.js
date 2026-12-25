@@ -375,7 +375,8 @@ const mailAssistant = (() => {
 
   function renderTurn(turn, preview = false) {
     const question = element('div', 'assistant-question');
-    const title = turn.operation === 'related' ? relatedLabel : presets.get(turn.preset);
+    const title = turn.preset === 'note' ? 'Личная заметка · только для этого ответа'
+      : turn.operation === 'related' ? relatedLabel : presets.get(turn.preset);
     if (title) question.append(element('strong', '', title));
     if (turn.label && ['translate','draft'].includes(turn.preset)) question.append(element('small', 'assistant-target', turn.label));
     if (turn.instruction) question.append(element('p', '', turn.instruction));
@@ -390,7 +391,8 @@ const mailAssistant = (() => {
       const answerText = element('div', 'assistant-answer-text');
       formatAnswer(answerText, turn);
       answer.append(answerText);
-      if (turn.partial) answer.append(element('p', 'assistant-partial', 'Hermes использовал доступную часть переписки.'));
+      if (turn.partial) answer.append(element('p', 'assistant-partial', turn.preset === 'note'
+        ? 'Ответ Hermes был прерван.' : 'Hermes использовал доступную часть переписки.'));
       if (turn.sources.length) {
         const sources = element('details', 'assistant-source-list');
         sources.append(element('summary', '', 'Письма в контексте · ' + turn.sources.length));
@@ -403,7 +405,7 @@ const mailAssistant = (() => {
         sources.append(list);
         answer.append(sources);
       }
-      if (turn.partial) actions.append(button('Повторить запрос', 'data-repeat-partial', () => {
+      if (turn.partial && turn.preset !== 'note') actions.append(button('Повторить запрос', 'data-repeat-partial', () => {
         if (context?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring || reveal) return;
         const {id, group, threadKey, label, instruction, preset, draftId} = turn;
         const retry = {id, group, threadKey, label, instruction, preset, draftId, operation:'chat'};
@@ -423,7 +425,7 @@ const mailAssistant = (() => {
       if (turn.operation === 'translate') actions.append(button('К переводу в письме', 'data-assistant-translation', () => showTranslation(turn)));
     } else {
       answer.append(element('p', '', turn.error));
-      actions.append(button('Повторить запрос', 'data-assistant-retry', () => submit(turn)));
+      if (turn.preset !== 'note') actions.append(button('Повторить запрос', 'data-assistant-retry', () => submit(turn)));
     }
     if (actions.childElementCount) answer.append(actions);
     section.append(answer);
@@ -609,6 +611,8 @@ const mailAssistant = (() => {
     if (!stillActive(record)) return;
     const restoreInput = context?.threadKey === record.turn.threadKey && document.activeElement === stop;
     active.delete(record.turn.threadKey);
+    window.dispatchEvent(new CustomEvent('mail-assistant-state',{detail:{key:record.turn.threadKey,
+      state:error?'error':state==='ready' && context?.threadKey!==record.turn.threadKey?'ready':''}}));
     Object.assign(record.turn,{state,error});
     updateTranslation(record.turn);
     updateTurn(record.turn, state === 'ready' && record.turn.operation !== 'related');
@@ -628,7 +632,7 @@ const mailAssistant = (() => {
   }
   function priorMessages(turn) {
     const turns = conversations.get(turn.threadKey);
-    return turns.slice(0,turns.indexOf(turn)).filter(t => t.state === 'ready' && t.operation !== 'related')
+    return turns.slice(0,turns.indexOf(turn)).filter(t => t.state === 'ready' && t.operation !== 'related' && t.preset !== 'note')
       .slice(-6).flatMap(t => [{role:'user', content:[presets.get(t.preset), t.instruction].filter(Boolean).join('\n').slice(0,1600)},
         {role:'assistant', content:t.answer.slice(0,6000)}]);
   }
@@ -701,6 +705,7 @@ const mailAssistant = (() => {
     const focusStop = document.activeElement === run || document.activeElement?.hasAttribute('data-assistant-retry');
     const record = {turn,controller:new AbortController()};
     active.set(turn.threadKey,record);
+    window.dispatchEvent(new CustomEvent('mail-assistant-state',{detail:{key:turn.threadKey,state:'thinking'}}));
     turn.state = 'pending';
     updateTranslation(turn);
     turn.progress = turn.operation === 'related' ? 'Ищем связанные ветки по архиву…' : '';
@@ -720,13 +725,20 @@ const mailAssistant = (() => {
       }
       const payload = {scope:turn.threadKey === 'mailbox' ? 'mailbox' : 'thread',
         instruction:turn.instruction, preset:turn.preset, history:priorMessages(turn), email_id:turn.id, ...turn.group};
+      if (turn.preset === 'note') {
+        // This question and its response are a one-off exchange. Never send
+        // earlier turns with it, or carry it into a later request or reload.
+        payload.note = turn.instruction;
+        payload.instruction = '';
+        payload.history = [];
+      }
       if (turn.jobId) { remember(turn.jobId,true); turn.jobId = undefined; }
       const data = await jsonRequest(jobsURL, {method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(payload),signal:record.controller.signal});
       if (!stillActive(record)) return;
       if (!validJobId(data?.id)) throw Error('Сервер не подтвердил запрос.');
       turn.jobId = data.id;
-      remember(data.id);
+      if (turn.preset !== 'note') remember(data.id);
       applyJob(record,data);
       if (record.stopping) await cancelJob(record);
       if (stillActive(record)) void poll(record);
@@ -936,6 +948,7 @@ const mailAssistant = (() => {
   }
   function clear(erase = true) {
     generation++;
+    for (const controller of suggestions) controller.abort();
     clearTimeout(restoreTimer);
     restoring = undefined;
     for (const record of active.values()) record.controller.abort();
@@ -996,6 +1009,65 @@ const mailAssistant = (() => {
     loaded = true;
     if (jobIds.length) restoring = restore();
   }
+  // Personal titles are suggestions for a separate, cancellable dialog.
+  // Never attach them to a conversation or overwrite a user's subject.
+  const suggestions = new Set();
+  function requireAnchor(anchor) {
+    if (!anchor?.group || !Number.isSafeInteger(anchor.id) || anchor.id <= 0 ||
+        !anchor.group.thread_anchor || keyFor(anchor.group) !== anchor.threadKey) {
+      throw Error('Откройте переписку в архиве, чтобы обратиться к Hermes.');
+    }
+  }
+  window.mailPersonalHermes = {
+    async suggest(anchor, signal) {
+      requireAnchor(anchor);
+      if (signal?.aborted) throw new DOMException('Запрос остановлен.', 'AbortError');
+      const controller = new AbortController();
+      suggestions.add(controller);
+      const abort = () => controller.abort();
+      signal?.addEventListener('abort',abort,{once:true});
+      let job;
+      try {
+        const payload = {scope:'thread', preset:'title', instruction:'', history:[], email_id:anchor.id, ...anchor.group};
+        job = await jsonRequest(jobsURL, {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(payload), signal:controller.signal});
+        if (!validJobId(job?.id)) throw Error('Сервер не подтвердил запрос.');
+        const url = jobsURL+'/'+job.id;
+        while (job?.status === 'queued' || job?.status === 'running') {
+          await new Promise(resolve => setTimeout(resolve,900));
+          job = await jsonRequest(url,{signal:controller.signal});
+        }
+        if (controller.signal.aborted) throw new DOMException('Запрос остановлен.', 'AbortError');
+        const text = job?.result?.text;
+        if (job?.status !== 'done' || typeof text !== 'string' || !text.trim() || Array.from(text).length > 160) {
+          throw Error(job?.error || 'Hermes не предложил название. Повторите запрос.');
+        }
+        return text.trim();
+      } finally {
+        if (validJobId(job?.id) && (job.status === 'queued' || job.status === 'running')) {
+          fetch(jobsURL+'/'+job.id,{method:'DELETE',cache:'no-store'}).catch(()=>{});
+        }
+        suggestions.delete(controller);
+        signal?.removeEventListener('abort',abort);
+      }
+    },
+    async share(anchor, text) {
+      requireAnchor(anchor);
+      if (typeof text !== 'string' || !text.trim() || Array.from(text).length > 16000) {
+        throw Error('Можно передать одну заметку длиной до 16 000 символов.');
+      }
+      if (anchor.threadKey !== threadAnchor?.threadKey) throw Error('Переписка изменилась. Выберите заметку ещё раз.');
+      recover();
+      if (restoring || active.has(anchor.threadKey)) throw Error('Дождитесь окончания текущего запроса Hermes.');
+      display(anchor);
+      const turn = {operation:'chat', threadKey:anchor.threadKey, id:anchor.id, group:{...anchor.group},
+        preset:'note', instruction:text};
+      addTurn(turn);
+      following = true;
+      jump.hidden = true;
+      await submit(turn,anchor);
+    },
+  };
   return {
     keyFor,
     openMailbox(anchor) {

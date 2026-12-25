@@ -24,6 +24,7 @@ const files = new Map([
   ['mail-filing-filters.js', js],
   ['mail-settings-navigation.js', js],
   ['mail-reading.css', css], ['mail-reader-loading.css', css], ['mail-reading-layout.js', js],
+  ['mail-tabs.css', css], ['mail-tabs-view.js', js], ['mail-tabs.js', js],
   ['mail-settings.css', css], ['mail-settings.js', js], ['mail-settings-compose.js', js], ['mail-settings-server.js', js],
   ['mail-theme.js', js], ['mail-theme.css', css], ['mail-workspace.js', js],
   ['mail-redesign.css', css], ['mail-bird.svg', svg], ['hermes-core.svg', svg],

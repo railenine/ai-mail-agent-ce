@@ -76,6 +76,7 @@ const server = createServer(async (req, res) => {
           received_at:'2026-04-04T10:00:00Z',unread:false}]});
     }
   }
+  if (pathname==='/api/workspace/important/count' && req.method==='GET') return json({important_count:0});
   if (pathname.startsWith('/api/')) unexpected.push(req.method + ' ' + req.url);
   json({}, 404);
 });

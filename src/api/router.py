@@ -1,9 +1,10 @@
 """Main API router with all endpoints."""
 
 from fastapi import APIRouter
+from src.api import unread_from
 from src.api import archive_trash, filing_filters, folder_threading, mail_marks, mail_search, message_trash, physical_folders
 from src.api import compose_attachments, compose_signature, recipient_suggestions, related_threads
-from src.api import folder_read, mail_chat_jobs, mail_settings, smart_filing
+from src.api import flag_tasks, thread_files, mail_selection, personal, folder_read, mail_chat_jobs, mail_settings, smart_filing
 
 from src.api import agent_folders, archive_assist, archive_move, compose, emails, tasks, threads, workspace, workspace_pdf, workspace_read
 
@@ -30,6 +31,11 @@ api_router.include_router(mail_chat_jobs.router, prefix="/workspace", tags=["wor
 api_router.include_router(archive_move.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(workspace_read.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(message_trash.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_selection.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(unread_from.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(thread_files.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(flag_tasks.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(personal.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(mail_marks.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(mail_search.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(workspace_pdf.router, prefix="/workspace", tags=["workspace"])

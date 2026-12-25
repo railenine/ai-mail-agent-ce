@@ -11,7 +11,7 @@ from src.db.archive_models import LiveMailMark
 from src.mail.attachment_indicators import attachment_ids, live_attachment_uids
 from src.mail.imap_client import IMAPFolderUnavailable, IMAPReaderMetadataUnavailable
 from src.mail.imap_move import IMAPMoveError, listed_mailbox, search_uids
-from src.mail.message_marks import account_key
+from src.mail.message_marks import unlinked_mark
 
 UID_WINDOW = 2048
 PAGE_WINDOWS = 8
@@ -57,29 +57,37 @@ async def uid_at_sequence(session, seq):
     return int(match[2])
 
 
-async def archive_marks(db, path, epoch, low, high, *, favorites_only, uids=None):
+async def archive_marks(db, path, epoch, low, high, *, favorites_only=False, important_only=False, uids=None):
     box = EmailMailbox
-    stmt = select(box.uid, Email.id, Email.is_favorite, Email.archive_trashed_at).join(
+    stmt = select(box.uid, Email.id, Email.is_favorite, Email.is_important, Email.archive_trashed_at).join(
         Email, Email.id == box.email_id
     ).where(box.folder == path, box.uid_validity == epoch, box.uid.between(low, high))
     if favorites_only:
         stmt = stmt.where(Email.is_favorite.is_(True))
+    if important_only:
+        stmt = stmt.where(Email.is_important.is_(True))
     if uids is not None:
         stmt = stmt.where(box.uid.in_(uids))
-    aliases, stars = {}, set()
+    aliases, stars, important = {}, set(), set()
     for row in await db.execute(stmt):
         if row.archive_trashed_at is None:
             aliases[row.uid] = row.id
         if row.is_favorite:
             stars.add(row.uid)
-    pending = select(LiveMailMark.uid).where(
-        LiveMailMark.account == account_key(), LiveMailMark.folder == path, LiveMailMark.epoch == epoch,
-        LiveMailMark.uid.between(low, high), LiveMailMark.is_favorite.is_(True),
+        if row.is_important:
+            important.add(row.uid)
+    pending = select(LiveMailMark.uid, LiveMailMark.is_favorite, LiveMailMark.is_important).where(
+        unlinked_mark(), LiveMailMark.folder == path, LiveMailMark.epoch == epoch,
+        LiveMailMark.uid.between(low, high),
     )
     if uids is not None:
         pending = pending.where(LiveMailMark.uid.in_(uids))
-    stars.update(await db.scalars(pending))
-    return aliases, stars
+    for row in await db.execute(pending):
+        if row.is_favorite:
+            stars.add(row.uid)
+        if row.is_important:
+            important.add(row.uid)
+    return aliases, stars, important
 
 
 async def live_page(db, session, req, position):
@@ -135,17 +143,21 @@ async def live_page(db, session, req, position):
                 last_seq = first_seq - 1
                 continue
             favorites = req.filter == "favorite" or req.collection == "favorites"
-            if favorites:
-                aliases, stars = await archive_marks(db, path, epoch, low, high, favorites_only=True)
+            priority = req.filter == "important" or req.collection == "important"
+            selected = None
+            if favorites or priority:
+                aliases, stars, important = await archive_marks(
+                    db, path, epoch, low, high, favorites_only=favorites, important_only=priority)
+                selected = (stars & important) if favorites and priority else (stars if favorites else important)
             matches = set()
-            if not favorites or stars:
+            if selected is None or selected:
                 matches = await search_window(session, req.q, low, high, req.filter == "unread")
-                if favorites:
-                    matches.intersection_update(stars)
+                if selected is not None:
+                    matches.intersection_update(selected)
             candidates = sorted(matches, reverse=True)[:req.limit - len(results)]
             if candidates:
-                if not favorites:
-                    aliases, stars = await archive_marks(db, path, epoch, low, high, favorites_only=False, uids=candidates)
+                if selected is None:
+                    aliases, stars, important = await archive_marks(db, path, epoch, low, high, uids=candidates)
                 headers = {h["uid"]: h for h in await session.browse_reader_headers(set(candidates))}
                 # Only request structure for current-page UIDs without an
                 # indexed original in this same mailbox and UID epoch.
@@ -165,6 +177,7 @@ async def live_page(db, session, req, position):
                     results.append(dict(subject=h["subject"], sender=h["sender"], received_at=h["received_at"],
                                         has_attachments=uid in live_files or aliases.get(uid) in archived_files,
                                         to=h.get("to"), cc=h.get("cc"), unread=h["unread"], is_favorite=uid in stars,
+                                        is_important=uid in important,
                                         folder=path, uid_validity=epoch, uid=uid, archive_id=aliases.get(uid),
                                         legacy_key=None, legacy_archived=False, preview=""))
             if len(candidates) < len(matches):

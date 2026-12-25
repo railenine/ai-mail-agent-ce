@@ -161,6 +161,7 @@ async def root(request: Request):
         # A non-authorizing namespace lets drafts survive reloads in this tab only.
         scope = hmac.digest(request.cookies[PANEL_COOKIE].encode(), b"mail-draft-storage/v1", "sha256").hex()
         meta = f'<meta name="mail-draft-scope" content="{scope}">'
+        meta += '<meta name="mail-personal" content="enabled">'
         html = _workspace_html.replace("<!-- session-controls -->", logout)
         return HTMLResponse(html.replace("</head>", meta + "</head>", 1))
     return FileResponse(_workspace_path, media_type="text/html")

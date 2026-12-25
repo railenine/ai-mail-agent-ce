@@ -31,6 +31,7 @@ class EmailResponse(BaseModel):
     is_archived: bool
     follow_up: FollowUp | None
     is_favorite: bool
+    is_important: bool
     attachments_metadata: List[dict]
 
     class Config:
@@ -141,6 +142,24 @@ ArchiveEmailId = Annotated[int, Field(gt=0, le=2_147_483_647)]
 
 class FollowUpUpdate(BaseModel):
     follow_up: FollowUp | None
+
+
+class ImportantUpdate(BaseModel, extra="forbid", strict=True):
+    is_important: bool
+
+
+@router.patch("/{email_id}/important")
+async def update_important(email_id: ArchiveEmailId, update: ImportantUpdate, db: AsyncSession = Depends(get_db)):
+    email = await db.scalar(select(Email).options(load_only(Email.id, Email.is_important)).where(
+        Email.id == email_id, Email.archive_trashed_at.is_(None)).with_for_update())
+    if email is None:
+        raise HTTPException(404, detail="Email not found")
+    if email.is_important != update.is_important:
+        email.is_important = update.is_important
+        await db.commit()
+        workspace_archive.follow_up_changed(email_id)
+        mail_events.changed()
+    return {"id": email_id, "is_important": update.is_important}
 
 
 class FavoriteUpdate(BaseModel):

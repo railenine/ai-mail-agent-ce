@@ -197,7 +197,13 @@ async function checkReadHint(page, mobile, row, state) {
     await checkHint();
     await page.command('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
     if(pending) {
-      await page.inspect(`document.querySelector(${JSON.stringify(row)}).nextElementSibling.focus()`);
+      // Check real keyboard order. A row can now be inside a group with
+      // checkboxes, an expand control, and an independent actions menu.
+      await page.inspect(`document.querySelector(${JSON.stringify(row)}).focus()`);
+      for(const type of ['keyDown','keyUp']) {
+        await page.command('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      }
+      assert(!await page.inspect(`document.activeElement.matches(${JSON.stringify(row)})`),'Tab leaves the pending row');
       for(const type of ['keyDown','keyUp']) {
         await page.command('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:8});
       }

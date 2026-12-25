@@ -284,6 +284,11 @@ const mailCompose = (() => {
     rec.release.disabled = Boolean(rec.busy || rec.unconfirmed);
     rec.status.classList.toggle('is-error', Boolean(rec.error));
     rec.status.dataset.error = String(Boolean(rec.error));
+    const tabState = rec.error ? 'error' : preparing || trackable(rec) ? 'sending' : status==='draft' ? 'draft' : '';
+    if (rec.tabState !== tabState) {
+      rec.tabState = tabState;
+      window.dispatchEvent(new CustomEvent('mail-outgoing-state',{detail:{source:rec.key,state:tabState}}));
+    }
     rec.send.lastChild.textContent = rec.dto.error && status === 'draft' ? 'Повторить отправку' : 'Отправить';
     rec.status.classList.toggle('is-sending', Boolean(preparing || trackable(rec)) && !rec.error);
     rec.status.textContent = rec.error || rec.fileProgress || (preparing ? 'Отправляется…' :
@@ -1010,7 +1015,7 @@ const mailCompose = (() => {
     if (retry) box.append(' ', button('Повторить', retry));
     content.replaceChildren(box);
   }
-  async function standalone(id, requestId) {
+  async function standalone(id, requestId, files) {
     const view = displayNewMail('Новое письмо');
     newMailNotice(id ? 'Открываем черновик…' : 'Создаём черновик…');
     try {
@@ -1024,8 +1029,9 @@ const mailCompose = (() => {
       minimize.setAttribute('aria-label', minimize.title);
       const rec = mount(dto, records.get(dto.id)?.key ?? keyOf(dto.source ?? null));
       (id ? rec.body : rec.addresses.to.input).focus({preventScroll: true});
+      if (files?.length) await changeFiles(rec, files);
     } catch (error) {
-      if (view === newMailView && dialog.open) newMailNotice(error.message, () => standalone(id, requestId));
+      if (view === newMailView && dialog.open) newMailNotice(error.message, () => standalone(id, requestId, files));
     }
   }
   async function listNewMail() {
@@ -1133,5 +1139,6 @@ const mailCompose = (() => {
     for (const rec of records.values()) rec.el.toggleAttribute('data-generating',
       Boolean(archiveId && rec.el.dataset.anchor === String(archiveId) && (!targetId || rec.dto.id === targetId)));
   }
-  return {enabled, modes, sync, open, apply, clear, generating};
+  return {enabled, modes, sync, open, apply, clear, generating,
+    newWithFiles: files=>enabled && !dialog.open && standalone(null,crypto.randomUUID(),files)};
 })();

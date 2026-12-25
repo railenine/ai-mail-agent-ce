@@ -38,8 +38,8 @@ class Search(BaseModel):
     source: Literal["archive", "imap"] | None = None
     path: str | None = Field(default=None, min_length=1, max_length=1024)
     agent_folder_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
-    collection: Literal["active", "archived", "favorites"] | None = None
-    filter: Literal["all", "unread", "favorite"] = "all"
+    collection: Literal["active", "archived", "favorites", "important"] | None = None
+    filter: Literal["all", "unread", "favorite", "important"] = "all"
     cursor: str | None = Field(default=None, max_length=2048)
     limit: int = Field(default=30, ge=1, le=50)
 
@@ -52,7 +52,7 @@ class Search(BaseModel):
             raise ValueError("Missing query")
         selectors = sum(x is not None for x in (self.path, self.agent_folder_id, self.collection))
         if self.scope == "folder":
-            if not self.source or selectors != 1 or (self.source == "imap" and not self.path and self.collection != "favorites"):
+            if not self.source or selectors != 1 or (self.source == "imap" and not self.path and self.collection not in ("favorites", "important")):
                 raise ValueError("Invalid folder")
         elif selectors or self.source:
             raise ValueError("Invalid scope")
@@ -121,7 +121,7 @@ async def archive_page(db, req, position):
     stmt = select(
         Email.id, Email.thread_id, Email.is_archived, Email.raw_archive_path, Email.received_at,
         func.coalesce(EmailReaderHeaders.subject, Email.subject).label("subject"), Email.sender,
-        Email.recipients, EmailReaderHeaders.to_addresses, EmailReaderHeaders.cc_addresses, Email.is_favorite,
+        Email.recipients, EmailReaderHeaders.to_addresses, EmailReaderHeaders.cc_addresses, Email.is_favorite, Email.is_important,
         read.label("is_read"), func.substr(Email.body_text, 1, 200).label("preview"), folder.label("folder"),
         markup.label("markup"),
     ).outerjoin(EmailReaderHeaders, EmailReaderHeaders.email_id == Email.id).where(
@@ -134,6 +134,8 @@ async def archive_page(db, req, position):
         stmt = stmt.where(Email.is_archived == (req.collection == "archived"))
     if req.collection == "favorites" or req.filter == "favorite":
         stmt = stmt.where(Email.is_favorite.is_(True))
+    if req.collection == "important" or req.filter == "important":
+        stmt = stmt.where(Email.is_important.is_(True))
     if req.filter == "unread":
         stmt = stmt.where(not_(read))
     visible = None
@@ -193,7 +195,8 @@ async def archive_page(db, req, position):
             results.append(dict(subject=row.subject or "", sender=row.sender, received_at=row.received_at,
                                 preview=preview, folder=req.path or row.folder, archive_id=row.id,
                                 uid_validity=None, uid=None, legacy_key=legacy, legacy_archived=row.is_archived,
-                                to=row.to_addresses, cc=row.cc_addresses, unread=not row.is_read, is_favorite=row.is_favorite))
+                                to=row.to_addresses, cc=row.cc_addresses, unread=not row.is_read, is_favorite=row.is_favorite,
+                                is_important=row.is_important))
     finally:
         await rows.close()
     return results, None, partial

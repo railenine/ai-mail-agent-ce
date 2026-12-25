@@ -1,0 +1,26 @@
+/* Desktop tasks replace the thread list in the existing resizable shell. */
+#flagTasksOpen {width:100%;display:flex;align-items:center;gap:var(--folder-gap,8px);padding-inline:var(--folder-inset,10px);min-height:var(--folder-height,36px);text-align:left}
+#flagTasksOpen[hidden],#flagTasksCount[hidden] {display:none}
+#flagTasksCount {margin-inline-start:auto;font-size:var(--meta,.78rem);font-variant-numeric:tabular-nums}
+#flagTasksOpen[aria-pressed=true] {color:var(--accentText,var(--brand));background:var(--selected,var(--accent-bg))}
+#reader [data-return-tasks] {font-size:var(--meta,.8rem);flex:none;color:var(--accentText,var(--brand));white-space:nowrap;min-height:32px}
+@media(min-width:1001px) {
+  .shell:has(> #flagTasks[open]) > .list,
+  .shell:has(> #flagTasks[open][data-mode=list]) [data-return-tasks],
+  .shell:has(> #flagTasks[open][data-mode=board]) > :is(#reader,#listDivider,.mail-tab-strip) {display:none!important}
+  html body .shell > dialog#flagTasks[open]:not(:modal) {
+    grid-column:3;grid-row:1/-1;position:relative;inset:auto;z-index:auto;
+    width:100%;height:100%;max-width:100%;max-height:100%;min-width:0;min-height:0;
+    margin:0;padding:0;border:0;border-radius:0;border-right:1px solid var(--divider,var(--line));box-shadow:none;
+  }
+  html body .shell > dialog#flagTasks[open][data-mode=board]:not(:modal) {grid-column:3/-1}
+  .shell:has(> #flagTasks[open]) {grid-template-rows:minmax(0,1fr)}
+}
+#taskPhoneBack {display:none}
+@media(max-width:700px) {
+  body[data-pane=reader]:has(#reader [data-task-preview]) .pane-nav [data-pane-target=list],
+  #reader [data-task-preview] [data-return-tasks] {display:none}
+  body[data-pane=reader]:has(#reader [data-task-preview]) #taskPhoneBack {display:inline-flex;align-items:center}
+  #reader [data-task-preview] h1 {flex-basis:100%}
+  #reader [data-return-tasks] {min-height:40px}
+}

@@ -25,6 +25,7 @@ function reset() {
   fixture.stars.clear();
   fixture.queries.length = fixture.globalQueries.length = fixture.unexpected.length = 0;
   fixture.legacy = false;
+  fixture.important = false;
   fixture.legacyReads = 0;
   fixture.drafts.clear();
 }
@@ -64,6 +65,20 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, {'Content-Type':'text/event-stream'}); res.write(': fixture\n\n'); return;
   }
   if (pathname.endsWith('/agent-folders')) return json([]);
+  if (pathname.endsWith('/important/count')) return json({important_count:4});
+  if (pathname.endsWith('/search/message')) {
+    const id = Number(searchParams.get('email_id'));
+    return json({messages:[fixtureMessage(id)]});
+  }
+  if (pathname === '/api/workspace/important') {
+    fixture.important = true;
+    const threads = [2,1,8,7].map(id => ({
+      ...fixtureThread([id]), anchor_id:id, important_count:1,
+      ...(id < 7 ? {folder:id===1?'Filed':'INBOX',uid:id,uid_validity:41} :
+        {legacy_key:'thread-70', legacy_archived:false, subject:'Older imported correspondence'}),
+    }));
+    return json({threads, total:threads.length, has_more:false});
+  }
   if (pathname.endsWith('/folders')) return json({enabled:true, archive:{state:'ready', messages_archived:4}, folders:[folder]});
   if (pathname === '/api/workspace/favorites') {
     fixture.globalQueries.push(req.url);
@@ -77,7 +92,8 @@ const server = createServer(async (req, res) => {
     });
     return json({threads, total:threads.length, has_more:false});
   }
-  if (fixture.legacy && pathname.startsWith('/api/workspace/') && /\/(?:threads\/|archive\/(?:linked-thread|thread)$)/.test(pathname)) {
+  if (fixture.legacy && pathname.startsWith('/api/workspace/') &&
+      (/\/threads\//.test(pathname) || !fixture.important && /\/archive\/(?:linked-thread|thread)$/.test(pathname))) {
     if (pathname !== '/api/workspace/threads/thread-70' || searchParams.get('archived') !== 'false') {
       fixture.unexpected.push(req.url); return json({},404);
     }
@@ -274,10 +290,23 @@ async function exercise(browser, port, width) {
     await until('Legacy thread route returns both original letters', () => page.inspect(
       "document.querySelectorAll('#reader details.message').length === 2 && document.querySelector('#reader').textContent.includes('Old archived body')"));
     assert(fixture.legacyReads > 0,'Fetched stored thread using its original key and archive flag');
+    await list();
+    if (mobile) await click('[data-pane-target=folders]');
+    await click('[data-folder=important]');
+    await until('Each important message has its own row', () => page.inspect(
+      "document.querySelectorAll('#rows [data-thread^=important-]').length === 4"));
+    for (const id of [1,2,7,8]) {
+      await list();
+      await click('[data-thread="important-'+id+'"]');
+      const expected = (id < 7 ? 'Message ' : 'Old archived body ') + id;
+      await until('Open exact important letter '+id, () => page.inspect(
+        'document.querySelectorAll("#reader details.message").length === '+(id < 7 ? 3 : 2)+' && '+
+        query(card+' .letter')+'?.innerText.includes('+JSON.stringify(expected)+')'));
+    }
     assert(await page.inspect('document.documentElement.scrollWidth <= innerWidth+1'),'No horizontal overflow');
     assert.deepEqual(fixture.unexpected,[]);
     assert.deepEqual(page.counts,{runtimeExceptions:0, blockedHttpDestinations:0});
-    console.log(`PASS ${width}px: row/reader/letter badges, reload, local and global favorites, archive and live, two server drafts`);
+    console.log(`PASS ${width}px: marks, favorites, same-subject important letters, archive and live, two server drafts`);
   } finally { await page.close(); }
 }
 let browser;

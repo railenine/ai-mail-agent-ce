@@ -339,13 +339,22 @@
   [data-action="favorite"][aria-pressed="true"] .icon, [data-mark="favorite"] .icon { fill: currentColor; }
 </style>
 <link rel="stylesheet" href="/static/mail-reader-loading.css?v=history-3">
-<link rel="stylesheet" href="/static/mail-reading.css?v=a2-smart-1">
+<link rel="stylesheet" href="/static/mail-reading.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-theme.css?v=1">
-<link rel="stylesheet" href="/static/mail-assistant.css?v=catalog-hermes-1">
+<link rel="stylesheet" href="/static/mail-assistant.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-settings.css?v=a2-smart-1">
-<link rel="stylesheet" href="/static/mail-redesign.css?v=catalog-hermes-1">
+<link rel="stylesheet" href="/static/mail-redesign.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-composer-design.css?v=a2-editor-1">
 <link rel="stylesheet" href="/static/mail-hermes-design.css?v=catalog-hermes-1">
+<link rel="stylesheet" href="/static/mail-tabs.css?v=a3-tabs-1">
+<link rel="stylesheet" href="/static/mail-fragment.css?v=ce-040">
+<link rel="stylesheet" href="/static/mail-notes.css?v=a6-layout-1">
+<link rel="stylesheet" href="/static/mail-personal.css?v=a6-layout-1">
+<link rel="stylesheet" href="/static/mail-flag-tasks.css?v=inline-task-1">
+<link rel="stylesheet" href="/static/mail-selection.css?v=a6-layout-1">
+<link rel="stylesheet" href="/static/mail-selection-host.css?v=a6-1">
+<link rel="stylesheet" href="/static/mail-thread-files.css?v=a6-layout-1">
+<link rel="stylesheet" href="/static/mail-flag-shell.css?v=a6-layout-1">
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
@@ -370,6 +379,7 @@
   <symbol id="i-order" viewBox="0 0 24 24"><path d="M5 4v15m-3-3 3 3 3-3M11 6h10m-10 5h7m-7 5h4"/></symbol>
   <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a4 4 0 0 1-6-6l9-9m-5 11 7-7"/></symbol>
+  <symbol id="i-important" viewBox="0 0 24 24"><path d="M4 5h11l5 7-5 7H4l4-7z"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9z"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m4 20 4.5-1 12-12a2.1 2.1 0 0 0-3.5-3.5l-12 12L4 20zm11-14 3 3"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0"/></symbol>
@@ -421,6 +431,10 @@
       <button type="button" class="button primary" data-new-mail><span data-icon="pencil"></span>Написать письмо</button>
       <button type="button" class="tab" data-new-mail-drafts><span data-icon="draft"></span>Черновики</button>
     </div>
+    <button id="flagTasksOpen" type="button" class="folder" aria-pressed="false" aria-controls="flagTasks" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l2 2 3-4 M11 5h10 M3 12l2 2 3-4 M11 12h10 M4 19h3 M11 19h10"/></svg>
+      Задачи <span id="flagTasksCount" class="counter" aria-label="Активных задач" hidden></span>
+    </button>
     <nav id="folders" aria-label="Папки"></nav>
     <details class="server-folders" id="serverFolders" open hidden>
       <summary>Серверные папки</summary>
@@ -446,7 +460,6 @@
         <span id="threadTotal" class="thread-total" hidden></span>
         <button type="button" class="tab list-refresh compose-list-launch" data-new-mail data-new-mail-controls hidden aria-label="Написать письмо" title="Написать письмо"><span data-icon="pencil"></span></button>
         <button id="searchClose" type="button" class="tab" aria-label="Закрыть поиск и вернуться в папку" title="Вернуться в папку" hidden>×</button>
-        <button class="tab list-refresh" id="refresh" type="button" aria-label="Обновить список" title="Обновить список" hidden><span data-icon="refresh"></span></button>
         <details class="panel-menu list-menu">
           <summary class="mast-icon" aria-label="Параметры списка" title="Параметры списка"><span data-icon="more"></span></summary>
           <div class="menu-surface">
@@ -456,6 +469,7 @@
               <div id="listFilters" role="group" aria-label="Показывать">
                 <button type="button" class="tab" id="listFiltersBack">Назад</button>
                 <button class="tab" data-filter="all" aria-pressed="true">Все ветки</button>
+                <button class="tab" data-filter="important" aria-pressed="false">Важно</button>
                 <button class="tab" data-filter="favorite" aria-pressed="false">Избранное</button>
                 <button class="tab" data-filter="unread" aria-pressed="false">Непрочитанные</button>
               </div>
@@ -493,6 +507,7 @@
   <div class="settings-body">
     <div class="settings-tabs" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
       <button type="button" role="tab" data-settings-nav="appearance"><span data-icon="appearance"></span>Оформление</button>
+      <button type="button" role="tab" data-settings-nav="tabs"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 4v6"/></svg>Вкладки</button>
       <button type="button" role="tab" data-settings-nav="reading"><span data-icon="mail"></span>Чтение</button>
       <button type="button" role="tab" data-settings-nav="compose"><span data-icon="pencil"></span>Написание</button>
       <button type="button" role="tab" data-settings-nav="search"><span data-icon="search"></span>Поиск</button>
@@ -521,6 +536,10 @@
         <button type="button" class="button" id="settingsResetWidths">Сбросить</button>
       </div>
       <p class="settings-status" role="status" id="settingsAppearanceStatus">Настройки оформления сохраняются в этом браузере.</p>
+    </section>
+    <section role="tabpanel" data-settings-section="tabs" hidden>
+      <h3 id="tabsSettingsTitle">Вкладки</h3>
+      <div id="settingsTabs"></div>
     </section>
     <section role="tabpanel" data-settings-section="reading" hidden>
       <h3 id="readingSettingsTitle">Чтение</h3>
@@ -630,6 +649,13 @@
   </header>
   <div id="newMailContent"></div>
 </dialog>
+<div id="fragmentActions" role="group" aria-label="Действия с выделенным текстом" hidden>
+  <button type="button" id="fragmentNote" title="Добавить цитату в личную заметку к письму">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm10 18v-6h6M7 8h10M7 12h6"/></svg>
+    Цитата в заметки
+  </button>
+</div>
+
 <dialog id="mailAssistant" class="mail-assistant" aria-labelledby="mailAssistantTitle">
   <div id="assistantDivider" class="assistant-divider" role="separator" aria-controls="mailAssistant" aria-label="Ширина чата" aria-orientation="vertical" tabindex="0" hidden></div>
   <header class="assistant-header">
@@ -942,16 +968,25 @@
   </article>
 </template>
 <script src="/static/mail-chat-layout.js?v=a2-chat-1"></script>
+<script src="/static/mail-flag-tasks.js?v=inline-task-1"></script>
+<script src="/static/mail-flag-bridge.js?v=inline-task-1"></script>
 <script src="/static/mail-settings-navigation.js?v=a2-settings-1"></script>
 <script src="/static/mail-signature.js?v=a2-settings-1"></script>
-<script src="/static/mail-compose.js?v=a2-reader-2"></script>
-<script src="/static/mail-assistant.js?v=a2-chat-1"></script>
+<script src="/static/mail-compose.js?v=a6-2"></script>
+<script src="/static/mail-assistant.js?v=a4-1"></script>
 <script src="/static/mail-folder-settings.js?v=a2-smart-1"></script>
 <script src="/static/mail-filing-filters.js?v=a2-smart-1"></script>
-<script src="/static/mail-workspace.js?v=history-3"></script>
+<script src="/static/mail-tabs-view.js?v=a4-1"></script>
+<script src="/static/mail-tabs.js?v=a6-1"></script>
+<script src="/static/mail-notes.js?v=a6-layout-1"></script>
+<script src="/static/mail-personal.js?v=a6-layout-1"></script>
+<script src="/static/mail-selection.js?v=a6-1"></script>
+<script src="/static/mail-selection-host.js?v=a6-1"></script>
+<script src="/static/mail-thread-files.js?v=a6-2"></script>
+<script src="/static/mail-workspace.js?v=inline-task-1"></script>
 <script src="/static/mail-reading-layout.js?v=a2-reader-2"></script>
-<script src="/static/mail-settings.js?v=a2-settings-1"></script>
+<script src="/static/mail-settings.js?v=a6-1"></script>
 <script src="/static/mail-settings-compose.js?v=a2-settings-1"></script>
-<script src="/static/mail-settings-server.js?v=a2-settings-1"></script>
+<script src="/static/mail-settings-server.js?v=p4-1"></script>
 </body>
 </html>

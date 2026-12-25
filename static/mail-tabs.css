@@ -1,0 +1,181 @@
+/* Keep the reading pane and its own scroll container intact. */
+.mail-tab-strip, .pane-nav .tab-counter { display: none; }
+@media (min-width: 701px) {
+  .shell:has(> .mail-tab-strip:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
+  .shell:has(> .mail-tab-strip:not([hidden])) > :not(.mail-tab-strip, #reader) { grid-row: 1 / -1; }
+  .mail-tab-strip:not([hidden]) {
+    display: block;
+    grid-column: -2;
+    grid-row: 1;
+    padding: 0 4px;
+    background: var(--navigation, var(--rail));
+    border-bottom: 1px solid var(--line);
+  }
+  .mail-tab-strip:not([hidden]) + #reader { grid-column: -2; grid-row: 2; }
+}
+.mail-tab-track {
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control-border) transparent;
+}
+.mail-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 144px;
+  max-width: 224px;
+  flex: 1 1 152px;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--font-xs);
+}
+.mail-tab[data-pinned=true] { flex: 0 0 144px; }
+.mail-tab[data-pinned=true] [role=tab] > svg, .thread .thread-pin {
+  color: var(--brand);
+  flex: none;
+}
+.thread svg.thread-pin { width: 15px; height: 15px; }
+.mail-tab button, .tab-manager button, :is(.tab-popup, .thread-tab-menu) button {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r, 6px);
+  text-align: left;
+}
+.mail-tab [role=tab] { height: 32px; flex: 1; padding: 0 6px; border-radius: 0; }
+.mail-tab [data-tab-action=close] { flex: none; width: 24px; height: 24px; justify-content: center; padding: 0; }
+.mail-tab svg.icon, .tab-badge svg.icon, .tab-badge img { width: 15px; height: 15px; flex: none; }
+.mail-tab:has([aria-selected=true]) { background: var(--surface, var(--panel)); color: var(--ink); }
+.mail-tab:has([aria-selected=true])::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--primary);
+  pointer-events: none;
+}
+.mail-tab button:focus-visible { outline-offset: -3px; }
+.mail-tab [aria-selected=true] { font-weight: 600; }
+.mail-tab .preview .tab-name { font-style: italic; }
+.tab-name, .tab-caption, .tab-caption small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-badge, .tab-badge picture { display: inline-flex; align-items: center; color: var(--brand); flex: none; }
+.mail-tab .tab-badge { margin-left: auto; }
+.tab-badge[data-status=error] { color: var(--danger, var(--brand)); }
+.tab-badge[data-status=draft] { color: var(--draft-ink, var(--brand)); }
+.tab-badge[data-status=ready] { color: var(--success, var(--brand)); }
+.thread-arrival { flex: none; width: 7px; height: 7px; background: var(--brand); border-radius: 50%; }
+.tab-manager, :is(.tab-popup, .thread-tab-menu) {
+  color: var(--ink);
+  background: var(--elevated, var(--panel));
+  border: 1px solid var(--line);
+  border-radius: var(--r, 6px);
+  box-shadow: var(--shadow);
+  font-size: var(--font-sm);
+}
+:is(.tab-popup, .thread-tab-menu) {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: calc(100vw - 12px);
+  padding: 4px;
+  max-height: 85dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+:is(.tab-popup, .thread-tab-menu) button { display: block; width: 100%; padding: 7px 12px; }
+:is(.tab-popup, .thread-tab-menu) button[data-tab-action=close], :is(.tab-popup, .thread-tab-menu) button[data-tab-action=restore] {
+  border-top: 1px solid var(--line);
+}
+html dialog#mailTabManager.tab-manager {
+  width: min(420px, 96vw);
+  max-height: 78dvh;
+  height: auto;
+  padding: 0;
+  scroll-padding-block: 0;
+}
+.tab-manager[open] { display: flex; flex-direction: column; }
+.tab-manager::backdrop { background: var(--overlay, #0006); }
+.tab-manager header, .tab-manager footer, .tab-result, .tab-manager .history-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+.tab-manager header, .tab-manager footer { padding: 10px 16px; }
+.tab-manager header strong { font-size: 1rem; }
+.tab-manager [data-tab-action=dismiss], .tab-result [data-tab-action=options] {
+  justify-content: center;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  flex: none;
+}
+.tab-manager footer { flex-wrap: wrap; border-top: 1px solid var(--line); }
+.tab-manager footer button, .tab-manager .history-steps button { color: var(--brand); padding: 6px; }
+.tab-manager button:disabled, :is(.tab-popup, .thread-tab-menu) button:disabled { color: var(--muted); opacity: .65; cursor: default; }
+.tab-manager input {
+  margin: 0 16px 8px;
+  padding: 8px;
+  width: auto;
+  color: var(--ink);
+  background: var(--surface, var(--reader));
+  border: 1px solid var(--control-border);
+  border-radius: var(--r, 6px);
+}
+.tab-results { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 0 12px 12px; }
+.tab-results h3, .tab-results p { font-size: var(--font-xs); color: var(--muted); margin: 12px 4px 4px; }
+.tab-result { touch-action: pan-y; }
+.tab-choice { flex: 1; padding: 6px; }
+.tab-caption small { display: block; color: var(--muted); font-size: var(--meta, var(--font-xs)); }
+.tab-manager [aria-current=true] { background: var(--accent-bg); color: var(--brand); }
+.tab-manager .history-steps { border-top: 1px solid var(--line); margin-top: 8px; padding: 4px 0; }
+.tab-manager .visit-list { border-top: 1px solid var(--line); }
+.tab-manager .visit-list summary { cursor: pointer; padding: 9px 4px; font-weight: 600; }
+.tab-manager .visit-list button { width: 100%; padding: 6px; }
+#reader:has(> #mailTabUnavailable) > :not(#mailTabUnavailable) { display: none !important; }
+#mailTabUnavailable {
+  margin: 32px auto;
+  max-width: 560px;
+  padding: 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#mailTabUnavailable h2 { font-size: 1.1rem; }
+#mailTabUnavailable p { color: var(--muted); }
+#mailTabUnavailable button { margin: 4px; }
+@media (hover: hover) {
+  .mail-tab:hover, .tab-manager button:enabled:hover, :is(.tab-popup, .thread-tab-menu) button:enabled:hover { background: var(--surface-hover); }
+  .mail-tab:has([aria-selected=true]):hover, .mail-tab [data-tab-action=close]:hover { background: var(--accent-bg); }
+  .mail-tab [data-tab-action=close]:hover { color: var(--brand); }
+}
+@media (max-width: 700px) {
+  .pane-nav .tab-counter:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    margin-left: auto;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  html dialog#mailTabManager.tab-manager {
+    margin: auto 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 82dvh;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .tab-manager input { font-size: 1rem; }
+  .tab-manager button, :is(.tab-popup, .thread-tab-menu) button, .tab-manager .visit-list summary { min-height: 44px; }
+  .tab-manager [data-tab-action=dismiss], .tab-result [data-tab-action=options] { width: 44px; }
+}

@@ -66,6 +66,7 @@ const server = createServer(async (req,res) => {
       return page(4,60,4);
     }
   }
+  if (pathname==='/api/workspace/important/count' && req.method==='GET') return json({important_count:0});
   if (pathname.startsWith('/api/')) unexpected.push(req.method+' '+req.url);
   return json({},404);
 });

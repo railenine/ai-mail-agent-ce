@@ -183,7 +183,6 @@ body[data-assistant-layout="single"] .mail-assistant[open] {
 .compose-launchers { display: grid; justify-items: start; gap: 4px; padding: 0 5px 12px; }
 .compose-launchers .button { display: inline-flex; align-items: center; gap: 7px; }
 .compose-launchers .tab { font-size: .8125rem; color: var(--muted); }
-.list-header:has(.compose-list-launch:not([hidden])) #refresh,
 .list-header:has(.compose-list-launch:not([hidden])) .list-menu { margin-left: 0; }
 .new-mail-dialog { width: min(660px, calc(100vw - 24px)); max-height: 90dvh; padding: 0; }
 .new-mail-header { position: sticky; top: 0; z-index: 1; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; gap: 8px; }

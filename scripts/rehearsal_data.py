@@ -89,10 +89,21 @@ async def probe(action):
                 await seed(db)
             counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144,
                           compose_drafts=1, compose_draft_files=1)
+            revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
+            migrated = action == "upgraded" and sys.argv[2] == "yes"
+            if sys.argv[2] == "yes":
+                assert revision == ("b560a3cd12ff" if migrated else "a6c14239e8bd")
+                for table in ("emails", "live_mail_marks"):
+                    present = await db.scalar(text(
+                        "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
+                        f"AND table_name='{table}' AND column_name='is_important'"))
+                    assert present == int(migrated)
+                assert await db.scalar(text("SELECT to_regclass('public.ix_emails_important') IS NOT NULL")) == migrated
             fingerprint = sha256()
             for table, count in counts.items():
+                projection = "(to_jsonb(t) - 'is_important')" if migrated and table == "emails" else "to_jsonb(t)"
                 rows = (await db.scalars(text(
-                    f"SELECT to_jsonb(t)::text AS line FROM {table} AS t ORDER BY line"))).all()
+                    f"SELECT {projection}::text AS line FROM {table} AS t ORDER BY line"))).all()
                 assert len(rows) == count, table
                 for row in rows:
                     fingerprint.update(row.encode())
@@ -101,7 +112,11 @@ async def probe(action):
                 data = (ROOT / f"{i}.eml").read_bytes()
                 assert data == eml(i).as_bytes(policy=SMTP)
                 fingerprint.update(data)
-            revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
+            if migrated:
+                assert await db.scalar(text("SELECT count(*) FROM emails WHERE is_important IS FALSE")) == COUNT
+                await db.execute(text("UPDATE emails SET is_important=true WHERE id=1"))
+                await db.commit()
+                assert await db.scalar(text("SELECT is_important FROM emails WHERE id=1"))
         assert panel.get("/api/emails/").json()["total"] == 115
         assert panel.get("/api/emails/1").json()["is_favorite"]
         assert panel.get("/api/emails/120").status_code == 404

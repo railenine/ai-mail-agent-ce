@@ -28,7 +28,7 @@ panel() {
 }
 probe() {
     local actual
-    actual=$(panel "$1" exec -T app python - "$2" < "$root/scripts/rehearsal_data.py" | tail -n 1)
+    actual=$(panel "$1" exec -T app python - "$2" "$importance_migration" < "$root/scripts/rehearsal_data.py" | tail -n 1)
     [[ "$actual" =~ ^[a-f0-9]{64}$ ]]
     if [[ "$2" == seed ]]; then expected=$actual; fi
     [[ "$actual" == "$expected" ]] || { echo "Data fingerprint changed in $2"; exit 1; }
@@ -40,11 +40,17 @@ upgrade() {
     git merge-base --is-ancestor "$baseline" HEAD
     mkdir "$old"
     git archive "$baseline" | tar -xf - -C "$old"
-    # A direct rollback is rehearsed only for releases with identical migrations.
-    git diff --exit-code --quiet "$baseline" HEAD -- alembic/ alembic.ini || {
-        echo 'Schema changed. Review the migration and test the backup restore path separately.'
-        exit 1
-    }
+    # Only the reviewed, additive importance migration has a downgrade test here.
+    local importance_migration=no migration=alembic/versions/b560a3cd12ff_important_messages.py
+    local delta
+    delta=$(git diff --name-status "$baseline" HEAD -- alembic/ alembic.ini)
+    if [[ -n "$delta" ]]; then
+        [[ "$delta" == $'A\t'"$migration" && "$(git rev-parse "HEAD:$migration")" == 90d781d09c16edd071a79f9667c8c0b786ec42ca ]] || {
+            echo 'Unreviewed schema change. Add a dedicated migration rehearsal.'
+            exit 1
+        }
+        importance_migration=yes
+    fi
     echo "Rehearsing update from $(git rev-parse --short "$baseline")"
     panel "$old" up -d --wait --build
     probe "$old" seed
@@ -55,7 +61,13 @@ upgrade() {
     cp "$envfile" "$work/pre.env"
     for phase in upgraded rolled-back; do
         local dir=$root
-        if [[ "$phase" == rolled-back ]]; then dir=$old; fi
+        if [[ "$phase" == rolled-back ]]; then
+            if [[ "$importance_migration" == yes ]]; then
+                panel "$root" stop app
+                panel "$root" run --rm --no-deps -T app python -m alembic downgrade a6c14239e8bd
+            fi
+            dir=$old
+        fi
         panel "$dir" up -d --wait --build --no-deps --force-recreate app
         probe "$dir" "$phase"
     done

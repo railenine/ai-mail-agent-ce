@@ -366,6 +366,8 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                         reported[email.id] = (header.message_id, header.sent_at)
                     pending = await session.get(LiveMailMark, (owner, folder.path, validity, uid))
                     if pending:
+                        if pending.is_important:
+                            email.is_important = True
                         if pending.is_favorite:
                             email.is_favorite = True
                         if pending.follow_up:

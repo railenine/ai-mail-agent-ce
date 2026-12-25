@@ -1,0 +1,60 @@
+/* Private decorations never form part of the original .letter. */
+.personal-tools,.personal-mark,.personal-icon,.personal-suggest,.personal-dialog header,.personal-dialog footer {
+  display:inline-flex; align-items:center; gap:5px;
+}
+.personal-icon,.personal-plain,.personal-conflict,.personal-primary,.personal-suggest {
+  color:var(--text,var(--ink)); background:transparent; border:1px solid transparent;
+  cursor:pointer; padding:5px 8px; border-radius:7px; font:inherit; font-size:.8125rem;
+}
+.personal-icon { justify-content:center; min-width:32px; min-height:32px; padding:4px; color:var(--muted); }
+.personal-icon:hover,.personal-icon[aria-expanded=true],.personal-plain:hover,.personal-suggest:hover {
+  background:var(--hover,var(--surface-hover));color:var(--accentText,var(--brand));
+}
+.personal-tools { gap:2px; }
+.personal-count,.personal-mark {
+  border-radius:5px; background:var(--selected,var(--accent-bg)); color:var(--accentText,var(--brand));
+  font-size:.72rem; line-height:1.35; padding:1px 5px; flex:none; gap:3px; font-weight:600;
+}
+.personal-mark .icon { width:13px;height:13px; }
+.thread .mark-preview .personal-mark {
+  color:var(--warning,#ce9248);
+  background:color-mix(in srgb,currentColor 11%,transparent);
+  padding:1px 5px;
+  border-radius:4px;
+  font:500 var(--meta,.75rem)/1.45 "Segoe UI",system-ui,sans-serif;
+}
+.thread .mark-preview:has(.personal-mark) .snippet { order:1; }
+.msg-heading .personal-mark { vertical-align:middle; margin-inline-start:5px; }
+.personal-original { flex-basis:100%; overflow-wrap:anywhere; color:var(--muted); font-size:.78rem; }
+.personal-conflict { color:var(--warning,var(--brand)); text-align:left; border-color:currentColor; }
+.personal-inline:empty { display:none; }
+.personal-dialog { box-sizing:border-box; width:min(440px,calc(100vw - 24px)); max-height:88dvh; padding:18px;
+  overflow:auto; overflow-wrap:anywhere; color:var(--text,var(--ink)); background:var(--elevated,var(--panel));
+  border:1px solid var(--divider,var(--line));border-radius:14px;box-shadow:var(--shadow); }
+.personal-dialog::backdrop { background:var(--overlay,rgba(0,0,0,.4)); }
+.personal-dialog header,.personal-dialog footer { display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap; }
+.personal-dialog h2 { font-size:1.1rem; margin:0; flex:1; }
+.personal-dialog label { display:grid;gap:6px; font-weight:600;font-size:.85rem; }
+.personal-dialog input { box-sizing:border-box;min-width:0;width:100%;padding:9px 10px;
+  color:inherit;background:var(--surface,var(--panel));border:1px solid var(--borderControl,var(--control-border));border-radius:7px;font:inherit;font-weight:400; }
+.personal-dialog footer,.personal-choice { padding-top:12px;border-top:1px solid var(--divider,var(--line)); }
+.personal-choice:last-child { padding-bottom:18px; }
+.personal-hint { display:block;font-size:.81rem;line-height:1.45;color:var(--muted); margin:10px 0 14px; }
+.personal-suggest,.personal-plain { color:var(--accentText,var(--brand)); font-weight:550; }
+.personal-suggest:not([hidden]) { align-self:flex-start; padding-inline:5px; }
+.personal-suggest::before { content:"";width:18px;height:18px;background:center/contain no-repeat url(/static/hermes-core.svg); }
+.personal-primary { background:var(--primary);color:var(--onPrimary,var(--primary-ink));padding:7px 13px;margin-left:auto; }
+.personal-dialog :disabled { opacity:.58;cursor:wait; }
+.personal-dialog [hidden] {display:none;}
+@media (max-width:900px) {
+  .personal-label { display:none; }
+  .personal-dialog input { font-size:16px; }
+  /* Use the compact action sheet instead of a full-screen editor. */
+  html[data-design="next"] dialog#personalDialog.personal-dialog {
+    inset:auto 0 0; margin:0; height:fit-content; max-height:90dvh; border-radius:16px 16px 0 0;
+  }
+  html[data-design="next"] dialog#personalDialog.personal-dialog > .form { min-height:0; }
+  .personal-dialog .personal-plain,.personal-dialog .personal-suggest { min-height:44px; }
+  .personal-icon { min-width:34px; min-height:36px; }
+  .personal-tools { gap:0; }
+}

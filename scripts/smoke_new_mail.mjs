@@ -42,7 +42,13 @@ try {
       await page.command('Emulation.setDeviceMetricsOverride', {width, height:850, deviceScaleFactor:1, mobile});
       await page.command('Emulation.setTouchEmulationEnabled', {enabled:mobile});
       await page.navigate(url);
-      await until('New-mail launcher', async () => await visible('.compose-list-launch') || await visible('.sidebar [data-new-mail]'));
+      // Compose controls appear before the workspace finishes positioning
+      // the settings button. Wait for the actual empty Inbox, including reloads.
+      const ready=()=>page.inspect(`document.readyState === 'complete' &&
+        document.body.dataset.pane === 'list' && document.querySelector('#modeBadge[data-state="ready"]') &&
+        document.querySelector('#rows [role="status"]')?.textContent === 'Веток не найдено.'`);
+      await until('New-mail launcher in a loaded Inbox', async () => await ready() &&
+        (await visible('.compose-list-launch') || await visible('.sidebar [data-new-mail]')));
       const writingSettings = async () => {
         await click('#mailSettingsButton');
         await click('[data-settings-nav="compose"]');
@@ -123,7 +129,7 @@ try {
       await until('Draft navigation', async () =>
         await page.inspect(`performance.timeOrigin !== ${previousLoad} && document.readyState === 'complete' &&
           document.body.dataset.pane === 'list' && document.querySelector('.list-menu [data-new-mail-drafts]')?.hidden === false`) &&
-        await visible(mobile ? '.compose-list-launch' : '.sidebar [data-new-mail-drafts]'));
+        await ready() && await visible(mobile ? '.compose-list-launch' : '.sidebar [data-new-mail-drafts]'));
       await writingSettings();
       assert(await page.inspect('!document.querySelector("#composeIncludeQuote").checked && document.querySelector("#composePlainText").value === "plain"'));
       await click('#mailSettingsClose');

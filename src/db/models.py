@@ -89,7 +89,10 @@ class Email(Base):
     attachments_metadata: Mapped[Optional[List[Any]]] = mapped_column(JSON, default=list, nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_favorite: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
-    __table_args__ = (Index("ix_emails_marks", "id",
+    is_important: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    __table_args__ = (Index("ix_emails_important", "id",
+                            postgresql_where=text("is_important IS TRUE"), sqlite_where=text("is_important IS 1")),
+                      Index("ix_emails_marks", "id",
                             postgresql_where=text("is_favorite IS TRUE OR follow_up IS NOT NULL"),
                             sqlite_where=text("is_favorite IS 1 OR follow_up IS NOT NULL")),
                       {"sqlite_autoincrement": True})

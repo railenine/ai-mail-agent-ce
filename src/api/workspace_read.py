@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from contextlib import asynccontextmanager
 from typing import Annotated
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,6 +54,19 @@ async def live_seen(card: LiveCard):
         if exc.code in {"imap_unavailable", "source_not_read_write"}:
             raise HTTPException(503, detail="Сервер не подтвердил отметку прочтения.") from exc
         raise stale() from exc
+
+
+# A later explicit unread must not be overtaken by a deferred +Seen STORE.
+# The background task owns its event so abandoned responses leave no stale entries.
+deferred_reads = WeakKeyDictionary()
+
+
+async def tracked_archive_read(sessions, email_id, card, done):
+    try:
+        await finish_archive_read(sessions, email_id, card)
+    finally:
+        done.set()
+        deferred_reads.pop(done, None)
 
 
 async def finish_archive_read(sessions, email_id, card):
@@ -119,7 +133,9 @@ async def mark_archive(action, db, snapshot, background=None):
                     status = "synced"
                 elif background is not None:
                     sessions = async_sessionmaker(db.bind, expire_on_commit=False)
-                    background.add_task(finish_archive_read, sessions, email.id, card)
+                    done = asyncio.Event()
+                    deferred_reads[done] = (link.folder, link.uid_validity, link.uid)
+                    background.add_task(tracked_archive_read, sessions, email.id, card, done)
                     status = "syncing"
                 else:
                     await live_seen(card)
