@@ -159,7 +159,7 @@ def _contact_signature(n, plain, contacts, named, table_headers, explicit):
     return bool(phone and email)
 
 
-def _fold_ranges(mail, plain, links):
+def _fold_ranges(mail, plain, links, *, translation=False):
     nodes = mail.nodes
     quotes = [n.start for n in nodes if n.tag == "blockquote"]
     table_headers = [n.start for n in nodes if n.tag in {"th", "thead"}]
@@ -194,6 +194,7 @@ def _fold_ranges(mail, plain, links):
             header = plain[n.begin:n.end].strip()
             fields = header_fields(header)
             if (fields and "from" in fields and "date" in fields and fields.keys() & {"to", "subject"}
+                    and (not translation or "subject" in fields or "@" in header or n.hint == "divrplyfwdmsg")
                     and (n.hint == "divrplyfwdmsg" or _HEADER.match(header))):
                 scope, start = header_container(mail, plain, n, n)
                 headers[scope].append((start, n, fields))
@@ -221,7 +222,7 @@ def _fold_ranges(mail, plain, links):
             # A pasted contact block or a business paragraph can resemble a
             # partial header. Only this weaker case needs the narrow fallback.
             complete = title and recipient and (_EMAIL.search(sender) or _EMAIL.search(recipient))
-            if (not complete and remaining > 1 and n.hint != "divrplyfwdmsg"
+            if (not translation and not complete and remaining > 1 and n.hint != "divrplyfwdmsg"
                     and not follows_signature and len(group) == 1):
                 start, stop = n.start, n.stop
             if title and date:
@@ -232,6 +233,43 @@ def _fold_ranges(mail, plain, links):
     confirmed.sort(key=lambda message: message.start)
     ranges.extend(link_quoted_messages(confirmed, mail.parts, links))
     return ranges
+
+
+def authored_html_text(sanitized):
+    """Reuse the reader's fold detection; leave a quote boundary for attribution lines."""
+    mail = _MailBlocks(hide_media=True)
+    mail.feed(sanitized)
+    mail.close()
+    ranges = _fold_ranges(mail, "".join(mail.words), {}, translation=True)
+    quotes = [n.start for n in mail.nodes if n.tag == "blockquote"]
+    for node in mail.nodes:
+        if node.hint in {"gmail_signature", "moz-signature"}:
+            ranges.append((node.start, node.stop, "signature"))
+        elif node.hint in {"gmail_quote", "yahoo_quoted"} and not _contains(quotes, node.start, node.stop):
+            ranges.append((node.start, node.stop, "quote"))
+    # Ranges may nest, including split paragraphs and linked originals.
+    cursor = 0
+    output = []
+    def append_until(stop):
+        for token in mail.parts[cursor:stop]:
+            if token.startswith("<"):
+                tag = token.split(" ", 1)[0].strip("</>")
+                if tag in _BREAK or tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                    output.append("\n")
+                elif tag in {"td", "th"} and token.startswith("</"):
+                    output.append("\t")
+            elif token.startswith("&"):
+                output.append(html.unescape(token))
+            else:
+                output.append(token)
+
+    for start, stop, _ in sorted(ranges):
+        if start >= cursor:
+            append_until(start)
+            output.append("\n>\n")
+        cursor = max(cursor, stop)
+    append_until(len(mail.parts))
+    return "".join(output)
 
 
 def fold_mail_html(sanitized, *, hide_media=False):

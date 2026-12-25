@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="hx-face" aria-hidden="true" viewBox="68 68 464 464">
+<title>Mail Core · Focus</title>
+<defs>
+<linearGradient id="mc-shell" gradientUnits="userSpaceOnUse" x1="140" y1="134" x2="464" y2="466">
+<stop stop-color="#4986E2"/><stop offset=".32" stop-color="#3467CA"/><stop offset=".55" stop-color="#2B56B9"/><stop offset=".76" stop-color="#3657BA"/><stop offset="1" stop-color="#565AC1"/>
+</linearGradient>
+<radialGradient id="mc-halo">
+<stop offset=".56" stop-color="#65D9FF" stop-opacity=".44"/><stop offset=".66" stop-color="#63D1FF" stop-opacity=".29"/><stop offset=".8" stop-color="#59BBFF" stop-opacity=".11"/><stop offset="1" stop-color="#57ACFF" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="mc-core" cx="39%" cy="35%" r="67%">
+<stop stop-color="#9BDEFF"/><stop offset=".58" stop-color="#83CFFF"/><stop offset="1" stop-color="#69B6FA"/>
+</radialGradient>
+
+<clipPath id="mc-boundary"><path d="M281 76.01a38 38 0 0 1 38 0L484.5 171.56a38 38 0 0 1 19 32.91V395.53a38 38 0 0 1-19 32.91L319 523.99a38 38 0 0 1-38 0L115.5 428.44a38 38 0 0 1-19-32.91V204.47a38 38 0 0 1 19-32.91Z"/></clipPath>
+<clipPath id="mc-lids" clipPathUnits="userSpaceOnUse">
+  <rect x="-90" y="-90" width="180" height="180">
+    <animate attributeName="y" dur="15s" repeatCount="indefinite" calcMode="spline"
+    keyTimes="0;0.208;0.2306667;0.298;0.3226667;0.6253333;0.64;0.7033333;0.7326667;1"
+    values="-90;-90;-41;-41;-90;-90;-51;-51;-90;-90"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+    <animate attributeName="y" dur="0.56s" begin="0s" repeatCount="1" fill="remove" calcMode="spline"
+    keyTimes="0;0.4285714;0.6160714;0.7142857;1"
+    values="-90;-90;0;0;-90"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+    <animate attributeName="height" dur="15s" repeatCount="indefinite" calcMode="spline"
+    keyTimes="0;0.208;0.2306667;0.298;0.3226667;0.6253333;0.64;0.7033333;0.7326667;1"
+    values="180;180;82;82;180;180;102;102;180;180"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+    <animate attributeName="height" dur="0.56s" begin="0s" repeatCount="1" fill="remove" calcMode="spline"
+    keyTimes="0;0.4285714;0.6160714;0.7142857;1"
+    values="180;180;0;0;180"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+  </rect>
+</clipPath>
+</defs>
+<path class="hx-shell" fill="url(#mc-shell)" d="M281 76.01a38 38 0 0 1 38 0L484.5 171.56a38 38 0 0 1 19 32.91V395.53a38 38 0 0 1-19 32.91L319 523.99a38 38 0 0 1-38 0L115.5 428.44a38 38 0 0 1-19-32.91V204.47a38 38 0 0 1 19-32.91Z"/>
+<g class="hx-eye" clip-path="url(#mc-boundary)">
+ <g transform="translate(300 300)">
+  <g id="mc-gaze">
+   <animateTransform type="translate" attributeName="transform" dur="15s" repeatCount="indefinite" calcMode="spline"
+    keyTimes="0;0.0573333;0.0753333;0.11;0.1206667;0.2413333;0.2793333;0.3986667;0.4113333;0.5293333;0.5573333;0.6513333;0.6713333;0.7786667;0.8233333;0.9286667;0.9526667;1"
+    values="0 0;0 0;-48 -30;-48 -30;-57 -36;-57 -36;42 -39;42 -39;54 -20;54 -20;8 21;8 21;-43 12;-43 12;21 -38;21 -38;0 0;0 0"
+    keySplines=".37 0 .31 1;.20 .02 .18 1;.37 0 .31 1;.20 .02 .18 1;.37 0 .31 1;.37 0 .31 1;.37 0 .31 1;.20 .02 .18 1;.37 0 .31 1;.32 0 .23 1;.37 0 .31 1;.20 .02 .18 1;.37 0 .31 1;.37 0 .31 1;.37 0 .31 1;.32 0 .23 1;.37 0 .31 1"/>
+   <g id="mc-light">
+    <animate attributeName="opacity" dur="15s" repeatCount="indefinite" calcMode="spline"
+    keyTimes="0;0.208;0.2306667;0.298;0.3226667;0.6253333;0.64;0.7033333;0.7326667;1"
+    values="1;1;0.5248;0.5248;1;1;0.6277;0.6277;1;1"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+    <animate attributeName="opacity" dur="0.56s" begin="0s" repeatCount="1" fill="remove" calcMode="spline"
+    keyTimes="0;0.4285714;0.6160714;0.7142857;1"
+    values="1;1;0;0;1"
+    keySplines=".34 0 .28 1;.34 0 .28 1;.34 0 .28 1;.34 0 .28 1"/>
+    <circle r="151" fill="url(#mc-halo)"/>
+   </g>
+   <circle r="88" fill="url(#mc-core)" clip-path="url(#mc-lids)"/>
+  </g>
+ </g>
+</g>
+</svg>

@@ -1,49 +1,117 @@
 function createMailRuleCards({cards, add, text, icon, changed, maxRules = Infinity, title = 'Название группы', noun = 'Правило',
                               extra = () => '', readExtra = () => ({}), defaults = () => undefined,
-                              isVisible = () => true}) {
+                              isVisible = () => true, search}) {
   const fields = [['subject','Тема'],['sender','Отправитель'],['recipient','Адресат'],['text','Текст письма']];
   const operators = [['contains','содержит'],['equals','равно']];
   const options = (values, active) => values.map(([value, name]) =>
     `<option value="${value}"${value === active ? ' selected' : ''}>${name}</option>`).join('');
+  let serial = 0;
   function conditionRow(condition = {}) {
-    return `<div class="thread-condition"><select data-condition-field aria-label="Поле условия">${options(fields,condition.field)}</select>
-      <select data-condition-op aria-label="Оператор">${options(operators,condition.operator)}</select>
-      <input data-condition-value aria-label="Значение условия" placeholder="Значение" maxlength="200" value="${text(condition.value || '')}">
+    return `<div class="thread-condition">
+      <label>Поле<select data-condition-field aria-label="Поле условия">${options(fields,condition.field)}</select></label>
+      <label>Оператор<select data-condition-op aria-label="Оператор">${options(operators,condition.operator)}</select></label>
+      <label>Значение<input data-condition-value aria-label="Значение условия" placeholder="Значение" maxlength="200" value="${text(condition.value || '')}"></label>
       <button type="button" class="tab rule-action" data-rule-action="remove-condition" title="Удалить условие" aria-label="Удалить условие">×</button></div>`;
   }
   function ruleCard(rule = {name:'', match:'all', filters:[{}]}) {
-    return `<fieldset class="thread-rule"><legend>Правило</legend>
-      <div class="rule-name-row"><label>${title}<input data-rule-name maxlength="80" placeholder="${title}" value="${text(rule.name)}"></label>
-      <div class="rule-tools"><button type="button" class="tab rule-action" data-rule-action="up" aria-label="Повысить приоритет" title="Повысить приоритет">↑</button>
-      <button type="button" class="tab rule-action" data-rule-action="down" aria-label="Понизить приоритет" title="Понизить приоритет">↓</button>
-      <button type="button" class="tab rule-action" data-rule-action="remove" aria-label="Удалить правило" title="Удалить правило">${icon('trash')}</button></div></div>
-      ${extra(rule)}<label>Условия <select data-rule-match>${options([['all','Все вместе (И)'],['any','Любое из условий (ИЛИ)']],rule.match)}</select></label>
-      <div class="rule-conditions">${rule.filters.map(conditionRow).join('')}</div>
-      <button type="button" class="tab" data-rule-action="add-condition">Добавить условие</button></fieldset>`;
+    const id = cards.id + '-fields-' + ++serial;
+    return `<section class="thread-rule">
+      <button type="button" class="rule-summary" data-rule-toggle ${search ? 'data-filing-toggle' : ''} aria-expanded="false" aria-controls="${id}">
+        <span class="rule-number"></span>
+        <span class="rule-info"><strong></strong><small class="rule-target"></small><small class="rule-brief"></small></span>
+        <span class="rule-chevron" aria-hidden="true"></span>
+      </button>
+      <div class="rule-fields" id="${id}" hidden>
+        <label>${title}<input data-rule-name maxlength="80" placeholder="${title}" value="${text(rule.name)}"></label>
+        ${extra(rule)}
+        <label>Совпадение условий<select data-rule-match>${options([['all','Все условия (И)'],['any','Любое условие (ИЛИ)']],rule.match)}</select></label>
+        <div class="rule-conditions">${rule.filters.map(conditionRow).join('')}</div>
+        <div class="rule-tools">
+          <button type="button" class="button" data-rule-action="add-condition">Добавить условие</button>
+          <button type="button" class="button" data-rule-action="up" aria-label="Повысить приоритет" title="Повысить приоритет">↑ Выше</button>
+          <button type="button" class="button" data-rule-action="down" aria-label="Понизить приоритет" title="Понизить приоритет">↓ Ниже</button>
+          <button type="button" class="button" data-rule-action="remove">${icon('trash')}Удалить ${noun.toLocaleLowerCase()}</button>
+        </div>
+      </div></section>`;
+  }
+  const normalized = value => value.trim().toLocaleLowerCase('ru');
+  function summarize(card) {
+    const name = card.querySelector('[data-rule-name]').value.trim();
+    const destination = card.querySelector('[data-filing-destination]');
+    const match = card.querySelector('[data-rule-match]').value;
+    const brief = [...card.querySelectorAll('.thread-condition')].map(row => {
+      const field = row.querySelector('[data-condition-field]').selectedOptions[0].text;
+      const op = row.querySelector('[data-condition-op]').selectedOptions[0].text;
+      const value = row.querySelector('[data-condition-value]').value.trim();
+      return field + ' ' + op + ' «' + (value || '…') + '»';
+    }).join(match === 'any' ? ' ИЛИ ' : ' И ');
+    card.querySelector('.rule-info strong').textContent = name || (search ? 'Новый фильтр' : 'Новое правило');
+    const target = card.querySelector('.rule-target');
+    if (destination) {
+      const enabled = card.querySelector('[data-filing-enabled]')?.checked;
+      const folder = destination.selectedOptions[0]?.text || 'Выберите папку';
+      target.textContent = enabled == null ? 'В папку · ' + folder : folder + (enabled ? ' · Включён' : ' · Выключен');
+      card.classList.toggle('rule-off', enabled === false);
+    } else target.textContent = card.querySelector('[data-whole-thread]')?.textContent || '';
+    card.querySelector('.rule-brief').textContent = brief || 'Нет условий';
+    card.dataset.match = normalized(name + ' ' + (destination?.value || ''));
+    card.querySelector('[data-rule-action=add-condition]').disabled = card.querySelectorAll('.thread-condition').length >= 8;
+  }
+  function expand(card) {
+    const previous = cards.querySelector('[data-rule-toggle][aria-expanded=true]');
+    if (previous) {
+      previous.setAttribute('aria-expanded','false');
+      previous.nextElementSibling.hidden = true;
+    }
+    if (!card) return;
+    card.querySelector('[data-rule-toggle]').setAttribute('aria-expanded','true');
+    card.querySelector('.rule-fields').hidden = false;
   }
   function syncCards() {
-    for (const card of cards.children) card.hidden = !isVisible(card);
-    const list = [...cards.children].filter(card => !card.hidden);
-    add.disabled = cards.children.length >= maxRules;
-    list.forEach((card, index) => {
-      card.querySelector('legend').textContent = `${noun} ${index + 1}`;
-      card.querySelector('[data-rule-action=up]').disabled = index === 0;
-      card.querySelector('[data-rule-action=down]').disabled = index === list.length - 1;
-      const conditions = card.querySelectorAll('.thread-condition');
-      card.querySelector('[data-rule-action=add-condition]').disabled = conditions.length >= 8;
+    const query = normalized(search?.value || '');
+    const active = [...cards.children].filter(card => {
+      if (isVisible(card)) return true;
+      card.hidden = true;
+      return false;
     });
+    let shown = 0;
+    // Filing controls are locked separately until the IMAP catalog is available.
+    if (Number.isFinite(maxRules)) add.disabled = cards.children.length >= maxRules;
+    active.forEach((card, index) => {
+      card.hidden = !card.dataset.match.includes(query) && card.querySelector('.rule-fields').hidden;
+      if (!card.hidden) shown++;
+      card.querySelector('.rule-number').textContent = '№ ' + (index + 1);
+      // A proposal can be narrowed down to a single rule or rejected as a whole.
+      if (!add) card.querySelector('[data-rule-action=remove]').disabled = active.length === 1;
+      card.querySelector('[data-rule-action=up]').disabled = Boolean(query) || index === 0;
+      card.querySelector('[data-rule-action=down]').disabled = Boolean(query) || index === active.length - 1;
+    });
+    return shown;
   }
-  cards.addEventListener('input',changed);
-  add.addEventListener('click', () => {
+  cards.addEventListener('input',event => {
+    summarize(event.target.closest('.thread-rule'));
+    changed();
+  });
+  add?.addEventListener('click', () => {
     if (cards.children.length >= maxRules) return;
+    if (search) search.value = '';
     cards.insertAdjacentHTML('beforeend',ruleCard(defaults()));
+    const card = cards.lastElementChild;
+    summarize(card);
+    expand(card);
     syncCards();
     changed();
-    cards.lastElementChild.querySelector('[data-rule-name]').focus();
+    card.querySelector('[data-rule-name]').focus();
   });
   cards.addEventListener('click', event => {
+    const toggle = event.target.closest('[data-rule-toggle]');
+    if (toggle) {
+      expand(toggle.getAttribute('aria-expanded') === 'true' ? null : toggle.closest('.thread-rule'));
+      toggle.scrollIntoView({block:'nearest'});
+      return;
+    }
     const button = event.target.closest('[data-rule-action]');
-    if (!button) return;
+    if (!button || button.disabled) return;
     const card = button.closest('.thread-rule');
     const visible = [...cards.children].filter(item => !item.hidden);
     const index = visible.indexOf(card);
@@ -61,9 +129,15 @@ function createMailRuleCards({cards, add, text, icon, changed, maxRules = Infini
         break;
       case 'remove-condition': button.closest('.thread-condition').remove(); break;
     }
+    if (card.isConnected) summarize(card);
     syncCards();
     changed();
-    if (['up','down'].includes(button.dataset.ruleAction)) card.querySelector('[data-rule-name]').focus({preventScroll:true});
+    if (['up','down'].includes(button.dataset.ruleAction)) {
+      card.querySelector('[data-rule-toggle]').focus();
+      card.scrollIntoView({block:'nearest'});
+    } else if (!card.isConnected) {
+      ((visible[index+1] || visible[index-1])?.querySelector('[data-rule-toggle]') || add).focus();
+    }
   });
   function read() {
     return [...cards.children].map(card => ({
@@ -74,93 +148,329 @@ function createMailRuleCards({cards, add, text, icon, changed, maxRules = Infini
       })),
     }));
   }
-  return {read, sync:syncCards, render(rules) { cards.innerHTML = rules.map(ruleCard).join(''); syncCards(); }};
+  function render(rules) {
+    cards.innerHTML = rules.map(ruleCard).join('');
+    for (const card of cards.children) summarize(card);
+    if (rules.length === 1 && !rules[0]) expand(cards.firstElementChild);
+    return syncCards();
+  }
+  function reveal(card) {
+    if (search) search.value = '';
+    expand(card);
+    syncCards();
+    card.querySelector('[data-rule-toggle]').focus();
+  }
+  return {read, sync:syncCards, render, summarize, expand, reveal};
 }
 
-function createMailFolderSettings({byId, text, icon, source, createVirtual, afterCreate, afterRules, loadJSON}) {
-  const make = byId('physicalFolderDialog'), rulesDialog = byId('threadingDialog');
-  let creating, editing;
-  const mode = byId('threadingMode'), cards = byId('threadingRules');
-  const allowedParents = () => byId('physicalFolderParent');
-  const saveButton = byId('physicalFolderSubmit');
-  function lockCreation(saving) {
-    for (const id of ['physicalFolderCancel','physicalFolderName','physicalFolderSource','newVirtualFolder']) byId(id).disabled = saving;
-    saveButton.disabled = saving || !creating?.ready;
-    allowedParents().disabled = saving || !creating?.ready;
-  }
-  async function loadParents(parent = '') {
-    const session = creating;
-    if (!session) return;
-    session.controller?.abort();
-    const controller = session.controller = new AbortController();
-    const selectedSource = byId('physicalFolderSource').value;
-    session.ready = false;
-    allowedParents().innerHTML = '<option value="">Верхний уровень</option>';
-    lockCreation(false);
-    const status = byId('physicalFolderStatus');
-    status.textContent = 'Загружаем папки…';
-    try {
-      const data = await loadJSON('/api/workspace/physical-folders?source=' + selectedSource, {signal: controller.signal, cache:'no-store'});
-      if (creating !== session || controller.signal.aborted) return;
-      for (const folder of data.folders.filter(item => item.can_have_children && !item.folder_conflict)) allowedParents().add(new Option(folder.path, folder.path));
-      if (parent) {
-        if (![...allowedParents().options].some(opt => opt.value === parent)) {
-          status.textContent = 'Эта папка недоступна для создания подпапок. Выбери другого родителя.';
-          allowedParents().selectedIndex = -1;
-        } else {
-          allowedParents().value = parent;
-          status.textContent = '';
-        }
-      } else status.textContent = '';
-      session.ready = true;
-      lockCreation(false);
-    } catch (error) {
-      if (creating !== session || controller.signal.aborted) return;
-      status.textContent = selectedSource === 'imap' ? 'Не удалось получить папки с IMAP.' : 'Не удалось получить папки архива.';
+// The physical and filtered folders use different APIs. Keep separate inputs
+// so switching the kind cannot turn a filter into an IMAP operation.
+function createFolderEditor({byId, text, source, buildAgentTree, afterCreate, afterView, loadJSON}) {
+  const dialog = byId('physicalFolderDialog'), kind = byId('folderKind');
+  const physical = byId('physicalFolderForm'), view = byId('folderForm');
+  const location = byId('physicalFolderSource'), parent = byId('physicalFolderParent');
+  const name = byId('physicalFolderName'), status = byId('physicalFolderStatus');
+  const submit = byId('physicalFolderSubmit'), retry = byId('physicalFolderRetry');
+  const viewName = byId('folderName'), viewParent = byId('folderParent');
+  const viewStatus = byId('virtualFolderStatus'), preview = byId('folderPreview');
+  const rules = byId('folderRules'), add = byId('addRule');
+  const remove = byId('deleteVirtualDialog');
+  let session;
+
+  function lock(value) {
+    session.saving = value;
+    kind.disabled = value;
+    for (const control of dialog.querySelectorAll('form :is(input, select, button)')) control.disabled = value;
+    if (!value) {
+      parent.disabled = !session.folders;
+      add.disabled = rules.children.length >= 10;
     }
   }
-  function openCreate(parent, preferredSource = source()) {
-    creating = {ready:false, saving:false, parent};
-    byId('physicalFolderTitle').textContent = parent ? 'Создать подпапку' : 'Создать папку';
-    byId('physicalFolderSource').value = preferredSource;
-    byId('physicalFolderName').value = '';
-    byId('newVirtualFolder').hidden = Boolean(parent);
-    make.showModal();
-    byId('physicalFolderName').focus();
-    void loadParents(parent);
+  function updatePath() {
+    const archive = location.value === 'archive';
+    byId('physicalFolderHint').textContent = archive ?
+      'Папка появится только в архиве.' : 'Папка будет создана на сервере IMAP и появится в архиве после синхронизации.';
+    const leaf = name.value.trim();
+    const prefix = archive ? 'Архив' : 'Сервер (IMAP)';
+    byId('physicalFolderPath').textContent = [prefix, parent.value, leaf].filter(Boolean).join(' / ');
+    submit.disabled = true;
+    if (!session?.folders || session.saving) return;
+    const folders = session.folders;
+    const selected = folders.find(item => item.path === parent.value);
+    const root = folders.find(item => item.path.toUpperCase() === 'INBOX');
+    const delimiter = selected ? selected.delimiter || '/' : archive ? '/' : (root || folders[0])?.delimiter;
+    const path = parent.value ? parent.value + delimiter + leaf : leaf;
+    let message = '';
+    if (parent.selectedIndex < 0) message = 'Родительская папка здесь недоступна. Выберите другую папку или верхний уровень.';
+    else if (name.value && !leaf) message = 'Введите название папки.';
+    else if (leaf === '.' || leaf === '..') message = 'Выберите другое название.';
+    else if (delimiter && leaf.includes(delimiter)) message = 'Название не должно содержать «' + delimiter + '».';
+    else if (path.length > 1024) message = 'Сократите название папки.';
+    else if (leaf && (path.toUpperCase() === 'INBOX' || folders.some(item => item.path === path))) {
+      message = 'Папка с таким названием уже есть.';
+    }
+    status.textContent = message;
+    submit.disabled = !leaf || !!message;
   }
-  byId('physicalFolderSource').addEventListener('change', () => loadParents(creating?.parent));
-  byId('physicalFolderCancel').addEventListener('click', () => make.close());
-  byId('newVirtualFolder').addEventListener('click', () => { make.close(); createVirtual(); });
-  make.addEventListener('cancel', event => { if (creating?.saving) event.preventDefault(); });
-  make.addEventListener('close', () => { creating?.controller?.abort(); creating = null; });
-  byId('physicalFolderForm').addEventListener('submit', async event => {
+  async function loadParents(preferred) {
+    const current = session;
+    current.catalog?.abort();
+    const controller = current.catalog = new AbortController();
+    const selected = location.value;
+    current.parent = preferred;
+    current.folders = null;
+    parent.replaceChildren(new Option('Верхний уровень', ''));
+    parent.disabled = retry.hidden = true;
+    status.textContent = 'Загружаем папки…';
+    updatePath();
+    try {
+      const result = await loadJSON('/api/workspace/physical-folders?source=' + selected,
+        {signal:controller.signal, cache:'no-store'});
+      if (current !== session || controller.signal.aborted) return;
+      for (const item of result.folders) {
+        if (item.can_have_children && !item.folder_conflict) parent.add(new Option(item.path, item.path));
+      }
+      parent.value = preferred;
+      parent.disabled = false;
+      current.folders = result.folders;
+      updatePath();
+    } catch {
+      if (current !== session || controller.signal.aborted) return;
+      status.textContent = selected === 'imap' ? 'Не удалось получить папки IMAP.' : 'Не удалось получить папки архива.';
+      retry.hidden = false;
+    }
+  }
+  retry.addEventListener('click', () => loadParents(session.parent));
+  location.addEventListener('change', () => loadParents(session.parent));
+  parent.addEventListener('change', () => { session.parent = parent.value; updatePath(); });
+  name.addEventListener('input', updatePath);
+  physical.addEventListener('submit', async event => {
     event.preventDefault();
-    const session = creating, name = byId('physicalFolderName').value.trim(), parent = allowedParents();
-    if (!session?.ready || session.saving) return;
-    if (!name || parent.selectedIndex < 0) {
-      byId('physicalFolderStatus').textContent = !name ? 'Введи название папки.' : 'Выбери родительскую папку или верхний уровень.';
+    if (!session || physical.hidden || session.saving) return;
+    updatePath();
+    if (submit.disabled) return;
+    const current = session;
+    const body = {name:name.value.trim(), source:location.value, parent:parent.value || null};
+    lock(true);
+    status.textContent = 'Создаём папку…';
+    let result;
+    try {
+      result = await loadJSON('/api/workspace/physical-folders', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    } catch (error) {
+      if (session !== current) return;
+      lock(false);
+      status.textContent = [404,409].includes(error.status) ? 'Название уже занято или родительская папка изменилась.' :
+        error.status === 422 ? 'Проверьте название и родительскую папку.' : 'Создание не подтверждено. Проверьте список папок перед повтором.';
+      retry.hidden = false;
       return;
     }
-    const selectedSource = byId('physicalFolderSource').value;
-    session.saving = true;
-    lockCreation(true);
-    byId('physicalFolderStatus').textContent = 'Создание папки…';
-    try {
-      const result = await loadJSON('/api/workspace/physical-folders', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, source:selectedSource, parent:parent.value || null})});
-      if (creating !== session) return;
-      make.close();
-      await afterCreate(result, selectedSource);
-    } catch (error) {
-      if (creating !== session) return;
-      byId('physicalFolderStatus').textContent = error.status === 409 ? 'Название уже занято или родительская папка изменилась.' :
-        error.status === 422 ? 'Проверь название и родительскую папку.' : 'Не удалось подтвердить создание папки. Проверь каталог перед повтором.';
-      session.saving = false;
-      lockCreation(false);
-    }
+    if (session !== current || !dialog.open) return;
+    dialog.close();
+    await afterCreate(result, body.source);
   });
 
+  const ruleFields = [['sender', 'Отправитель'], ['recipient', 'Адресат'], ['subject', 'Тема'], ['text', 'Текст письма']];
+  const ruleOperators = [['contains', 'содержит'], ['equals', 'равно']];
+  const option = (list, value) => list.map(([id, label]) => `<option value="${id}"${id === value ? ' selected' : ''}>${label}</option>`).join('');
+
+  function addRuleRow(rule = {field: 'sender', operator: 'contains', value: ''}) {
+    const row = document.createElement('div');
+    row.className = 'rule';
+    row.innerHTML = `<select aria-label="Поле" data-rule="field">${option(ruleFields, rule.field)}</select>
+      <select aria-label="Условие" data-rule="operator">${option(ruleOperators, rule.operator)}</select>
+      <input aria-label="Значение" data-rule="value" maxlength="200" value="${text(rule.value)}">
+      <button class="button" type="button" data-remove-rule aria-label="Убрать условие">×</button>`;
+    byId('folderRules').append(row);
+  }
+
+  function viewData() {
+    const filters = [...rules.children].map(row => ({
+      field:row.querySelector('[data-rule=field]').value,
+      operator:row.querySelector('[data-rule=operator]').value,
+      value:row.querySelector('[data-rule=value]').value.trim(),
+    }));
+    return {name:viewName.value.trim(), match:byId('folderMatch').value,
+      parent_id:viewParent.value ? Number(viewParent.value) : null,
+      filters, flatten_threads:byId('folderFlattenThreads').checked, create_in_imap:false};
+  }
+  function updateViewPath() {
+    const path = viewParent.value && viewParent.selectedOptions[0]?.text;
+    byId('virtualFolderPath').textContent = ['Архив', path, viewName.value.trim()].filter(Boolean).join(' / ');
+    viewStatus.textContent = '';
+  }
+  function stopPreview() {
+    clearTimeout(session?.timer);
+    session?.preview?.abort();
+  }
+  function schedulePreview() {
+    stopPreview();
+    preview.textContent = viewStatus.textContent = '';
+    add.disabled = rules.children.length >= 10;
+    const {match,filters} = viewData();
+    if (!filters.length || filters.some(rule => !rule.value)) return;
+    const controller = session.preview = new AbortController();
+    preview.textContent = 'Считаем совпадения…';
+    session.timer = setTimeout(async () => {
+      try {
+        const data = await loadJSON('/api/workspace/agent-folders/preview', {
+          method:'POST', headers:{'Content-Type':'application/json'}, signal:controller.signal,
+          body:JSON.stringify({match,filters}),
+        });
+        if (!controller.signal.aborted) preview.textContent = `Найдено писем: ${data.messages}, веток: ${data.threads}`;
+      } catch {
+        if (!controller.signal.aborted) preview.textContent = 'Не удалось посчитать совпадения.';
+      }
+    }, 300);
+  }
+  add.addEventListener('click', () => {
+    addRuleRow();
+    schedulePreview();
+    rules.lastElementChild.querySelector('input').focus();
+  });
+  rules.addEventListener('click', event => {
+    const button = event.target.closest('[data-remove-rule]');
+    if (!button) return;
+    button.closest('.rule').remove();
+    schedulePreview();
+    add.focus();
+  });
+  rules.addEventListener('input', schedulePreview);
+  byId('folderMatch').addEventListener('change', schedulePreview);
+  viewName.addEventListener('input', updateViewPath);
+  viewParent.addEventListener('change', updateViewPath);
+
+  function initView(item, parentId) {
+    const excluded = new Set();
+    if (item) excluded.add(item.id);
+    // The tree is in parent-first order. Exclude the complete subtree when editing.
+    viewParent.replaceChildren(new Option('Верхний уровень', ''));
+    for (const entry of buildAgentTree()) {
+      if (excluded.has(entry.parent_id)) excluded.add(entry.id);
+      if (!excluded.has(entry.id)) viewParent.add(new Option(entry.path, entry.id));
+    }
+    viewParent.value = String(item?.parent_id ?? parentId ?? '');
+    viewName.value = item?.name || '';
+    byId('folderMatch').value = item?.match ?? 'any';
+    byId('folderFlattenThreads').checked = item?.flatten_threads ?? false;
+    rules.replaceChildren();
+    for (const rule of item?.filters || [undefined]) addRuleRow(rule);
+    byId('deleteFolder').hidden = !item;
+    byId('saveVirtualFolder').textContent = item ? 'Сохранить' : 'Создать';
+    updateViewPath();
+  }
+  async function persistView(deleting) {
+    const current = session;
+    if (!current || current.saving || view.hidden) return;
+    const body = viewData();
+    if (!deleting) {
+      if (!body.name || viewParent.selectedIndex < 0) {
+        viewStatus.textContent = 'Укажите название и родительскую папку.';
+        return;
+      }
+      if (!body.filters.length || body.filters.some(rule => !rule.value)) {
+        viewStatus.textContent = 'Заполните все условия или удалите пустые. Нужно хотя бы одно условие.';
+        return;
+      }
+    }
+    stopPreview();
+    preview.textContent = '';
+    lock(true);
+    viewStatus.textContent = deleting ? 'Удаляем папку…' : 'Сохраняем папку…';
+    const url = '/api/workspace/agent-folders' + (current.item ? '/' + current.item.id : '');
+    let saved;
+    try {
+      if (deleting) {
+        const response = await fetch(url, {method:'DELETE'});
+        if (!response.ok) throw new Error();
+      } else {
+        saved = await loadJSON(url, {method:current.item ? 'PUT' : 'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      }
+    } catch (error) {
+      if (session !== current) return;
+      lock(false);
+      viewStatus.textContent = deleting ? 'Не удалось подтвердить удаление папки.' :
+        error.status === 409 ? 'Папка с таким названием уже есть.' : 'Не удалось сохранить папку. Проверьте условия и список папок.';
+      return;
+    }
+    if (session !== current || !dialog.open) return;
+    dialog.close();
+    await afterView(saved);
+  }
+  view.addEventListener('submit', event => { event.preventDefault(); void persistView(false); });
+  byId('deleteFolder').addEventListener('click', () => {
+    const item = session.item;
+    const descendants = new Set([item.id]);
+    const names = [];
+    for (const entry of buildAgentTree()) {
+      if (!descendants.has(entry.parent_id)) continue;
+      descendants.add(entry.id);
+      names.push(entry.name);
+    }
+    byId('deleteVirtualSummary').textContent = 'Будет удалена папка «' + item.name + '»' +
+      (names.length ? ' и вложенные папки по фильтру (' + names.length + ') — ' + names.join(', ') : '') +
+      '. Письма останутся в архиве.';
+    remove.showModal();
+  });
+  byId('deleteVirtualCancel').addEventListener('click', () => remove.close());
+  byId('deleteVirtualApply').addEventListener('click', () => {
+    remove.close();
+    if (session?.item) void persistView(true);
+  });
+
+  function showKind() {
+    const filtered = kind.value === 'view';
+    physical.hidden = filtered;
+    view.hidden = !filtered;
+    byId('physicalFolderTitle').textContent = session.item ? 'Изменить папку по фильтру' :
+      session.child ? 'Создать подпапку' : 'Создать папку';
+    if (filtered) {
+      session.catalog?.abort();
+      schedulePreview();
+    } else {
+      stopPreview();
+      if (!session.folders) void loadParents(session.parent);
+      else updatePath();
+    }
+  }
+  function open({item, parentId, path = '', preferred = source(), filtered}) {
+    if (dialog.open) return;
+    reset();
+    session = {item, parent:path, child:Boolean(path || parentId)};
+    kind.value = filtered ? 'view' : 'folder';
+    byId('folderKindLabel').hidden = Boolean(item || session.child);
+    physical.reset();
+    location.value = preferred;
+    initView(item, parentId);
+    lock(false);
+    showKind();
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    (filtered ? viewName : name).focus({preventScroll:true});
+  }
+  function reset() {
+    stopPreview();
+    session?.catalog?.abort();
+    session = null;
+    if (remove.open) remove.close();
+    if (dialog.open) dialog.close();
+  }
+  kind.addEventListener('change', showKind);
+  byId('physicalFolderCancel').addEventListener('click', () => dialog.close());
+  byId('cancelFolder').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', event => { if (session?.saving) event.preventDefault(); });
+  dialog.addEventListener('close', () => { if (!dialog.open) reset(); });
+  return {reset, openCreate:(path, preferred) => open({path,preferred}),
+    openView:(item, parentId) => open({item,parentId,filtered:true})};
+}
+
+function createMailFolderSettings(options) {
+  const {byId, text, icon, afterRules, loadJSON} = options;
+  const folders = createFolderEditor(options);
+  const rulesDialog = byId('threadingDialog');
+  let editing;
+  const mode = byId('threadingMode'), cards = byId('threadingRules');
   const ruleEditor = byId('threadingRuleEditor'), addRule = byId('threadingAdd');
   const note = ruleEditor.querySelector('.threading-note'), rulesNote = note.textContent;
   const editor = createMailRuleCards({cards, add:addRule, text, icon, maxRules:12, changed:refreshRuleEditor,
@@ -273,5 +583,8 @@ function createMailFolderSettings({byId, text, icon, source, createVirtual, afte
   rulesDialog.addEventListener('close',() => {
     editing?.controller?.abort(); editing?.preview?.abort(); editing = null;
   });
-  return {openCreate,openThreading,reset() { if (rulesDialog.open) rulesDialog.close(); if (make.open) make.close(); }};
+  return {...folders, openThreading, reset() {
+    if (rulesDialog.open) rulesDialog.close();
+    folders.reset();
+  }};
 }

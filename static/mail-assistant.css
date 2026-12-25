@@ -103,19 +103,11 @@ body[data-assistant-layout="single"] .mail-assistant[open] {
 #assistantStop img { display: block; width: 44px; height: 44px; }
 #mailAssistant[data-busy="true"] #assistantStop { display: grid; }
 #mailAssistant[data-busy="true"] #assistantRun { display: none; }
-.stop-square { position: absolute; width: 14px; height: 14px; border: 2px solid #26345b; background: white; border-radius: 3px; opacity: 0; transition: opacity .12s; }
-#assistantStop:is(:hover, :focus-visible) .stop-square { opacity: 1; }
 .hermes-translation { margin-block: 12px; padding: 12px; background: var(--rail); border-inline-start: 2px solid var(--accent-border); overflow-wrap: anywhere; }
 .hermes-translation p { white-space: pre-wrap; }
 @media (hover: none), (pointer: coarse), (max-width: 700px) {
-  #assistantStop .stop-square { opacity: 1; }
   #assistantClose { width: 44px; height: 44px; }
   #assistantInstruction { font-size: 1rem; }
-}
-@media (prefers-reduced-motion: reduce) { .stop-square { transition: none; } }
-@media (forced-colors: active) {
-  #assistantRun, #assistantStop { border: 1px solid ButtonText; }
-  .stop-square { background: ButtonText; border-color: ButtonFace; forced-color-adjust: none; }
 }
 .reader-title-line .assistant-launcher {
   flex: none; display: inline-flex; align-items: center; gap: 5px;

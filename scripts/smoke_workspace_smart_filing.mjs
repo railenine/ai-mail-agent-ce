@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {existsSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
+import {readFile, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {startBrowser} from './bench_navigation_browser.mjs';
@@ -31,6 +31,7 @@ const messages = [
   {archive_id:12, sender:'billing@example.test', subject:'Счёт на оплату доставки',
     received_at:'2024-06-07T10:30:00Z', source:'Склад', destination:'Счета', rule_name:rules[1].rule.name},
 ];
+const destinations = ['Склад', 'Счета', 'Закупки / ' + 'Договоры'.repeat(12)];
 const streams = new Set();
 let state;
 const server = createServer(async (req, res) => {
@@ -61,14 +62,25 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (pathname.endsWith('/propose')) {
       state.requests.push(body);
+      if (state.requests.length === 1) await new Promise(resolve => { state.finishThinking = resolve; });
+      state.serial++;
       if (state.empty) return json({reason:'Нет подходящих правил.', rules:[], messages:[], token:null});
-      return json({reason:'Правила для выбранной папки.', rules, messages:messages.slice(0,1),
-        total:messages.length, next_offset:1, token:'fixture-preview-'+state.requests.length});
+      return json({reason:'Правила для выбранной папки.', rules, destinations, messages:messages.slice(0,1),
+        total:messages.length, next_offset:1, token:'fixture-preview-'+state.serial});
+    }
+    if (pathname.endsWith('/preview')) {
+      state.previews.push(body);
+      if (state.invalid) return json({detail:'Слишком общее условие.'}, 422);
+      state.serial++;
+      const edited = body.rules.length === 1;
+      return json({rules:body.rules.map(rule => ({rule, reason:''})), destinations,
+        messages:edited ? [] : messages.slice(0,1), total:edited ? 0 : messages.length,
+        next_offset:edited ? null : 1, token:'fixture-preview-'+state.serial});
     }
     if (pathname.endsWith('/page')) {
       state.pages.push(body);
-      state.respondPage = status => json(status === 409 ? {detail:'Предпросмотр устарел.'} :
-        {messages:messages.slice(1), total:messages.length, next_offset:null}, status);
+      state.respondPage = status => setTimeout(() => json(status === 409 ? {detail:'Предпросмотр устарел.'} :
+        {messages:messages.slice(1), total:messages.length, next_offset:null}, status), 120);
       return;
     }
     if (pathname.endsWith('/confirm')) {
@@ -82,14 +94,30 @@ const server = createServer(async (req, res) => {
 });
 
 async function exercise(browser, port, width) {
-  state = {requests:[], confirms:[], pages:[], unexpected:[], stale:false, empty:false};
-  const page = await browser.page(), mobile = width < 600;
-  const {click, until, visible} = browserFormControls(page, mobile);
+  state = {serial:0, previews:[], requests:[], confirms:[], pages:[], unexpected:[], stale:false, empty:false};
+  const page = await browser.page(), mobile = width <= 700;
+  const {click, until, visible, set} = browserFormControls(page, mobile);
   const dialog = '#smartFilingDialog', confirm = '#smartFilingConfirm', result = '#smartFilingResult';
   const contents = s => page.inspect('document.querySelector('+JSON.stringify(s)+')?.innerText');
+  async function shot(label) {
+    if (!process.env.MAIL_SMART_SHOTS) return;
+    const {data} = await page.command('Page.captureScreenshot',{format:'png'});
+    await writeFile(process.env.MAIL_SMART_SHOTS + '/smart-' + width + '-' + label + '.png',Buffer.from(data,'base64'));
+  }
+  async function fits() {
+    assert(await page.inspect(`[...document.querySelectorAll('#smartFilingDialog, .smart-filing-body, #smartFilingDialog footer, #smartFilingRules, #smartFilingDialog .rule-fields:not([hidden])')]
+      .every(el => el.scrollWidth <= el.clientWidth+1 && el.getBoundingClientRect().right <= innerWidth+1)`), 'No overflow at '+width);
+  }
   const enabled = s => page.inspect('!!document.querySelector('+JSON.stringify(s)+')?.matches(":enabled")');
+  async function waitForConflict() {
+    // Recheck is also visible before the response. Wait for the rejected request itself.
+    await until('Changed preview rejected', () => visible('#smartFilingDialog[data-state=error]'));
+    assert(await visible('#smartFilingRetry') && await enabled('#smartFilingRetry'));
+    assert(!await visible(confirm));
+    assert(!await visible('[data-smart-filing-message]'));
+  }
   async function tree(path) {
-    if (mobile && !await visible('.tree-more[data-tree-path="'+path+'"]')) await click('[data-pane-target=folders]');
+    if (await visible('[data-pane-target=folders]') && !await visible('.tree-more[data-tree-path="'+path+'"]')) await click('[data-pane-target=folders]');
     await click('.tree-more[data-tree-path="'+path+'"]');
   }
   async function open(path) {
@@ -97,7 +125,7 @@ async function exercise(browser, port, width) {
     await click('#treeSmartFiling');
     await until('Smart filing opens', () => visible(dialog));
   }
-  async function preview({stalePage = false} = {}) {
+  async function preview({stalePage = false, retryPage = false} = {}) {
     await until('Preview and explicit confirm available', async () => await visible(confirm) && await enabled(confirm));
     assert(!await visible('[data-smart-filing-message="12"]'));
     assert((await contents(result)).includes('2 письма'));
@@ -105,15 +133,21 @@ async function exercise(browser, port, width) {
     await click('[data-smart-filing-more]');
     await until('The page request is in flight', () => state.pages.length === previousPages+1);
     assert.deepEqual(state.pages.at(-1), {path:'INBOX', rules:rules.map(item => item.rule),
-      token:'fixture-preview-'+state.requests.length, offset:1});
+      token:'fixture-preview-'+state.serial, offset:1});
     assert(!await enabled(confirm), 'Confirmation is disabled while fetching more letters');
+    if (retryPage) {
+      state.respondPage(503);
+      await until('Temporary page error', async () => (await contents('#smartFilingStatus')).includes('Не удалось'));
+      await click('[data-smart-filing-more]');
+      await until('Retry has started', () => state.pages.length === previousPages+2);
+    }
     state.respondPage(stalePage ? 409 : 200);
     if (stalePage) {
-      await until('Changed page requires a fresh proposal', () => visible('#smartFilingRetry'));
-      assert(!await visible(confirm));
+      await waitForConflict();
       return;
     }
     await until('Other server page shown', () => visible('[data-smart-filing-message="12"]'));
+    if (retryPage) assert(!(await contents('#smartFilingStatus')).includes('Не удалось'));
     for (const item of messages) {
       const body = await contents('[data-smart-filing-message="'+item.archive_id+'"]');
       assert(body && body.includes(item.subject) && body.includes(item.source) && body.includes(item.destination));
@@ -125,28 +159,43 @@ async function exercise(browser, port, width) {
   try {
     await page.command('Emulation.setDeviceMetricsOverride', {width,height:mobile ? 844 : 900,deviceScaleFactor:1,mobile});
     await page.command('Emulation.setTouchEmulationEnabled', {enabled:mobile});
+    const theme = [1440,320].includes(width) ? 'light' : 'dark';
+    await page.command('Page.addScriptToEvaluateOnNewDocument', {source:"localStorage.setItem('mail.theme'," + JSON.stringify(theme) + ")"});
     await page.navigate('http://127.0.0.1:'+port+'/');
+    await until('Folders loaded', () => page.inspect('!!document.querySelector(".tree-more[data-tree-path]")'));
     await tree('Локальная');
     assert(!await visible('#treeSmartFiling'), 'A local-only folder cannot launch server filing');
     await page.inspect('document.querySelector("#treeFolderMenu").hidePopover()');
     await open('INBOX');
-    await preview();
+    await until('Hermes request in flight', () => !!state.finishThinking);
+    const wave = () => page.inspect('getComputedStyle(document.querySelector("#smartFilingStatus")).animationName');
+    assert.equal(await wave(), 'hermes-wave');
+    await shot('thinking');
+    await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    assert.equal(await wave(), 'none');
+    await page.command('Emulation.setEmulatedMedia',{features:[]});
+    state.finishThinking();
+    await preview({retryPage:true});
+    assert.equal(await wave(), 'none');
+    await page.inspect('document.querySelector(".smart-filing-body").scrollTop = 0');
+    await fits();
+    await shot('preview');
     assert.deepEqual(state.requests, [{path:'INBOX'}]);
     assert.equal(state.confirms.length, 0);
     await click('#smartFilingClose');
     assert.equal(state.confirms.length, 0);
-    if (mobile) await click('[data-pane-target=list]');
+    if (await visible('[data-pane-target=list]')) await click('[data-pane-target=list]');
     await click('.list-menu > summary');
     await click('#smartFilingSettings');
     await preview({stalePage:true});
     assert.equal(state.confirms.length, 0, 'Reading a stale page never saves rules');
     await click('#smartFilingRetry');
     await preview();
-    assert.equal(state.requests.length, 3);
+    assert.equal(state.requests.length, 2);
+    assert.deepEqual(state.previews[0], {path:'INBOX',rules:rules.map(item => item.rule)});
     state.stale = true;
     await click(confirm);
-    await until('Stale result allows retry', () => visible('#smartFilingRetry'));
-    assert(!await visible(confirm) || !await enabled(confirm));
+    await waitForConflict();
     assert.deepEqual(state.confirms[0], {path:'INBOX', rules:rules.map(item => item.rule), token:'fixture-preview-3'});
     state.stale = false;
     await click('#smartFilingRetry');
@@ -157,11 +206,40 @@ async function exercise(browser, port, width) {
       /2/.test(await contents('#smartFilingStatus')) && (!await visible(confirm) || !await enabled(confirm)));
     assert.deepEqual(state.confirms[1], {path:'INBOX', rules:rules.map(item => item.rule), token:'fixture-preview-4'});
     await click('#smartFilingClose');
+    await open('INBOX');
+    await until('Original proposal', () => visible(confirm));
+    const first = '#smartFilingRules .thread-rule:first-child ';
+    await click(first+'[data-rule-toggle]');
+    if (mobile) assert(await page.inspect('document.querySelector("#smartFilingRules [data-condition-value]").getBoundingClientRect().height >= 44'));
+    await set(first+'[data-condition-value]', 'новая заявка');
+    await set(first+'[data-filing-destination]', destinations[2]);
+    assert(!await visible(confirm));
+    assert(!await visible('[data-smart-filing-message]'));
+    assert(!await visible('.smart-reason'));
+    await fits();
+    await shot('editor');
+    await click('#smartFilingRules .thread-rule:last-child [data-rule-toggle]');
+    await click('#smartFilingRules .thread-rule:last-child [data-rule-action=remove]');
+    state.invalid = true;
+    await click('#smartFilingRetry');
+    await until('Validation error', async () => (await contents('#smartFilingStatus')).includes('Слишком общее'));
+    assert(!await visible(confirm));
+    state.invalid = false;
+    await click('#smartFilingRetry');
+    await until('Preview for future mail', async () => await visible(confirm) && (await contents(result)).includes('0 писем'));
+    const revised = {path:'INBOX',rules:[makeRule('Складские заявки', destinations[2], 'новая заявка')]};
+    assert.deepEqual(state.previews.at(-1), revised);
+    assert.equal(state.requests.length, 3, 'Editing never calls Hermes again');
+    assert.equal(state.confirms.length, 2);
+    await click(confirm);
+    await until('New version explicitly saved', async () => (await contents('#smartFilingStatus')).includes('Сохранено'));
+    assert.deepEqual(state.confirms.at(-1), {...revised, token:'fixture-preview-6'});
+    await click('#smartFilingDialog .dialog-close');
     state.empty = true;
     await open('Склад');
     await until('Empty response displayed', async () => (await contents(dialog)).includes('Нет подходящих правил.'));
     assert(!await visible(confirm) || !await enabled(confirm));
-    assert.equal(state.confirms.length, 2);
+    assert.equal(state.confirms.length, 3);
     assert.deepEqual(state.unexpected, []);
     assert.deepEqual(page.counts, {runtimeExceptions:0, blockedHttpDestinations:0});
     console.log('PASS '+width+'px: rule previews, per-message destinations, cancel, stale review, explicit confirm and empty result');
@@ -173,7 +251,7 @@ try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const {port} = server.address();
   browser = await startBrowser(chrome, port, {width:1440,height:900}, 8000);
-  for (const width of [1440,390]) await exercise(browser, port, width);
+  for (const width of [1440,768,390,320]) await exercise(browser, port, width);
 } finally {
   await browser?.close();
   for (const res of streams) res.end();

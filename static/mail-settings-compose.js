@@ -6,17 +6,14 @@
   if (!section || !owner) return;
   const key = 'mail-writing-v1:' + owner;
   section.innerHTML = `
+    <label class="settings-row">Формат текста
+      <select id="composePlainText"><option value="rich">Форматированный</option><option value="plain">Простой</option></select>
+    </label>
     <label class="settings-row">
       <span>Цитировать исходное письмо
         <small class="settings-help">Добавлять историю под ответом и ответом всем. При пересылке исходное письмо включается всегда.</small>
       </span>
       <input type="checkbox" id="composeIncludeQuote" checked>
-    </label>
-    <label class="settings-row">
-      <span>Обычный текст
-        <small class="settings-help">Скрыть панель форматирования и отправлять письма без HTML.</small>
-      </span>
-      <input type="checkbox" id="composePlainText">
     </label>
     <p class="settings-help">Эти настройки действуют в этом браузере для новых черновиков. Уже созданные сохраняют свой формат и цитирование.</p>
     <p class="settings-status" role="status"></p>`;
@@ -28,7 +25,7 @@
     try {
       const data = JSON.parse(localStorage.getItem(key) || '{}');
       quote.checked = data?.quote !== false;
-      plain.checked = data?.plain === true;
+      plain.value = data?.plain === true ? 'plain' : 'rich';
       status.textContent = '';
     } catch {
       status.textContent = 'Не удалось прочитать настройки написания в этом браузере.';
@@ -40,7 +37,7 @@
   });
   section.addEventListener('change', () => {
     try {
-      localStorage.setItem(key, JSON.stringify({quote: quote.checked, plain: plain.checked}));
+      localStorage.setItem(key, JSON.stringify({quote: quote.checked, plain: plain.value === 'plain'}));
       status.textContent = 'Сохранено в этом браузере.';
     } catch {
       status.textContent = 'Не удалось сохранить настройки. Они действуют до перезагрузки страницы.';
@@ -48,7 +45,7 @@
   });
   window.mailWritingPreferences = mode => {
     const options = {};
-    if (plain.checked) options.plain_text = true;
+    if (plain.value === 'plain') options.plain_text = true;
     if (!quote.checked && (mode === 'reply' || mode === 'reply_all')) options.include_quote = false;
     return options;
   };

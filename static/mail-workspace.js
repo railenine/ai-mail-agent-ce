@@ -21,8 +21,9 @@
     }
     return result;
   }
-  let agentFolders = [], agentFolder = null, editingFolder = null, previewTimer, previewRequest;
+  let agentFolders = [], agentFolder = null;
   let catalogByPath = new Map();
+  let provisionalCatalog = false;
   let readerAccountContext, representativeView, historyGeneration = 0;
   let explicitRead;
   let groupPageRequest;
@@ -102,14 +103,17 @@
     return dateFormat.format(localDate(value));
   }
 
-  async function loadJSON(path, options, {readConflict = false, readBusy = false, readForbidden = false} = {}) {
+  async function loadJSON(path, options, {readConflict = false, readBusy = false, readForbidden = false, readValidation = false} = {}) {
     const response = await fetch(path, options);
     if (!response.ok) {
       const error = Object.assign(new Error(`HTTP ${response.status}`), {status: response.status});
       if ((readConflict && response.status === 409) || (readBusy && response.status === 503) ||
-          (readForbidden && response.status === 403)) {
+          (readForbidden && response.status === 403) || (readValidation && response.status === 422)) {
         const payload = await response.json().catch(() => null);
         error.code = payload?.detail?.code;
+        if (readValidation && response.status === 422 && typeof payload?.detail === 'string') {
+          error.validation = payload.detail;
+        }
         if (error.code === 'read_sync_busy') error.retryAfter = response.headers.get('Retry-After');
       }
       if (response.status === 401 || response.status === 403 && error.code !== 'move_disabled') {
@@ -231,7 +235,7 @@
       });
   }
 
-  function updateUnreadBadge(parent, count, title = false) {
+  function updateUnreadBadge(parent, count) {
     let badge = parent.querySelector('.counter');
     if (!count) {
       badge?.remove();
@@ -243,9 +247,8 @@
       parent.append(badge);
     }
     if (badge.textContent !== String(count)) badge.textContent = String(count);
-    const label = title ? `Непрочитанных: ${count}` : `${count} непрочитанных`;
+    const label = `${count} непрочитанных`;
     if (badge.getAttribute('aria-label') !== label) badge.setAttribute('aria-label', label);
-    if (title && badge.title !== label) badge.title = label;
   }
 
   function paintCatalogUnread() {
@@ -253,12 +256,6 @@
     byId('serverFolderList').querySelectorAll('[data-server-folder]').forEach(button => {
       updateUnreadBadge(button, catalogItems[button.dataset.serverFolder]?.unread_total);
     });
-    paintFolderTitleUnread();
-  }
-
-  function paintFolderTitleUnread() {
-    const item = catalogByPath.get(serverFolder?.path);
-    updateUnreadBadge(byId('listTitle'), item && displayCount(item, unreadField(item)), true);
   }
 
   function clearCatalogUnread() {
@@ -351,6 +348,15 @@
       const previouslyReady = serverFolder && folderArchiveReady(serverFolder.path);
       archiveEnabled = Boolean(catalog.archive);
       updateArchiveBadge(catalog.archive);
+      // During a restart a persisted archive can lack all server metadata.
+      // Keep the last confirmed tree only on a same-account background refresh.
+      if (readerGeneration !== undefined && catalog.enabled && catalog.archive_provisional === true &&
+          !accountChanged && nextReaderAccount && !provisionalCatalog && catalogItems.length) {
+        moveCatalogAvailable = false;
+        note.textContent = 'Сверяем папки с сервером…';
+        return false;
+      }
+      provisionalCatalog = catalog.archive_provisional === true;
       const paths = new Set(catalog.folders.map(item => item.path));
       // Deferred LIST intentionally omits counts. Keep the last full result
       // only for exactly the same catalog and authenticated reader context.
@@ -451,6 +457,25 @@
     }
   }
 
+  function folderToggle(item, expanded, label) {
+    if (!item.has_children) return '';
+    const action = expanded ? 'Свернуть' : 'Развернуть';
+    return `<button class="folder-toggle" type="button" aria-expanded="${expanded}"
+      title="${action} подпапки" aria-label="${action} подпапки «${text(label)}»">${icon('chevron')}</button>`;
+  }
+  function folderMore(data, label) {
+    return `<button class="tree-more" type="button" ${data} aria-controls="treeFolderMenu" aria-expanded="false"
+      aria-label="Действия с папкой ${text(label)}" aria-haspopup="menu">${icon('more')}</button>`;
+  }
+  function folderRow(list, event) {
+    const row = event.target.closest('li.server-folder');
+    if (!row || row.parentElement !== list || event.target.closest('.tree-more')) return;
+    return row.querySelector('.folder');
+  }
+  function focusToggle(list, selector) {
+    list.querySelector(selector)?.closest('li')?.querySelector('.folder-toggle')?.focus({preventScroll:true});
+  }
+
   let serverFolderMarkup;
   function renderServerFolders() {
     const conflicts = catalogItems.filter(item => item.folder_conflict);
@@ -461,20 +486,20 @@
     const markup = catalogItems.map((item, index) => {
       if ((isInbox(item) && item !== serverInbox()) || hiddenByCollapse(item)) return '';
       const expanded = !collapsedFolders.has(item.path);
-      const chevron = item.has_children
-        ? `<span class="folder-chevron" aria-hidden="true">${icon('chevron')}</span>`
-        : '<span class="folder-chevron"></span>';
+      const archiveOnly = item.archive_only && (!provisionalCatalog || item.archive_move_target);
+      const glyph = archiveOnly ? 'archive' : Object.hasOwn(folderIcons, item.kind) ? folderIcons[item.kind] : (isInbox(item) ? 'inbox' : 'folder');
       return `
       <li class="server-folder" style="--depth:${item.depth}">
-        <button class="folder" type="button" data-server-folder="${index}"
-          aria-pressed="${serverFolder?.path === item.path}" ${item.has_children ? `aria-expanded="${expanded}"` : ''}
+        ${folderToggle(item, expanded, item.path)}
+        <button class="folder" type="button" data-server-folder="${index}" aria-pressed="${serverFolder?.path === item.path}"
           title="${text(item.path)}" ${item.selectable || item.has_children ? '' : 'disabled'}>
-           ${chevron}${icon(Object.hasOwn(folderIcons, item.kind) ? folderIcons[item.kind] : (isInbox(item) ? 'inbox' : 'folder'))}<bdi>${text(item.label)}${item.folder_conflict ? '<small class="folder-conflict">Совпадает с папкой IMAP</small>' : ''}</bdi>
+          ${icon(glyph)}<bdi>${text(item.label)}${item.folder_conflict ? '<small class="folder-conflict">Совпадает с папкой IMAP</small>' : ''}</bdi>
         </button>
-        <button class="tree-more" type="button" data-tree-path="${text(item.path)}" aria-label="Действия с папкой ${text(item.label)}" aria-haspopup="true">${icon('more')}</button>
+        ${folderMore(`data-tree-path="${text(item.path)}"`, item.path)}
       </li>`;
     }).join('');
     if (serverFolderMarkup !== markup) {
+      if (byId('serverFolderList').querySelector('.tree-more[aria-expanded=true]')) byId('treeFolderMenu').hidePopover();
       byId('serverFolderList').innerHTML = markup;
       serverFolderMarkup = markup;
     }
@@ -819,7 +844,7 @@
   }
 
   async function loadServerThreads(append = false, quiet = false, {
-    reset = false, notifyOrder = true, moveRefresh = false, readerGeneration, refreshRepresentative = false,
+    reset = false, notifyOrder = true, moveRefresh = false, readerGeneration, refreshRepresentative = false, returnTo,
   } = {}) {
     if (readerPageSuspended || needsAccountCatalog) return 'interrupted';
     if (append && moveListRequest && listRequest === moveListRequest) return 'interrupted';
@@ -881,7 +906,7 @@
           a.counts_context === b.counts_context && folderOrderMode(a) === folderOrderMode(b)
         : compatible(a, b);
       const offset = append ? previousCount : 0;
-      const keepOrder = append || ((quiet || reset || moveRefresh) &&
+      const keepOrder = append || ((quiet || reset || moveRefresh || returnTo) &&
         (liveOnly || !folderArchiveReady(path) || restorePrevious?.archived === true));
       let data = await read(offset, keepOrder ? restorePrevious?.order_mode : undefined);
       let segments = [{offset, data}];
@@ -899,8 +924,15 @@
         if (!isCurrent()) return 'interrupted';
         segments = [{offset: 0, data}];
       }
-      const restoreCount = moveRefresh ? moveRestoreCount(previous) : quiet || reset ? restorePrevious?.scanned ?? 0 : 0;
-      while (sameReadPage(restorePrevious, data) && data.has_more && data.scanned > 0 && data.scanned < restoreCount) {
+      const restoreCount = moveRefresh ? moveRestoreCount(previous)
+        : (quiet || reset || returnTo) ? restorePrevious?.scanned ?? 0 : 0;
+      // After a cold start, reuse only the previous window size. Rebuild all
+      // pages from offset zero, checking the new epoch between each pair.
+      const warmingArchive = () => !append && quiet && previous?.provisional && !provisionalCatalog &&
+        previous.archived && data.archived && previous.uid_validity === 0 && data.uid_validity > 0 &&
+        readerAccount && readerAccount === readerAccountContext;
+      while ((sameReadPage(restorePrevious, data) || warmingArchive()) &&
+          data.has_more && data.scanned > 0 && data.scanned < restoreCount) {
         const page = await read(data.scanned, folderOrderMode(data));
         if (!isCurrent()) return 'interrupted';
         if (!compatible(page, data)) {
@@ -1015,8 +1047,16 @@
         selected = priorUIDs && threads.find(t => t.id === openThread.id ||
           (!openThread.archiveAnchor && t.source.uids.split(',').some(uid => priorUIDs.has(uid))))?.id;
       }
+      // A cold archive has no IMAP epoch. Reopen from a fresh row only by an
+      // unambiguous archive ID, never by a UID or a cached message body.
+      if (!selected && warmingArchive() && readerAccount === openThread?.readerAccount && openThread.source?.path === path &&
+          !openThread.refreshBeforeOpen && positiveMailId(openThread.archiveAnchor)) {
+        const matches = threads.filter(row => row.archiveAnchor === openThread.archiveAnchor ||
+          row.localArchiveIds?.includes(openThread.archiveAnchor));
+        if (matches.length === 1) selected = matches[0].id;
+      }
       const scanned = (append ? previousCount : 0) + data.scanned;
-      serverPage = {path, q, liveOnly, filter: activeFilter, uid_validity: data.uid_validity, archived: data.archived,
+      serverPage = {path, q, liveOnly, provisional: provisionalCatalog, filter: activeFilter, uid_validity: data.uid_validity, archived: data.archived,
         groupingApplied: data.grouping_applied,
         account_key: data.account_key, counts_context: data.counts_context, order_mode: folderOrderMode(data), scanned,
         segments: append ? previous.segments.concat(segments) : segments};
@@ -1053,6 +1093,7 @@
       } else {
         detail = updateSelection();
       }
+      if (returnTo) byId('rows').scrollTop = returnTo.scroll;
       if (moveRefresh) byId('rows').scrollTop = listScroll ?? 0;
       hydrateFolderCounts(serverPage, segments, isCurrent);
       // An ordinary SSE list reconcile must not wait for history transport:
@@ -1150,7 +1191,7 @@
       renderList();
       return openLiveThread(thread, {quiet: quiet || Boolean(thread.messages)});
     }
-    if (agentFolder) return loadAgentThreads(append, quiet);
+    if (agentFolder) return loadAgentThreads(append, quiet, options);
     if (serverFolder) return loadServerThreads(append, quiet, options);
     cancelFolderCounts();
     listRequest?.abort();
@@ -1184,7 +1225,8 @@
       if (!favorites && filter === 'favorite') params.set('favorites_only', 'true');
       const data = await loadJSON(`${endpoint}?${params}`, {signal: request.signal});
       if (listRequest !== request) return;
-      while (quiet && data.has_more && data.threads.length && data.threads.length < listOffset) {
+      const restoreCount = quiet ? listOffset : options?.returnTo?.listOffset ?? 0;
+      while (data.has_more && data.threads.length && data.threads.length < restoreCount) {
         params.set('offset', data.threads.length);
         const page = await loadJSON(`${endpoint}?${params}`, {signal: request.signal});
         if (listRequest !== request) return;
@@ -1223,7 +1265,7 @@
       byId('agentNote').textContent = '';
       if (agentFolder) agentFolder = agentFolders.find(item => item.id === agentFolder.id) ?? null;
     } catch {
-      byId('agentNote').textContent = 'Не удалось загрузить папки агента.';
+      byId('agentNote').textContent = 'Не удалось загрузить папки по фильтру.';
     }
     renderAgentFolders();
   }
@@ -1235,11 +1277,12 @@
       if (item.parent_id == null) roots.push(item);
       else byId.get(item.parent_id)?.children.push(item);
     }
-    function walk(items, depth) {
+    function walk(items, depth, prefix = "") {
       for (const item of items) {
         item.depth = depth;
         item.has_children = item.children.length > 0;
-        walk(item.children, depth + 1);
+        item.path = prefix + item.name;
+        walk(item.children, depth + 1, item.path + ' / ');
         item.unread_total = item.unread + item.children.reduce((sum, child) => sum + child.unread_total, 0);
       }
     }
@@ -1257,24 +1300,28 @@
     return false;
   };
 
+  let agentFolderMarkup;
   function renderAgentFolders() {
     const tree = buildAgentTree();
-    byId('agentFolderList').innerHTML = tree.map(item => {
+    const markup = tree.map(item => {
       if (hiddenByAgentCollapse(item, tree)) return '';
       const expanded = !collapsedAgentFolders.has(item.id);
-      const chevron = item.has_children
-        ? `<span class="folder-chevron" aria-hidden="true">${icon('chevron')}</span>`
-        : '<span class="folder-chevron"></span>';
       const unread = item.unread_total;
       return `
       <li class="server-folder" style="--depth:${item.depth}">
-        <button class="folder" type="button" data-agent-folder="${item.id}"
-          aria-pressed="${agentFolder?.id === item.id}" ${item.has_children ? `aria-expanded="${expanded}"` : ''}>
-          ${chevron}${icon('folder')}<bdi>${text(item.name)}</bdi>${unread ? `<span class="counter" aria-label="${unread} непрочитанных">${unread}</span>` : ''}
+        ${folderToggle(item, expanded, item.name)}
+        <button class="folder" type="button" data-agent-folder="${item.id}" title="${text(item.path)}"
+          aria-pressed="${agentFolder?.id === item.id}">
+          ${icon('filter')}<bdi>${text(item.name)}</bdi>${unread ? `<span class="counter" aria-label="${unread} непрочитанных">${unread}</span>` : ''}
         </button>
-        <button class="tree-more" type="button" data-tree-agent="${item.id}" aria-label="Действия с папкой ${text(item.name)}" aria-haspopup="true">${icon('more')}</button>
+        ${folderMore(`data-tree-agent="${item.id}"`, item.name)}
       </li>`;
     }).join('');
+    if (agentFolderMarkup !== markup) {
+      if (byId('agentFolderList').querySelector('.tree-more[aria-expanded=true]')) byId('treeFolderMenu').hidePopover();
+      byId('agentFolderList').innerHTML = markup;
+      agentFolderMarkup = markup;
+    }
   }
 
   function selectFolderOfAgent(item) {
@@ -1293,7 +1340,7 @@
     return loadAgentThreads();
   }
 
-  async function loadAgentThreads(append = false, quiet = false) {
+  async function loadAgentThreads(append = false, quiet = false, {returnTo} = {}) {
     cancelFolderCounts();
     listRequest?.abort();
     const request = new AbortController();
@@ -1319,7 +1366,8 @@
       if (filter === 'favorite') params.set('favorites_only', 'true');
       const data = await loadJSON(`/api/workspace/agent-folders/${target.id}/threads?${params}`, {signal: request.signal});
       if (listRequest !== request) return;
-      while (quiet && data.has_more && data.threads.length && data.threads.length < loaded) {
+      const restoreCount = quiet ? loaded : returnTo?.listOffset ?? 0;
+      while (data.has_more && data.threads.length && data.threads.length < restoreCount) {
         params.set('offset', data.threads.length);
         const page = await loadJSON(`/api/workspace/agent-folders/${target.id}/threads?${params}`, {signal: request.signal});
         if (listRequest !== request) return;
@@ -1352,6 +1400,7 @@
         }
       }
       else updateSelection();
+      if (returnTo) byId('rows').scrollTop = returnTo.scroll;
     } catch (error) {
       if (listRequest !== request || error.name === 'AbortError') return;
       if (quiet) { byId('agentNote').textContent = 'Не удалось обновить список веток.'; return; }
@@ -1360,117 +1409,6 @@
     } finally {
       finishListPage(request);
     }
-  }
-
-  const ruleFields = [['sender', 'Отправитель'], ['recipient', 'Адресат'], ['subject', 'Тема'], ['text', 'Текст письма']];
-  const ruleOperators = [['contains', 'содержит'], ['equals', 'равно']];
-  const option = (list, value) => list.map(([id, label]) => `<option value="${id}"${id === value ? ' selected' : ''}>${label}</option>`).join('');
-
-  function addRuleRow(rule = {field: 'sender', operator: 'contains', value: ''}) {
-    const row = document.createElement('div');
-    row.className = 'rule';
-    row.innerHTML = `<select aria-label="Поле" data-rule="field">${option(ruleFields, rule.field)}</select>
-      <select aria-label="Условие" data-rule="operator">${option(ruleOperators, rule.operator)}</select>
-      <input aria-label="Значение" data-rule="value" maxlength="200" value="${text(rule.value)}">
-      <button class="button" type="button" data-remove-rule aria-label="Убрать условие">×</button>`;
-    byId('folderRules').append(row);
-  }
-
-  function readFolderForm() {
-    const filters = [...byId('folderRules').children].map(row => ({
-      field: row.querySelector('[data-rule="field"]').value,
-      operator: row.querySelector('[data-rule="operator"]').value,
-      value: row.querySelector('[data-rule="value"]').value.trim(),
-    })).filter(rule => rule.value);
-    const parentValue = byId('folderParent').value;
-    const parent_id = parentValue ? Number(parentValue) : null;
-    const flatten_threads = byId('folderFlattenThreads').checked;
-    return {name: byId('folderName').value.trim(), match: byId('folderMatch').value, parent_id, filters, flatten_threads, create_in_imap: false};
-  }
-
-  function schedulePreview() {
-    clearTimeout(previewTimer);
-    previewRequest?.abort();
-    const box = byId('folderPreview');
-    const body = readFolderForm();
-    if (!body.filters.length) { box.textContent = ''; return; }
-    box.textContent = 'Считаем…';
-    previewTimer = setTimeout(async () => {
-      const request = previewRequest = new AbortController();
-      try {
-        const data = await loadJSON('/api/workspace/agent-folders/preview', {
-          method: 'POST', headers: {'Content-Type': 'application/json'}, signal: request.signal,
-          body: JSON.stringify({match: body.match, filters: body.filters}),
-        });
-        box.textContent = `Найдено писем: ${data.messages}, веток: ${data.threads}`;
-      } catch (error) {
-        if (error.name !== 'AbortError') box.textContent = 'Не удалось посчитать.';
-      }
-    }, 300);
-  }
-
-  function openFolderForm(item = null, parentId = null) {
-    editingFolder = item;
-    byId('folderDialogTitle').textContent = item ? 'Изменить папку агента' : 'Новая папка агента';
-    byId('folderName').value = item?.name ?? '';
-    byId('folderMatch').value = item?.match ?? 'any';
-    byId('folderFlattenThreads').checked = item?.flatten_threads ?? false;
-
-    // Заполнить список родительских папок (исключить текущую и её потомков)
-    const parentSelect = byId('folderParent');
-    const tree = buildAgentTree();
-    const excluded = new Set();
-    if (item) {
-      excluded.add(item.id);
-      function collectDescendants(id) {
-        for (const child of tree.filter(f => f.parent_id === id)) {
-          excluded.add(child.id);
-          collectDescendants(child.id);
-        }
-      }
-      collectDescendants(item.id);
-    }
-    const indent = depth => '\u00A0\u00A0'.repeat(depth);
-    parentSelect.innerHTML = `<option value="">Нет (корневая папка)</option>` + tree
-      .filter(f => !excluded.has(f.id))
-      .map(f => `<option value="${f.id}"${f.id === (item?.parent_id ?? parentId) ? ' selected' : ''}>${indent(f.depth)}${text(f.name)}</option>`)
-      .join('');
-
-    byId('folderRules').replaceChildren();
-    for (const rule of item?.filters ?? [undefined]) addRuleRow(rule);
-    byId('deleteFolder').hidden = !item;
-    byId('folderPreview').textContent = '';
-    byId('folderDialog').showModal();
-    schedulePreview();
-  }
-
-  async function saveFolder(event) {
-    event.preventDefault();
-    const body = readFolderForm();
-    if (!body.filters.length) { byId('folderPreview').textContent = 'Добавь хотя бы одно условие.'; return; }
-    const url = '/api/workspace/agent-folders' + (editingFolder ? `/${editingFolder.id}` : '');
-    const response = await fetch(url, {
-      method: editingFolder ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      byId('folderPreview').textContent = response.status === 409 ? 'Папка с таким названием уже есть.' : 'Не удалось сохранить папку.';
-      return;
-    }
-    const saved = await response.json();
-    byId('folderDialog').close();
-    await loadAgentFolders();
-    showPane('list');
-    selectFolderOfAgent(agentFolders.find(item => item.id === saved.id));
-  }
-
-  async function removeFolder() {
-    if (!editingFolder || !confirm(`Удалить папку «${editingFolder.name}»? Письма останутся в архиве.`)) return;
-    const response = await fetch(`/api/workspace/agent-folders/${editingFolder.id}`, {method: 'DELETE'});
-    if (!response.ok) { byId('folderPreview').textContent = 'Не удалось удалить папку.'; return; }
-    byId('folderDialog').close();
-    const wasOpen = agentFolder?.id === editingFolder.id;
-    await loadAgentFolders();
-    if (wasOpen) selectAgentFolder('inbox');
   }
 
   function validThreadSubject(subject) {
@@ -1527,6 +1465,45 @@
     };
   }
 
+  // A list/search hit already identifies one physical message. Fetch it without
+  // waiting for cross-folder grouping, MIME conversion and the rest of the bodies.
+  async function loadPriorityLetter(thread, request, isCurrent) {
+    const {source, agentSource, searchHit:hit} = thread;
+    const live = request.liveOnly;
+    const id = agentSource?.anchorId ?? thread.archiveAnchor;
+    if (live ? !hit?.uid : !positiveMailId(id)) return;
+    const params = live ? {path:hit.folder, uid_validity:hit.uid_validity, uid:hit.uid}
+      : {email_id:id, ...(source?.path && {path:source.path})};
+    const controller = request.priority = new AbortController();
+    try {
+      const data = await loadJSON('/api/workspace/search/message?' + new URLSearchParams(params),
+        {signal:controller.signal, cache:'no-store', priority:'high'});
+      if (!isCurrent() || controller.signal.aborted || thread.messages ||
+          explicitRead?.thread !== thread || !canViewMail() || data.messages?.length !== 1) return;
+      const item = data.messages[0], observed = item.observed_location;
+      if (live ? observed?.folder !== hit.folder || observed.uid_validity !== hit.uid_validity ||
+          observed.uid !== hit.uid || item.folder !== hit.folder || item.uid !== hit.uid || !item.read_binding :
+          item.archive_id !== id || (source?.path && item.folder !== source.path)) return;
+      if (item.body_binding || typeof item.body_text !== 'string') return;
+      // In an unread-only folder the latest anchor might itself be read.
+      // Let the history resolve the intended unread sibling in that case.
+      if (filter === 'unread' && serverFolder && !item.unread && !hit) return;
+      const message = detailMessage(item, source, true);
+      message.folderAnchor = true;
+      if (live) message.bodyHydrated = true;
+      if (hit && thread.searchReceipt === operationKey(thread, message)) message.unread = false;
+      promoteMailImageBlock(message);
+      request.letter = message;
+      thread.messages = [message];
+      thread.loadingHistory = true;
+      finishReaderBody(thread, 'Письмо загружено.');
+      renderReader();
+    } catch (error) {
+      // The full conversation remains the fallback if the fast path is unavailable.
+      if (isCurrent() && [401,403].includes(error.status)) invalidateCatalogAccount('Нет доступа к письмам.');
+    }
+  }
+
   async function openLiveThread(thread, {quiet = false, forceHistory = false, readerGeneration, forceDetail = false} = {}) {
     if (representativeView && representativeView.thread !== thread) stopRepresentative();
     if (!thread) { if (!quiet) renderReader(); return; }
@@ -1566,16 +1543,25 @@
         pending.moveAccount === moveAccount && pending.pageOrder === pageOrder &&
         (!pending.viewing || pending.viewing === mailViewing)) return;
     pending?.controller.abort();
-    if (thread.messages && !refreshDetail && (!revision || revision === thread.detailArchiveRevision) &&
+    if (thread.messages && !thread.loadingHistory && !refreshDetail && (!revision || revision === thread.detailArchiveRevision) &&
         (!source || (thread.detailArchived === archived && thread.detailLiveOnly === liveOnly &&
         !(moveAccount && (quiet || thread.detailMoveAccount !== moveAccount))))) {
       thread.detailRequest = undefined;
+      // Resume an interrupted continuation only for the reselected list entry.
+      if (!quiet && thread.groupPage?.cursor && !thread.groupPage.error) void loadGroupPage();
       return;
     }
     const request = {archived, liveOnly, revision, moveAccount, pageOrder, markWrites: new Map(), viewing: refreshDetail ? mailViewing : undefined,
       controller: new AbortController()};
     if (refreshDetail) cancelMailBodyRequests(true);
     thread.detailRequest = request;
+    request.readStamp = readRevision;
+    if (thread.loadingHistory && thread.messages?.length === 1) {
+      request.letter = thread.messages[0];
+      thread.loadingHistory = true;
+      renderReader({keepScroll:true});
+    }
+    request.controller.signal.addEventListener('abort', () => request.priority?.abort(), {once:true});
     thread.detailMoveAccount = undefined;
     syncMoveRows();
     if (!thread.messages && current() === thread) beginReaderBody(thread);
@@ -1584,6 +1570,10 @@
       (!source || thread.searchHit || thread.globalFavorite || folderReadLiveOnly(source.path) === liveOnly) &&
        (!refreshDetail || request.viewing === mailViewing);
     try {
+      if (!single && !thread.messages && !thread.legacyKey && explicitRead?.thread === thread &&
+          (thread.searchHit || thread.linked || thread.messageCount > 1 || thread.messageCountPartial)) {
+        void loadPriorityLetter(thread, request, isCurrent);
+      }
       const grouped = single || source || agentSource || thread.linked;
       const params = source && new URLSearchParams(source);
       const detailUrl = single ? null : agentSource
@@ -1603,6 +1593,7 @@
         : `/api/workspace/threads/${encodeURIComponent(thread.legacyKey ?? thread.id)}?archived=${archived}`,
          {signal: request.controller.signal, cache: single || source || refreshDetail ? 'no-store' : 'default'});
       if (!isCurrent()) return;
+      request.priority?.abort();
       const messages = grouped ? data.messages : data;
       if (single && (!Array.isArray(messages) || messages.length !== 1 ||
           (!liveOnly && source?.path && messages[0].folder !== source.path))) {
@@ -1628,9 +1619,23 @@
               thread.searchReceipt === operationKey(thread, message)) message.unread = false;
         } else if (thread.archiveAnchor) message.folderAnchor = thread.archiveAnchor === message.archiveId;
         else if (thread.unreadUid) message.folderAnchor = item.folder === source.path && item.uid === thread.unreadUid;
+        if (request.letter) {
+          const key = operationKey(thread, message);
+          if (key === operationKey(thread, request.letter) &&
+              (pendingReads.get(key)?.optimistic || savedReads.get(key) > request.readStamp)) message.unread = false;
+        }
         return message;
       });
       if (thread.searchHit && !next.some(message => message.folderAnchor)) throw Object.assign(new Error(), {status: 404});
+      // A detached or multiply filed archive copy can have a different first
+      // mailbox alias in history. Its archive ID remains authoritative.
+      if (request.letter && !next.some(message => liveOnly
+        ? readIdentity(message) === readIdentity(request.letter)
+        : message.archiveId === request.letter.archiveId)) {
+        throw Object.assign(new Error('Selection changed'), {status:409});
+      }
+      const hadPriority = Boolean(thread.loadingHistory);
+      thread.loadingHistory = false;
       next.forEach(promoteMailImageBlock);
       thread.groupPage = detailUrl && (data.page_order || data.next_cursor) ? {
         cursor:data.next_cursor, total:data.message_count, order:pageOrder, url:detailUrl,
@@ -1664,10 +1669,23 @@
       } else if (source && !archived && !thread.searchHit) {
         completeAttachmentList(thread, data);
       }
-      renderReader({keepScroll: quiet});
+      renderReader({keepScroll: quiet || hadPriority, keepAnchor: hadPriority});
+      if (thread.groupPage?.cursor) void loadGroupPage();
       finishReaderBody(thread, messages.length ? 'Письмо загружено.' : 'В этой переписке нет писем.');
     } catch (error) {
-      if (isCurrent() && thread.searchHit && [401, 403].includes(error.status)) {
+      if (isCurrent() && thread.loadingHistory &&
+          (!error.status || error.status >= 500 || error.status === 429)) {
+        // Keep the already verified body available through a transient history failure.
+        thread.loadingHistory = 'retry';
+        renderReader({keepScroll:true});
+        return 'failed';
+      }
+      if (isCurrent() && thread.loadingHistory) {
+        thread.loadingHistory = false;
+        thread.messages = null;
+        mailViewing = undefined;
+      }
+      if (isCurrent() && (thread.searchHit || request.letter) && [401, 403].includes(error.status)) {
         invalidateCatalogAccount('Нет доступа к письмам.');
         return 'failed';
       }
@@ -1689,6 +1707,7 @@
       }
       return 'failed';
     } finally {
+      request.priority?.abort();
       if (thread.detailRequest === request) {
         thread.detailRequest = undefined;
         syncMailBodyCards();
@@ -2291,7 +2310,7 @@
     renderServerFolders();
     renderAgentFolders();
     showPane('list');
-    void loadThreads();
+    void loadThreads(false, false, {returnTo: origin});
   }
 
   function startSearch(immediate = false) {
@@ -2299,7 +2318,9 @@
     const q = byId('search').value.trim();
     if (!q) { closeSearch(); return; }
     if (!mailSearch) {
-      mailSearch = {origin: {folder, serverFolder, agentFolder, filter, selected, name: folderName(),
+      // Preserve list position without retaining any message bodies or stale rows.
+      const scroll = byId('rows').scrollTop;
+      mailSearch = {origin: {folder, serverFolder, agentFolder, filter, selected, scroll, listOffset, name: folderName(),
         source: currentReadSource() === 'server' ? 'imap' : 'archive'}};
       leaveArchiveTrash();
       stopRepresentative();
@@ -2383,6 +2404,7 @@
     resetSearchRequest(thread);
     mailViewing = undefined;
     thread.messages = thread.groupPage = null;
+    thread.loadingHistory = false;
     thread.detailThreadSubject = thread.detailArchiveRevision = undefined;
     thread.partial = false;
     thread.subject = thread.searchHit.subject || 'Без темы';
@@ -2488,13 +2510,25 @@
     rows.insertAdjacentHTML('beforeend', '<div class="list-more" role="status">Загружаем…</div>');
   }
 
+  // The compact design shows the number alone. Keep the inflected label
+  // available for screen readers and for the classic layout.
+  function setListTotal(number, label = plural(number).split(' ')[1]) {
+    const count = document.createElement('span');
+    count.dataset.countNumber = '';
+    count.textContent = number;
+    const unit = document.createElement('span');
+    unit.dataset.countLabel = '';
+    unit.textContent = ' ' + label;
+    byId('threadTotal').replaceChildren(count, unit);
+  }
+
   function renderSearchResults() {
     const {params, status, cursor, partial, origin} = mailSearch;
     renderFolderTitle();
     const matches = threads.filter(t => (filter !== 'unread' || t.searchHit.unread !== false || readFeedback(t)) &&
       (filter !== 'favorite' || t.searchHit.is_favorite !== false));
     byId('threadTotal').hidden = !matches.length;
-    byId('threadTotal').textContent = plural(matches.length);
+    setListTotal(matches.length);
     byId('threadTotal').title = 'Писем в загруженных результатах';
     const scopeLabel = {folder: origin.name, archive: 'Весь архив', imap: 'Сервер (IMAP)'}[params.scope];
     const error = ['error', 'offline', 'expired', 'signed-out'].includes(status);
@@ -2602,7 +2636,6 @@
     byId('openGroupedArchive').hidden = !showArchiveRules || !folderArchiveReady(serverFolder.path) || liveFolders.has(serverFolder.path);
     const label = folderName();
     if (title.firstChild?.nodeType !== Node.TEXT_NODE || title.firstChild.data !== label) title.textContent = label;
-    paintFolderTitleUnread();
   }
 
   function threadMarks(item) {
@@ -2720,7 +2753,7 @@
     const total = byId('threadTotal');
     total.hidden = !items.length;
     if (items.length) {
-      total.textContent = `${items.length} ${{one: 'ветка', few: 'ветки'}[pluralRules.select(items.length)] || 'веток'}`;
+      setListTotal(items.length, {one: 'ветка', few: 'ветки'}[pluralRules.select(items.length)] || 'веток');
       total.title = hasMore ? 'Ветки в загруженной части списка' : 'Ветки в списке';
     }
     renderFolderTitle();
@@ -2960,6 +2993,125 @@
   // Keep the approved iframe in the same document position, even while
   // zooming. Moving it to a dialog would repeat the external request.
   let activePhoto;
+  // Scale the already decoded image in place. Never reload or move a consented iframe.
+  function photoControls(view, media, tools, zoom, dismiss, follow, events) {
+    const fit = document.createElement('button');
+    fit.type = 'button';
+    fit.textContent = 'Вписать';
+    const scale = document.createElement('output');
+    scale.setAttribute('aria-label','Масштаб');
+    const minus = document.createElement('button');
+    minus.type = 'button';
+    minus.setAttribute('aria-label','Уменьшить');
+    minus.textContent = '−';
+    zoom.setAttribute('aria-label','Увеличить');
+    zoom.textContent = '+';
+    dismiss.textContent = '×';
+    zoom.before(fit, scale, minus);
+    const footer = document.createElement('span');
+    footer.className = 'photo-nav';
+    const directions = {
+      ArrowLeft: ['←','влево',1,0], ArrowUp: ['↑','вверх',0,1],
+      ArrowDown: ['↓','вниз',0,-1], ArrowRight: ['→','вправо',-1,0],
+    };
+    for (const [arrow,label] of Object.values(directions)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('aria-label','Сдвинуть '+label);
+      button.textContent = arrow;
+      footer.append(button);
+    }
+    const arrows = [...footer.children];
+    if (follow) footer.append(follow);
+    view.append(footer);
+    view.classList.add('photo-plus');
+    let factor = 1, x = 0, y = 0, ignoreTap = false;
+    const clamp = (n, extent) => Math.max(-extent, Math.min(n, extent));
+    const pointers = new Map();
+    function draw() {
+      const width = view.clientWidth, height = view.clientHeight - tools.offsetHeight - footer.offsetHeight;
+      const [w,h] = media.naturalWidth ? [media.naturalWidth, media.naturalHeight] :
+        media.style.aspectRatio.split('/').map(Number);
+      const ratio = w && h ? w/h : width/height;
+      const dx = Math.max(0, (Math.min(width, height*ratio)*factor-width)/2);
+      const dy = Math.max(0, (Math.min(height, width/ratio)*factor-height)/2);
+      x = clamp(x, dx);
+      y = clamp(y, dy);
+      media.style.transform = 'translate('+x+'px,'+y+'px) scale('+factor+')';
+      const percent = Math.round(factor*100)+'%';
+      if (scale.value !== percent) scale.value = percent;
+      zoom.setAttribute('aria-pressed',String(factor>1));
+      for (const [i, button] of arrows.entries()) {
+        button.setAttribute('aria-disabled',String([x>=dx,y>=dy,y<=-dy,x<=-dx][i]));
+      }
+      minus.setAttribute('aria-disabled',String(factor===1));
+      zoom.setAttribute('aria-disabled',String(factor===8));
+    }
+    function resize(next, from = {x:0,y:0}, to = from) {
+      const value = Math.max(1, Math.min(8, next));
+      x = to.x - (from.x-x)*value/factor;
+      y = to.y - (from.y-y)*value/factor;
+      factor = value;
+      draw();
+    }
+    function command(target) {
+      if (target === fit) resize(1);
+      else if (target === zoom) resize(factor*1.5);
+      else if (target === minus) resize(factor/1.5);
+      else if (arrows.includes(target)) {
+        const [,,sx,sy] = Object.values(directions)[arrows.indexOf(target)];
+        x += 64*sx;
+        y += 64*sy;
+        draw();
+      } else if (target === view || target === media) {
+        if (!ignoreTap) resize(factor>1 ? 1 : 2);
+      }
+    }
+    const position = e => ({x:e.clientX-view.clientWidth/2, y:e.clientY-tools.offsetHeight-media.clientHeight/2});
+    const gesture = () => {
+      const [a,b] = pointers.values();
+      return b ? {center:{x:(a.x+b.x)/2,y:(a.y+b.y)/2}, distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))}
+        : {center:a,distance:1};
+    };
+    let start;
+    view.addEventListener('pointerdown', e => {
+      if (e.button!==0 || pointers.size>=2 || (e.target!==view && e.target!==media)) return;
+      view.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId,position(e));
+      ignoreTap = pointers.size>1;
+      start = position(e);
+    }, events);
+    view.addEventListener('pointermove', e => {
+      if (!pointers.has(e.pointerId)) return;
+      const before = gesture(), point = position(e);
+      if (Math.hypot(start.x-point.x,start.y-point.y)>4) ignoreTap=true;
+      pointers.set(e.pointerId,point);
+      const after = gesture();
+      resize(factor*after.distance/before.distance,before.center,after.center);
+    }, events);
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+      view.addEventListener(type, e => pointers.delete(e.pointerId), events);
+    }
+    view.addEventListener('wheel', e => {
+      e.preventDefault();
+      resize(factor*Math.exp(-clamp(e.deltaY,160)*0.004),position(e));
+    }, {...events,passive:false});
+    view.addEventListener('keydown', e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = ({'+':zoom,'=':zoom,'-':minus,'0':fit})[e.key] || arrows[Object.keys(directions).indexOf(e.key)];
+      if (target) { e.preventDefault(); e.stopPropagation(); command(target); }
+    }, events);
+    const observer = new ResizeObserver(draw);
+    observer.observe(media);
+    draw();
+    return {command, close() {
+      observer.disconnect();
+      media.style.removeProperty('transform');
+      view.classList.remove('photo-plus');
+      footer.remove();
+    }};
+  }
+
   function mailPhoto(media, title) {
     const host = document.createElement('span');
     host.className = 'mail-photo';
@@ -2991,13 +3143,16 @@
         follow.title = link.href;
         tools.prepend(follow);
       }
-      const buttons = [...tools.children];
+      const actions = new AbortController();
+      let enhanced;
       const label = document.createElement('bdi');
       label.textContent = title;
       tools.prepend(label);
       const close = () => {
         if (activePhoto?.host !== host) return;
         activePhoto = undefined;
+        actions.abort();
+        enhanced?.close();
         if (view.hidePopover && view.matches(':popover-open')) view.hidePopover();
         view.removeAttribute('popover');
         view.removeAttribute('role');
@@ -3014,6 +3169,7 @@
       const keydown = event => {
         if (event.key === 'Escape') close();
         else if (event.key === 'Tab') {
+          const buttons = [...view.querySelectorAll('button')];
           const index = buttons.indexOf(document.activeElement);
           buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
         }
@@ -3025,6 +3181,7 @@
         event.preventDefault();
         if (event.target === dismiss) close();
         else if (event.target === follow) link.click();
+        else if (enhanced) enhanced.command(event.target);
         else if (event.target === zoom || event.target === media || event.target === view) {
           const large = view.classList.toggle('magnified');
           zoom.setAttribute('aria-pressed', String(large));
@@ -3046,6 +3203,9 @@
       if (view.showPopover) {
         view.popover = 'manual';
         view.showPopover();
+      }
+      if (document.documentElement.dataset.design === 'next') {
+        enhanced = photoControls(view, media, tools, zoom, dismiss, follow, {signal:actions.signal});
       }
       dismiss.focus({preventScroll:true});
     });
@@ -3173,6 +3333,173 @@
     return bindings;
   }
 
+  function attachmentTile(anchor, name) {
+    if (!/\.(?:png|jpe?g|gif|webp|txt|csv|xlsx)$/i.test(name)) return anchor;
+    const label = text(name);
+    return '<span class="file-preview-tile">'+anchor+
+      '<button type="button" data-preview-file="'+label+'" aria-haspopup="dialog" aria-label="Предпросмотр: '+label+'">Просмотр</button></span>';
+  }
+
+  async function previewBytes(href, maxMiB, signal) {
+    const response = await fetch(href, {signal, mode:'same-origin', credentials:'same-origin', cache:'no-store', redirect:'error'});
+    if (response.status === 401 || response.status === 403) {
+      mailAssistant.clear();
+      location.reload();
+      throw Error('Требуется вход.');
+    }
+    const limit = maxMiB * 1024 * 1024;
+    if (!response.ok || !response.body || /^(?:text\/html|application\/(?:xhtml\+xml|xml)|image\/svg\+xml)\b/i.test(response.headers.get('Content-Type') || '')) {
+      await response.body?.cancel();
+      throw Error('Attachment not available');
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let length = 0;
+    try {
+      if (Number(response.headers.get('Content-Length')) > limit) return null;
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > limit) return null;
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk,offset); offset += chunk.byteLength; }
+    return bytes;
+  }
+
+  function previewRaster(bytes, filename) {
+    const starts = (...signature) => signature.every((n,i) => bytes[i]===n);
+    const type = starts(137,80,78,71,13,10,26,10) ? 'image/png' :
+      starts(255,216,255) ? 'image/jpeg' :
+      starts(71,73,70,56,55,97) || starts(71,73,70,56,57,97) ? 'image/gif' :
+      starts(82,73,70,70) && String.fromCharCode(...bytes.subarray(8,12))==='WEBP' ? 'image/webp' : '';
+    if (!type) throw Error('Unsupported raster');
+    return new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('error', reject);
+      reader.addEventListener('load', () => {
+        const img = document.createElement('img');
+        img.alt = filename;
+        img.addEventListener('error', reject);
+        img.addEventListener('load', () => resolve(img));
+        img.src = reader.result;
+      });
+      reader.readAsDataURL(new Blob([bytes],{type}));
+    });
+  }
+
+  function previewText(bytes) {
+    const pre = document.createElement('pre');
+    const encoding = bytes[0]===255 && bytes[1]===254 ? 'utf-16le' :
+      bytes[0]===254 && bytes[1]===255 ? 'utf-16be' : 'utf-8';
+    let value;
+    try { value = new TextDecoder(encoding,{fatal:true}).decode(bytes); }
+    catch { value = new TextDecoder('windows-1251').decode(bytes); }
+    if (value.includes('\0')) throw Error('Binary content');
+    pre.textContent = value || 'Пустой файл';
+    return pre;
+  }
+
+  function showFilePreview(trigger) {
+    if (document.documentElement.dataset.design!=='next' || (!inArchiveTrash() && !canViewMail())) return;
+    const name = trigger.dataset.previewFile;
+    const link = trigger.previousElementSibling;
+    if (!link?.matches('a.attachment') || !/\.(?:png|jpe?g|gif|webp|txt|csv|xlsx)$/i.test(name)) return;
+    const liveIndex = link.dataset.liveAttachment;
+    const card = trigger.closest('details.message');
+    if (!card?.open) return;
+    const state = liveIndex === undefined ? null : attachmentState(messageForCard(card));
+    const workbook = /\.xlsx$/i.test(name);
+    const plain = /\.(?:txt|csv)$/i.test(name);
+    const maxMiB = workbook ? 8 : plain ? 1 : 12;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'filePreviewDialog';
+    dialog.setAttribute('aria-labelledby','filePreviewName');
+    dialog.innerHTML = '<header><strong id="filePreviewName" dir="auto"></strong>'+
+      '<button type="button" class="close" autofocus aria-label="Закрыть просмотр">×</button></header>'+
+      '<div class="file-preview-body" tabindex="0"></div>'+
+      '<footer><span role="status"></span><button type="button" class="button" data-file-retry hidden>Повторить</button>'+
+      '<span class="file-preview-zoom" hidden><button type="button" data-file-zoom="out" aria-label="Уменьшить">−</button>'+
+      '<output aria-label="Масштаб"></output><button type="button" data-file-zoom="in" aria-label="Увеличить">+</button>'+
+      '<button type="button" data-file-zoom="fit">Вписать</button></span></footer>';
+    dialog.querySelector('strong').textContent = name;
+    const body = dialog.querySelector('.file-preview-body');
+    const message = dialog.querySelector('[role=status]');
+    const retry = dialog.querySelector('[data-file-retry]');
+    const zoom = dialog.querySelector('.file-preview-zoom');
+    const controller = new AbortController();
+    const {signal} = controller;
+    const source = () => state?.card?.querySelector('a[data-live-attachment="'+liveIndex+'"]') || link;
+    dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('keydown', event => event.stopPropagation());
+    dialog.addEventListener('close', () => {
+      controller.abort();
+      dialog.remove();
+      if (dialog.childElementCount) source().nextElementSibling?.focus({preventScroll:true});
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    async function load() {
+      retry.hidden = true;
+      message.textContent = 'Загружаем вложение…';
+      try {
+        const anchor = source();
+        if (!anchor.isConnected || !anchor.closest('details.message')?.open ||
+            anchor.nextElementSibling?.dataset.previewFile !== name) throw Error('Attachment changed');
+        const href = liveIndex === undefined ? anchor.getAttribute('href') : await openLiveAttachment(null,anchor,true);
+        if (!dialog.open) return;
+        if (!href || !(liveIndex === undefined ?
+            /^\/api\/workspace\/archive\/(?:trash\/)?\d+\/attachments\/\d+\?original_sha256=[a-f0-9]{64}$/.test(href) :
+            href.startsWith(liveAttachmentPath+'/'))) throw Error('Invalid attachment URL');
+        const bytes = await previewBytes(href,maxMiB,signal);
+        if (!dialog.open) return;
+        if (!bytes) {
+          message.textContent = 'Для просмотра доступно до '+maxMiB+' МБ. Скачайте файл из письма.';
+          return;
+        }
+        let content;
+        if (workbook) {
+          const {renderWorkbookPreview} = await import('/static/mail-workbook.js?v=1');
+          content = await renderWorkbookPreview(bytes.buffer);
+        } else content = plain ? previewText(bytes) : await previewRaster(bytes,name);
+        if (!dialog.open) return;
+        body.replaceChildren(content);
+        message.textContent = '';
+        if (!plain && !workbook) {
+          let factor = 1;
+          const apply = () => {
+            content.style.width = content.style.height = factor*100+'%';
+            zoom.querySelector('output').value = Math.round(factor*100)+'%';
+            zoom.querySelector('[data-file-zoom=out]').disabled = factor===1;
+            zoom.querySelector('[data-file-zoom=in]').disabled = factor===8;
+            body.scrollTo((body.scrollWidth-body.clientWidth)/2,(body.scrollHeight-body.clientHeight)/2);
+          };
+          zoom.hidden = false;
+          zoom.addEventListener('click', event => {
+            const action = event.target.dataset.fileZoom;
+            if (!action) return;
+            factor = action==='fit' ? 1 : Math.max(1,Math.min(8, factor*(action==='in'?2:0.5)));
+            apply();
+          });
+          apply();
+        }
+      } catch {
+        if (!dialog.open) return;
+        message.textContent = 'Не удалось открыть вложение. Попробуйте ещё раз или скачайте файл из письма.';
+        retry.hidden = false;
+      }
+    }
+    retry.addEventListener('click', load);
+    void load();
+  }
+
+
   function renderLetterMeta(m) {
     const manifestBinding = m.attachmentManifestBinding;
     const state = attachmentState(m);
@@ -3203,7 +3530,7 @@
         ? `/api/workspace/archive/${m.trashed ? 'trash/' : ''}${m.attachmentEmailId}/attachments/${index}?original_sha256=${part.original_sha256}` : '';
       const reason = unavailable.get(index);
       return href
-        ? `<a class="attachment" href="${href}"${binding ? ` data-live-attachment="${index}"` : ''} aria-label="Открыть вложение: ${label}">${contents}</a>`
+        ? attachmentTile(`<a class="attachment" href="${href}"${binding ? ` data-live-attachment="${index}"` : ''} aria-label="Открыть вложение: ${label}">${contents}</a>`, name)
         : `<div class="attachment">${contents}${reason ? ` <small>${reason}</small>` : ''}</div>`;
     }).join('');
     const manifestControl = state && m.truncated && validAttachmentBinding(manifestBinding) && !manifest
@@ -3252,7 +3579,7 @@
     }
   }
 
-  async function loadGroupPage() {
+  async function loadGroupPage(continuing = false) {
     const thread = current(), page = thread?.groupPage;
     if (!page?.cursor || groupPageRequest) return;
     if (page.expired) {
@@ -3263,7 +3590,9 @@
     }
     const request = groupPageRequest = {thread, controller:new AbortController()};
     page.error = '';
-    renderReader({keepScroll:true});
+    // A continuation already has its progress indicator from the preceding
+    // render. Don't re-render every existing card twice for each page.
+    if (!continuing) renderReader({keepScroll:true});
     const active = () => current() === thread && thread.groupPage === page && readerOrder === page.order && !request.controller.signal.aborted;
     try {
       const url = new URL(page.url, location.origin);
@@ -3271,6 +3600,7 @@
       const data = await loadJSON(url.pathname + url.search, {cache:'no-store',signal:request.controller.signal});
       if (!active()) return;
       const ids = new Set(thread.messages.map(message => message.archiveId));
+      const priorSize = ids.size;
       const merged = [...thread.messages];
       for (const item of data.messages) {
         if (ids.has(item.archive_id)) continue;
@@ -3278,6 +3608,9 @@
         promoteMailImageBlock(message);
         merged.push(message);
         ids.add(message.archiveId);
+      }
+      if (data.next_cursor && (data.next_cursor === page.cursor || ids.size === priorSize)) {
+        throw Object.assign(new Error('History cursor did not advance'), {status:409});
       }
       thread.messages = merged.sort(compareGroupMessages);
       page.cursor = data.next_cursor;
@@ -3287,8 +3620,12 @@
       page.expired = [404,409].includes(error.status);
       page.error = page.expired ? 'Состав ветки изменился.' : 'Не удалось загрузить продолжение.';
     } finally {
+      const more = active() && page.cursor && !page.error;
       if (groupPageRequest === request) groupPageRequest = undefined;
-      if (active()) renderReader({keepScroll:true});
+      if (active()) {
+        if (more) void loadGroupPage(true);
+        renderReader({keepScroll:true, keepAnchor:true});
+      }
     }
   }
 
@@ -3297,7 +3634,7 @@
       return thread.searchOpening === 'message-thread' && thread.messages?.length
         ? `<button type="button" class="button search-open-thread" data-action="open-search-thread">${icon('thread')}Открыть ветку</button>` : '';
     }
-    const showOrder = (thread?.messages?.length ?? thread?.messageCount) > 1 || (fast && (!fast.history || fast.history.partial));
+    const showOrder = (thread?.loadingHistory ? thread.messageCount : thread?.messages?.length ?? thread?.messageCount) > 1 || (fast && (!fast.history || fast.history.partial));
     return showOrder ? `<span class="reader-sort">${icon('order')}<select class="reader-order" aria-label="Порядок писем в переписке">
       <option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option></select>${icon('chevron')}</span>` : '';
   }
@@ -3472,8 +3809,8 @@
 
   function assistantLauncher(thread) {
     return assistantGroup(thread) ? `<button class="button assistant-launcher" type="button" data-action="hermes"
-      aria-haspopup="dialog" aria-controls="mailAssistant" aria-expanded="false"><img src="/static/ai-mark.svg" width="22" height="22" alt="">
-      <span>AI-помощник</span></button>` : '';
+      aria-haspopup="dialog" aria-label="Hermes по этой ветке" title="Спросить Hermes по этой ветке" aria-controls="mailAssistant" aria-expanded="false"><img src="/static/ai-mark.svg" width="22" height="22" alt="">
+      <span>Hermes</span></button>` : '';
   }
 
   async function openRelated(result, proposal) {
@@ -3526,6 +3863,7 @@
     }
     return {
       id, thread, threadKey, group, trigger, revealSource, openRelated,
+      senderLabel: [message.sender, message.date].filter(Boolean).join(' · '),
       subject: thread.detailThreadSubject || thread.subject,
       label: [message.subject || thread.subject, message.sender, message.date].filter(Boolean).join(' · '),
       refreshMessage(sourceId) {
@@ -3591,11 +3929,23 @@
     control.setAttribute('aria-disabled', String(Boolean(pending)));
   }
 
+  // Split only an unambiguous display name and mailbox. Keep raw addresses as supplied.
+  function displayContact(value, recipient = false) {
+    const parts = typeof value === 'string' && /^([^<>]+?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(value);
+    if (!parts || !parts[1].trim() || parts[1].trim() === parts[2]) {
+      return recipient ? `<span class="address-chip">${text(value)}</span>` : text(value);
+    }
+    const label = `${text(parts[1])} <span class="contact-mailbox">&lt;${text(parts[2])}&gt;</span>`;
+    if (!recipient) return label;
+    return `<button type="button" class="address-chip" data-contact aria-expanded="false"
+      title="${text(parts[2])}" aria-label="${text(value)}">${label}</button>`;
+  }
+
   function renderMessageSummary(m, t, threadSubject) {
     const folderLabel = m.folder || catalogByPath.get(m.reportedFolder)?.label || m.reportedFolder;
     const subject = typeof m.subject === 'string' && m.subject.trim() &&
       comparableSubject(m.subject) !== comparableSubject(threadSubject) ? m.subject : '';
-    return `<span class="avatar${m.own ? ' own' : ''}" aria-hidden="true">${text(m.initials)}</span><span class="msg-heading"><strong>${text(m.sender)}</strong>${attachmentIndicator(m.hasAttachments)}
+    return `<span class="avatar${m.own ? ' own' : ''}" aria-hidden="true">${text(m.initials)}</span><span class="msg-heading"><strong>${displayContact(m.sender)}</strong>${attachmentIndicator(m.hasAttachments)}
       ${subject ? `<span class="msg-subject"><span class="msg-subject-label">Тема: </span>${text(subject)}</span>` : ''}
        <small class="msg-preview">${text(messagePreview(m))}</small>
       <small class="msg-role">${folderLabel ? `Папка: ${text(folderLabel)}` : t.source ? 'Письмо' : (m.own ? 'Исходящее' : 'Входящее')}</small>
@@ -3618,7 +3968,7 @@
     const viewing = message.trashed ? message : mailViewing;
     const expanded = viewing.expandedRecipients?.get(mailSelectionKey(message))?.has(field) ?? false;
     const shown = expanded ? addresses : addresses.slice(0, visibleRecipients);
-    const chips = shown.map(address => `<span class="address-chip">${text(address)}</span>`).join(' ');
+    const chips = shown.map(address => displayContact(address, true)).join(' ');
     if (addresses.length <= visibleRecipients) return chips;
     const caption = expanded ? 'Свернуть' : `Ещё ${addresses.length - visibleRecipients}`;
     return chips + ` <button type="button" class="recipient-toggle" data-recipient-toggle="${field}" aria-expanded="${expanded}" aria-label="${caption} · ${recipientLabels[field]}">${caption}</button>`;
@@ -3647,7 +3997,7 @@
     const list = button.parentElement;
     list.innerHTML = recipientList(message, field);
     if (!message.trashed) renderedMail.headers[Number(card.dataset.mailIndex)] = renderMessageHeaders(message);
-    list.querySelector('[data-recipient-toggle]').focus({preventScroll: true});
+    list.querySelector(`[data-recipient-toggle="${field}"]`).focus({preventScroll: true});
   }
 
   // Only an explicit row/card activation creates this intent. Rendering, sorting,
@@ -3948,7 +4298,7 @@
        ${representative ? '' : moveHint}
        <div class="letter"${pending ? ' data-pending' : ''}>${pending ? '' : renderLetter(m)}</div>
        <div class="message-actions" data-message-actions role="group" aria-label="Действия с письмом" hidden>
-         ${Object.entries(mailCompose.modes).map(([mode, label]) => `<button class="message-tool" type="button" data-compose-mode="${mode}" aria-label="${label}" title="${label}">${icon(mode)}</button>`).join('')}
+         ${Object.entries(mailCompose.modes).map(([mode, label]) => `<button class="message-tool" type="button" data-compose-mode="${mode}" aria-label="${label}" title="${label}">${icon(mode)}<span class="compose-action-label">${text(label)}</span></button>`).join('')}
          <button class="message-tool compose-more" type="button" data-compose-more aria-label="Другие действия письма" aria-expanded="false">${icon('more')}</button>
          <a class="button" data-assistant-archive hidden>Открыть архивную ветку для AI</a>
          <button class="message-tool" type="button" data-action="favorite" aria-pressed="false" aria-label="В избранное" hidden>${icon('star')}</button>
@@ -4597,8 +4947,10 @@
     publishReaderLoad(readerBodyLive, value);
   }
 
+  const historyLoadingLabel = 'Загружаем историю…';
+  const historySpinner = '<span class="history-spinner" aria-hidden="true"></span>';
   const representativeStatus = `<div class="history-progress" data-history-progress>
-    <div class="history-status" aria-live="off"><span class="history-spinner" aria-hidden="true" hidden></span><span data-history-label></span></div>
+    <div class="history-status" aria-live="off">${historySpinner}<span data-history-label></span></div>
     <button type="button" class="button history-retry" data-action="history-retry" aria-disabled="true">Повторить</button></div>`;
 
   const representativeHistoryLoading = state => state.showHistoryLoading || (!state.history && !state.historyError);
@@ -4682,7 +5034,7 @@
     const labelText = state.historyError ? 'Не удалось загрузить историю.' : !loading && state.history
       ? state.history.partial ? 'История может быть неполной.' :
         state.bodyTerminal && !state.history.messages.length ? 'Других писем не найдено.' : historySuccessLabel
-      : 'Загружаем историю…';
+      : historyLoadingLabel;
     if (state.noticeText !== labelText) {
       clearTimeout(state.statusTimer);
       cancelRepresentativeNoticeExit(state);
@@ -4718,6 +5070,7 @@
     if (label.textContent !== labelText) label.textContent = labelText;
     progress.setAttribute('aria-busy', String(loading));
     progress.querySelector('.history-spinner').hidden = !loading;
+    progress.toggleAttribute('data-history-complete', labelText === historySuccessLabel);
     progress.querySelector('[data-action="history-retry"]').setAttribute('aria-disabled', String(!state.historyError));
     publishReaderLoad(readerHistoryLive, labelText);
     if (state.noticePhase === 'exiting') animateRepresentativeNoticeExit(state, progress);
@@ -4814,9 +5167,17 @@
       cards[cards.length - 1].getBoundingClientRect().bottom + offset <= reader.clientHeight + 1;
   }
 
-  function renderReader({keepScroll = false} = {}) {
-    if (groupPageRequest && groupPageRequest.thread !== current()) {
+  function renderReader({keepScroll = false, keepAnchor = false} = {}) {
+    if (groupPageRequest && (groupPageRequest.thread !== current())) {
       groupPageRequest.controller.abort(); groupPageRequest = undefined;
+    }
+    // Never use a lone preview as a complete cached conversation on return.
+    const previous = renderedMail?.thread;
+    if (previous?.loadingHistory && (previous !== current())) {
+      previous.detailRequest?.controller.abort();
+      previous.detailRequest = undefined;
+      previous.messages = null;
+      previous.loadingHistory = false;
     }
     const reader = byId('reader'), scroll = reader.scrollTop;
     let initialArchiveCard;
@@ -4825,8 +5186,8 @@
     mailAssistant.syncThread(assistantThread, assistantThreadKey(assistantThread));
     if (representativeView && !currentRepresentative(representativeView)) stopRepresentative();
     const fast = representativeView;
-    const anchor = keepScroll && (fast || scroll > 0) && renderedMail?.thread === t && representativeScrollAnchor(reader);
-    const focusedCardControl = fast && document.activeElement?.closest('[data-mail-index]') && document.activeElement;
+    const anchor = keepScroll && (keepAnchor || fast || scroll > 0) && renderedMail?.thread === t && representativeScrollAnchor(reader);
+    const focusedCardControl = (fast || keepAnchor) && document.activeElement?.closest('[data-mail-index]') && document.activeElement;
     const title = fast?.title ?? t?.detailThreadSubject ?? t?.subject;
     reader.toggleAttribute('data-representative-reader', Boolean(fast));
     const focusedAttachment = document.activeElement?.closest('[data-mail-action="attachment-manifest"], [data-live-attachment]');
@@ -4879,7 +5240,11 @@
       const page = t.groupPage;
       const more = page?.cursor ? `<div class="list-more"><span role="status">${text(page.error || '')}</span>
         <button type="button" class="button" data-load-group-page ${groupPageRequest?.thread === t ? 'disabled' : ''}>${page.expired ? 'Обновить ветку' : groupPageRequest?.thread === t ? 'Загрузка…' : 'Ещё письма'} · ${t.messages.length} / ${text(page.total)}</button></div>` : '';
-      const warning = !fast && t.partial ? '<p class="thread-meta" data-history-incomplete>История может быть неполной.</p>' : '';
+      const warning = t.loadingHistory === 'retry'
+        ? '<div class="history-progress"><span class="history-status" role="status">Не удалось загрузить историю.</span><button type="button" class="button history-retry" data-action="retry">Повторить</button></div>'
+        : t.loadingHistory ? `<div class="history-progress" data-priority-history role="status">
+            <span class="history-status">${historySpinner}${historyLoadingLabel}</span></div>` :
+        !fast && t.partial ? '<p class="thread-meta" data-history-incomplete>История может быть неполной.</p>' : '';
       const after = more + warning;
        const ordered = orderedMessages(t);
        const anchor = fast ? fast.message : (t.searchHit || t.unreadUid || t.groupPage || (t.archived === true && (t.source || t.linked))
@@ -4897,6 +5262,7 @@
       const reversed = renderedMail?.thread === t && renderedMail.order !== readerOrder &&
         renderedMail.messages.length === ordered.length &&
         ordered.every((message, index) => message === renderedMail.messages[ordered.length - 1 - index]);
+      const readerPreviousOpen = keepAnchor && reader.querySelector('[data-active-mail][open]');
       const added = renderedMail?.thread === t && ordered.length > renderedMail.messages.length &&
         renderedMail.messages.some(message => ordered.includes(message));
         if (renderedMail?.thread === t && renderedMail.viewing === mailViewing &&
@@ -4963,7 +5329,8 @@
            m === fast?.message, m === initialMessage)).join('');
         const contents = cards || (fast ? '' : '<p class="thread-meta">В этой переписке нет писем.</p>');
         reader.innerHTML = `<div class="reader-inner">${before}<div class="messages">${contents}</div>${after}</div>`;
-        const initial = !mailViewing.cards.size;
+        const initial = !mailViewing.cards.size || (keepAnchor &&
+          renderedMail?.thread === t && !!readerPreviousOpen);
         reader.querySelectorAll('[data-mail-index]').forEach((card, index) => {
           mountMailCard(card, ordered[index], {
              initiallyOpen: attachmentState(ordered[index])?.card?.open ??
@@ -5020,6 +5387,11 @@
     } : null;
     mailCompose.sync(timeline || null, timeline && mailCompose.enabled ? t.messages.map(message => ({
       source: composeSource(message), label: [message.sender, message.date].filter(Boolean).join(' · '),
+      preview: () => {
+        const card = [...timeline.querySelectorAll('[data-mail-index]')].find(item => messageForCard(item) === message);
+        return message.body?.trim() || card?.querySelector('[data-mail-content]')?.innerText.trim() ||
+          [...(card?.querySelectorAll('.letter-body') || [])].map(part => part.innerText).join('\n').trim();
+      },
     })).filter(entry => entry.source) : [], readerOrder, help, revealOriginal,
       timeline ? t.messages.filter(message => message.messageId).map(message => ({
         messageId: message.messageId, folders: message.copyFolders || [],
@@ -5035,7 +5407,7 @@
       reader.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
     } else {
       reader.scrollTop = keepScroll ? scroll : 0;
-      if (!keepScroll && initialArchiveCard && initialArchiveCard.getBoundingClientRect().top >= reader.getBoundingClientRect().bottom) {
+      if ((!keepScroll || keepAnchor) && initialArchiveCard && initialArchiveCard.getBoundingClientRect().top >= reader.getBoundingClientRect().bottom) {
         reader.scrollTop += initialArchiveCard.getBoundingClientRect().top - reader.getBoundingClientRect().top;
       }
     }
@@ -5825,8 +6197,8 @@
       (a.section_version ?? null) === (b.section_version ?? null);
   }
 
-  async function openLiveAttachment(event, link) {
-    if (event.defaultPrevented || event.button > 1) return;
+  async function openLiveAttachment(event, link, preview = false) {
+    if (!preview && (event.defaultPrevented || event.button > 1)) return;
     const card = link.closest('[data-mail-index]');
     const message = messageForCard(card);
     const state = attachmentState(message);
@@ -5837,8 +6209,10 @@
     const record = attachmentLink(state, message, part);
     const valid = state?.card === card && card.open && canViewMail() && record &&
       link.getAttribute('href') === `${liveAttachmentPath}/${record.part.binding}`;
-    if (valid && attachmentRemaining(record.timing) > attachmentExpiryMargin) return;
-    event.preventDefault();
+    if (valid && attachmentRemaining(record.timing) > attachmentExpiryMargin) {
+      return preview ? link.getAttribute('href') : undefined;
+    }
+    if (!preview) event.preventDefault();
     if (!valid) return;
     const request = startAttachmentRequest(state, 'Обновляем ссылку на вложение…');
     if (!request) return;
@@ -5860,6 +6234,7 @@
       state.renewedParts ??= new Map();
       state.renewedParts.set(index, {part: renewed, timing, manifest});
       renderReader({keepScroll: true});
+      if (preview) return liveAttachmentPath+'/'+renewed.binding;
       // Navigate only after identity and freshness checks; the browser handles the
       // original response and its Content-Disposition without fetching a blob.
       const anchor = document.createElement('a');
@@ -6052,7 +6427,12 @@
     purge.hidden = button.hidden = !inArchiveTrash() || !count;
     purge.disabled = button.disabled = Boolean(state?.saving);
     purge.setAttribute('aria-label', `Удалить навсегда выбранные письма (${count})`);
-    button.textContent = `Восстановить (${count})`;
+    const clear = byId('trashClearSelected');
+    const selected = byId('trashSelectedCount');
+    selected.hidden = clear.hidden = button.hidden;
+    clear.disabled = button.disabled;
+    selected.textContent = count ? `Выбрано ${count}` : '';
+    button.textContent = 'Восстановить';
     button.setAttribute('aria-label', `Восстановить выбранные письма (${count})`);
     for (const single of document.querySelectorAll('#trashRestoreMessage, #trashPurgeMessage')) {
       single.disabled = Boolean(state?.saving);
@@ -6064,7 +6444,7 @@
     const state = trashFolder;
     const total = byId('threadTotal');
     total.hidden = !state?.total;
-    total.textContent = plural(state?.total || 0);
+    setListTotal(state?.total || 0);
     total.title = 'Писем в корзине архива';
     const rows = state?.rows.map(mail => {
       const subject = text(mail.subject || 'Без темы');
@@ -6349,6 +6729,14 @@
     }
   });
   byId('trashPurgeSelected').addEventListener('click', () => confirmTrashPurge(false));
+  byId('trashClearSelected').addEventListener('click', () => {
+    if (!inArchiveTrash() || !trashFolder || trashFolder.saving) return;
+    const boxes = byId('rows').querySelectorAll('[data-trash-select]:checked');
+    trashFolder.checked.clear();
+    for (const box of boxes) box.checked = false;
+    syncTrashSelection();
+    boxes[0]?.focus({preventScroll: true});
+  });
   byId('trashRestoreSelected').addEventListener('click', () => {
     if (trashFolder) void restoreTrashMessages([...trashFolder.checked]);
   });
@@ -6712,19 +7100,17 @@
     if (target) { showPane('list'); selectAgentFolder(target.dataset.folder); }
   });
   byId('serverFolderList').addEventListener('click', event => {
-    const button = event.target.closest('[data-server-folder]');
+    const list = event.currentTarget;
+    const button = folderRow(list, event);
     if (!button) return;
     const index = Number(button.dataset.serverFolder);
     const next = catalogItems[index];
     if (!next) return;
-    const isCollapsed = collapsedFolders.has(next.path);
-    if (next.has_children) {
-      setFolderCollapsed(next.path, !isCollapsed);
-      if (!next.selectable) {
-        renderServerFolders();
-        byId('serverFolderList').querySelector(`[data-server-folder="${index}"]`)?.focus({preventScroll: true});
-        return;
-      }
+    if (next.has_children && (!next.selectable || event.target.closest('.folder-toggle'))) {
+      setFolderCollapsed(next.path, !collapsedFolders.has(next.path));
+      renderServerFolders();
+      focusToggle(list, `[data-server-folder="${index}"]`);
+      return;
     }
     if (next.selectable) { showPane('list'); selectServerFolder(next, index); }
   });
@@ -6921,17 +7307,15 @@
     }
   });
   byId('agentFolderList').addEventListener('click', event => {
-    const button = event.target.closest('[data-agent-folder]');
+    const list = event.currentTarget;
+    const button = folderRow(list, event);
     if (!button) return;
     const id = Number(button.dataset.agentFolder);
-    const tree = buildAgentTree();
-    const item = tree.find(entry => entry.id === id);
-    if (!item) return;
-    const isCollapsed = collapsedAgentFolders.has(item.id);
-    if (item.has_children) {
-      setAgentFolderCollapsed(item.id, !isCollapsed);
+    if (event.target.closest('.folder-toggle')) {
+      setAgentFolderCollapsed(id, !collapsedAgentFolders.has(id));
       renderAgentFolders();
-      byId('agentFolderList').querySelector(`[data-agent-folder="${id}"]`)?.focus({preventScroll: true});
+      focusToggle(list, `[data-agent-folder="${id}"]`);
+      return;
     }
     const original = agentFolders.find(f => f.id === id);
     if (original) { showPane('list'); selectFolderOfAgent(original); }
@@ -6944,7 +7328,7 @@
     return item?.selectable && !item.archive_only && !item.folder_conflict;
   }
   const filingFilters = createMailFilingFilters({byId, text, icon, loadJSON});
-  const smartFiling = createSmartFiling({byId, text, plural, shortTime, loadJSON});
+  const smartFiling = createSmartFiling({byId, text, icon, plural, shortTime, loadJSON});
   const folderReadDialog = byId('folderReadDialog');
   let folderReadPlan;
   function currentReadFolder() {
@@ -7006,12 +7390,34 @@
   }
   const folderSettings = createMailFolderSettings({
     byId, text, icon, loadJSON, source:() => currentReadSource() === 'server' ? 'imap' : 'archive',
-    createVirtual:() => openFolderForm(),
+    buildAgentTree,
+    async afterView(saved) {
+      const wasOpen = agentFolder;
+      const previousList = listRequest;
+      await loadAgentFolders();
+      if (previousList !== listRequest || mailSearch) return;
+      if (!saved) {
+        if (wasOpen && !agentFolder && !serverFolder) {
+          const inbox = serverInbox();
+          return inbox ? selectServerFolder(inbox) : selectAgentFolder('inbox');
+        }
+        return;
+      }
+      const target = agentFolders.find(item => item.id === saved.id);
+      if (!target) { showToast('Папка сохранена. Обновите список папок.', 'warning'); return; }
+      for (let up = target.parent_id; up != null; up = agentFolders.find(item => item.id === up)?.parent_id) {
+        setAgentFolderCollapsed(up, false);
+      }
+      byId('agentFolders').open = true;
+      showPane('list');
+      selectFolderOfAgent(target);
+    },
     async afterCreate(result, source) {
       await loadFolderCatalog();
       const item = catalogByPath.get(result.path);
       if (!item) { showToast('Папка создана. Обнови каталог, чтобы открыть её.', 'warning'); return; }
       for (let up = catalogByPath.get(item.parent); up; up = catalogByPath.get(up.parent)) setFolderCollapsed(up.path, false);
+      byId('serverFolders').open = true;
       preferImap = source === 'imap';
       showPane('list');
       await selectServerFolder(item);
@@ -7028,33 +7434,84 @@
   });
   let treeTarget, treeTrigger;
   const treeMenu = byId('treeFolderMenu');
-  document.querySelector('.tree-scroll').addEventListener('click', event => {
+  const menuItems = () => [...treeMenu.querySelectorAll('button:not([hidden]):enabled')];
+  function placeTreeMenu() {
+    if (!treeMenu.matches(':popover-open')) return;
+    if (!treeTrigger?.isConnected || !treeTrigger.getClientRects().length) {
+      treeMenu.hidePopover();
+      return;
+    }
+    const rect = treeTrigger.getBoundingClientRect();
+    const width = treeMenu.offsetWidth, height = treeMenu.offsetHeight;
+    const top = rect.bottom + height <= innerHeight - 4 ? rect.bottom : rect.top - height;
+    treeMenu.style.left = Math.max(4, Math.min(rect.right - width, innerWidth - width - 4)) + 'px';
+    treeMenu.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + 'px';
+  }
+  const treeScroll = document.querySelector('.tree-scroll');
+  treeScroll.addEventListener('scroll', () => {
+    if (treeMenu.matches(':popover-open')) treeMenu.hidePopover();
+  }, {passive:true});
+  window.addEventListener('resize', placeTreeMenu);
+  treeMenu.addEventListener('beforetoggle', event => {
+    treeTrigger?.setAttribute('aria-expanded', String(event.newState === 'open'));
+  });
+  treeMenu.addEventListener('keydown', event => {
+    const buttons = menuItems();
+    const i = buttons.indexOf(document.activeElement);
+    const n = buttons.length;
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault();
+      treeMenu.hidePopover();
+      treeTrigger?.focus({preventScroll:true});
+      return;
+    }
+    if (!n) return;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? n-1 :
+      event.key === 'ArrowDown' ? (i+1)%n : event.key === 'ArrowUp' ? (i+n-1)%n : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    buttons[next].focus();
+  });
+  // A light-dismiss popover can close between pointerdown and click.
+  let dismissTrigger;
+  treeScroll.addEventListener('pointerdown', event => {
+    dismissTrigger = treeMenu.matches(':popover-open') ? event.target.closest('.tree-more') : null;
+  });
+  treeScroll.addEventListener('click', event => {
     const trigger = event.target.closest('.tree-more');
     if (!trigger) return;
-    treeTrigger = trigger;
-    treeTarget = folderTarget(catalogByPath.get(trigger.dataset.treePath),
-      agentFolders.find(item => item.id === Number(trigger.dataset.treeAgent)));
+    if (trigger === treeTrigger && (treeMenu.matches(':popover-open') || (event.detail && dismissTrigger === trigger))) {
+      if (treeMenu.matches(':popover-open')) treeMenu.hidePopover();
+      trigger.focus({preventScroll:true});
+      return;
+    }
+    const physical = catalogByPath.get(trigger.dataset.treePath);
+    const virtual = agentFolders.find(item => item.id === Number(trigger.dataset.treeAgent));
+    treeTarget = folderTarget(physical, virtual);
     if (!treeTarget) return;
-    byId('treeEditFilter').hidden = !treeTarget.virtual;
-    byId('treeMarkRead').hidden = !treeTarget.physical?.selectable;
-    byId('treeSmartFiling').hidden = !canConfigureFiling(treeTarget.physical) || !treeTarget.physical.move_target;
-    byId('treeCreateChild').disabled = Boolean(treeTarget.physical?.folder_conflict);
-    byId('treeEditThreading').hidden = !treeTarget.virtual && !treeTarget.physical?.selectable;
-    treeMenu.showPopover();
-    const rect = trigger.getBoundingClientRect();
-    treeMenu.style.left = Math.max(4, Math.min(rect.right-treeMenu.offsetWidth, innerWidth-treeMenu.offsetWidth-4)) + 'px';
-    treeMenu.style.top = (rect.bottom + treeMenu.offsetHeight < innerHeight ? rect.bottom : Math.max(2,rect.top-treeMenu.offsetHeight)) + 'px';
-    byId('treeCreateChild').focus({preventScroll:true});
+    treeTrigger = trigger;
+    byId('treeMenuTitle').textContent = virtual
+      ? buildAgentTree().find(item => item.id === virtual.id)?.path || virtual.name
+      : physical.path;
+    byId('treeEditFilter').hidden = !virtual;
+    byId('treeMarkRead').hidden = !physical?.selectable;
+    byId('treeSmartFiling').hidden = !canConfigureFiling(physical) || !physical.move_target;
+    byId('treeCreateChild').disabled = Boolean(physical?.folder_conflict);
+    byId('treeEditThreading').hidden = !virtual && !physical?.selectable;
+    treeMenu.showPopover({source:trigger});
+    placeTreeMenu();
+    menuItems()[0]?.focus({preventScroll:true});
   });
   treeMenu.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || !treeTarget) return;
     treeMenu.hidePopover();
+    treeTrigger?.focus({preventScroll:true});
     if (button.id === 'treeMarkRead') return openFolderRead(treeTarget.physical);
     if (button.id === 'treeSmartFiling') return smartFiling.open(treeTarget.physical.path, treeTrigger);
     if (button.id === 'treeEditThreading') return folderSettings.openThreading(treeTarget);
-    if (button.id === 'treeEditFilter') return openFolderForm(treeTarget.virtual);
-    if (treeTarget.virtual) return openFolderForm(null, treeTarget.virtual.id);
+    if (button.id === 'treeEditFilter') return folderSettings.openView(treeTarget.virtual);
+    if (treeTarget.virtual) return folderSettings.openView(null, treeTarget.virtual.id);
     folderSettings.openCreate(treeTarget.physical.path, treeTarget.physical.archive_only || currentReadSource() !== 'server' ? 'archive' : 'imap');
   });
   byId('newFolder').addEventListener('click', () => folderSettings.openCreate());
@@ -7070,19 +7527,7 @@
     if (target) folderSettings.openThreading(target);
   });
   byId('openGroupedArchive').addEventListener('click', () => chooseFolderSource('archive'));
-  byId('editFolder').addEventListener('click', () => agentFolder && openFolderForm(agentFolder));
-  byId('addRule').addEventListener('click', () => { addRuleRow(); schedulePreview(); });
-  byId('folderRules').addEventListener('click', event => {
-    if (!event.target.closest('[data-remove-rule]')) return;
-    event.target.closest('.rule').remove();
-    schedulePreview();
-  });
-  byId('folderRules').addEventListener('input', schedulePreview);
-  byId('folderMatch').addEventListener('change', schedulePreview);
-  byId('folderFlattenThreads').addEventListener('change', schedulePreview);
-  byId('folderForm').addEventListener('submit', saveFolder);
-  byId('cancelFolder').addEventListener('click', () => byId('folderDialog').close());
-  byId('deleteFolder').addEventListener('click', removeFolder);
+  byId('editFolder').addEventListener('click', () => agentFolder && folderSettings.openView(agentFolder));
   byId('search').addEventListener('input', () => startSearch());
   byId('search').addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing) {
@@ -7147,16 +7592,50 @@
   byId('menuReaderOrder').addEventListener('change', event => {
     setReaderOrder(event.target.value);
   });
+  byId('menuRefresh').addEventListener('click', () => byId('refresh').click());
   byId('refresh').addEventListener('click', () => {
     evictReaderHistory();
     loadThreads();
   });
   byId('refreshCatalog').addEventListener('click', () => loadFolderCatalog());
+  const listMenu = document.querySelector('.list-menu');
+  const filterButton = byId('listShowFilters'), listFilters = byId('listFilters');
+  function showListFilters(open) {
+    listFilters.hidden = !open;
+    filterButton.setAttribute('aria-expanded', String(open));
+    listMenu.classList.toggle('filters-open', open);
+    if (open) {
+      const current = listFilters.querySelector('[data-filter][aria-pressed=true]:not([hidden])');
+      (current || listFilters.querySelector('[data-filter]:not([hidden])'))?.focus();
+    }
+  }
+  showListFilters(false);
+  listMenu.addEventListener('toggle', () => { if (!listMenu.open) showListFilters(false); });
+  filterButton.addEventListener('click', event => {
+    event.stopPropagation(); // Keep the parent menu open when switching levels.
+    showListFilters(listFilters.hidden);
+  });
+  function returnToListMenu(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    showListFilters(false);
+    filterButton.focus();
+  }
+  byId('listFiltersBack').addEventListener('click', returnToListMenu);
+  filterButton.closest('.tabs').addEventListener('keydown', event => {
+    if (!listFilters.hidden && ['Escape', 'ArrowLeft'].includes(event.key)) return returnToListMenu(event);
+    if (event.key === 'ArrowRight' && event.target === filterButton) {
+      event.preventDefault();
+      showListFilters(true);
+    }
+  });
   document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
     const needsReload = filter === 'favorite' || button.dataset.filter === 'favorite' ||
       (serverFolder && (filter === 'unread' || button.dataset.filter === 'unread'));
     filter = button.dataset.filter;
-    button.closest('details')?.removeAttribute('open');
+    showListFilters(false);
+    listMenu.open = false;
+    listMenu.querySelector('summary').focus({preventScroll:true});
     syncMailList();
     if (mailSearch) return startSearch(true);
     if (needsReload) loadThreads(); else updateSelection();
@@ -7409,6 +7888,13 @@
     if (link) openLiveAttachment(event, link);
   });
   byId('reader').addEventListener('click', async event => {
+    const fileTrigger = event.target.closest('[data-mail-letter-meta] .file-preview-tile > [data-preview-file]');
+    if (fileTrigger) return showFilePreview(fileTrigger);
+    const contact = event.target.closest('.message > .message-headers > dd > [data-contact]');
+    if (contact) {
+      contact.setAttribute('aria-expanded', String(contact.getAttribute('aria-expanded') !== 'true'));
+      return;
+    }
     const recipients = event.target.closest('.message > .message-headers > dd > [data-recipient-toggle]');
     if (recipients) return toggleRecipients(recipients);
     const link = event.target.closest('[data-live-attachment]');
@@ -7532,6 +8018,7 @@
   function startWorkspace() {
     renderFolders();
     byId('refresh').hidden = false;
+    byId('menuRefresh').hidden = false;
     byId('newFolder').hidden = false;
     byId('refreshCatalog').hidden = false;
     byId('serverFolders').hidden = false;
@@ -7556,6 +8043,7 @@
           const readerGeneration = historyGeneration;
           const revision = observedRevision;
           const catalogReady = await loadFolderCatalog(false, readerGeneration);
+          if (catalogReady === false) continue;
           if (readerGeneration === historyGeneration && prior === listRequest) {
             if (!['loading', 'more'].includes(listStatus)) {
               const result = await loadThreads(false, true, {readerGeneration});

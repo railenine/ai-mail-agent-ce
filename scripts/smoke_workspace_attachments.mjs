@@ -201,6 +201,10 @@ class FakeIMAP(IMAPClient):
             return [filed_header], False
         return [], False
 
+    async def browse_attachment_uids(self, uids):
+        # The synthetic server above knows the MIME parts of each seeded message.
+        return set(uids) & ({cross_uid} if self.selected == "Filed" else {41, large_uid, cross_uid})
+
     async def uid(self, command, uids, fields):
         uid = int(uids)
         assert command == "FETCH" and uid in raw_by_uid

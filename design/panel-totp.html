@@ -2,57 +2,33 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Подтверждение входа — Почта</title>
-<link rel="icon" type="image/svg+xml" href="/static/mail-logo.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Подтвердите вход — Почта</title>
+<link rel="icon" type="image/svg+xml" href="/static/mail-logo.svg?v=bird-1">
 <style>
-  :root {
-    color-scheme: dark;
-    --ink: #f1f1f1; --muted: #b8b8b8; --line: #303030; --control-border: #484848;
-    --panel: #181818; --rail: #111; --brand: #9bbdff; --primary: #2c52bc; --primary-hover: #365fce;
-    font: 100%/1.5 "Segoe UI", system-ui, sans-serif; color: var(--ink);
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100svh; display: flex; flex-direction: column; background: var(--rail); }
-  .mast { min-height: 68px; display: flex; align-items: center; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  .brand { display: flex; align-items: center; gap: 10px; font-size: 1.1875rem; font-weight: 750; letter-spacing: -.3px; }
-  .brand-icon { width: 34px; height: 34px; }
-  main { flex: 1; display: grid; place-items: center; padding: 24px 15px; }
-  .form { display: grid; width: min(100%, 400px); gap: 12px; padding: 24px; border: 1px solid var(--control-border); border-radius: 14px; background: var(--panel); }
-  h1 { margin: 0; font-size: 1.5625rem; line-height: 1.25; letter-spacing: -.65px; }
-  p { margin: 4px 0; font-size: .9375rem; color: var(--muted); }
-  label { display: grid; gap: 4px; }
-  input, button { font: inherit; color: inherit; min-height: 44px; }
-  input { width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--rail); }
-  button { margin-top: 4px; padding: 8px 11px; border: 1px solid var(--primary); border-radius: 8px; background: var(--primary); color: #fff; font-weight: 650; cursor: pointer; }
-  button:hover { background: var(--primary-hover); }
-  :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-  .error { margin: 0; color: #ffb1b1; }
-  .restart { color: var(--brand); justify-self: start; }
-  @media (max-width: 700px) {
-    .mast { min-height: 55px; }
-    .brand-icon { width: 28px; height: 28px; }
-    .form { padding: 20px; }
-  }
+$styles
 </style>
 </head>
 <body>
-<header class="mast">
-  <div class="brand"><img class="brand-icon" src="/static/mail-logo.svg" alt=""> Почта</div>
-</header>
 <main>
-  <form class="form" action="$restart" method="post" aria-labelledby="otp-title" aria-describedby="otp-hint">
+  <form class="mail-login" action="$restart" method="post" aria-labelledby="login-title" aria-describedby="login-hint">
     <header>
-      <h1 id="otp-title">Подтвердите вход</h1>
-      <p id="otp-hint">Откройте Google Authenticator и введите шестизначный код для почтовой панели.</p>
+      <img src="/static/mail-logo.svg?v=bird-1" width="36" height="36" alt="">
+      <strong>Почта</strong>
     </header>
-    $alert
+    <small class="step">Шаг 2 из 2</small>
+    <h1 id="login-title">Подтвердите вход</h1>
+    <p class="hint" id="login-hint">$hint</p>
     <input type="hidden" name="challenge" value="$challenge">
-    <label for="code">Код подтверждения
-      <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" spellcheck="false" required>
+    <label for="code">Одноразовый код
+      <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+             autocomplete="one-time-code" spellcheck="false" required autofocus $error_attrs>
     </label>
-    <button type="submit">Подтвердить</button>
-    <a class="restart" href="$restart">Начать вход заново</a>
+    $alert
+    <footer>
+      <a class="restart" href="$restart">Назад</a>
+      <button type="submit">$submit</button>
+    </footer>
   </form>
 </main>
 </body>

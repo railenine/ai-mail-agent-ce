@@ -1,0 +1,357 @@
+/* Hermes can occupy either a reader-side column or the full visual viewport.
+   Keep the input and status in fixed rows; only the transcript scrolls. */
+#mailAssistant[open] {
+  --hx-pad: 16px;
+  --hx-target: 36px;
+  --hx-height: calc(100dvh - var(--assistant-top, 0px));
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+}
+body[data-assistant-layout="single"] #mailAssistant {
+  --hx-height: var(--assistant-viewport-height, 100dvh);
+}
+#mailAssistant > .assistant-header { grid-row: 1; }
+#mailAssistant > .assistant-context { grid-row: 2; }
+#mailAssistant > .assistant-scroll {
+  grid-row: 3;
+  overflow-anchor: none;
+  scrollbar-gutter: auto;
+}
+#mailAssistant .assistant-navigation {
+  grid-row: 4;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+}
+.assistant-navigation:has(> button:not([hidden])) { border-top: 1px solid var(--line); }
+#mailAssistant .assistant-navigation:not(:has(> button:not([hidden]))) { display: none; }
+#mailAssistant .assistant-navigation button {
+  min-height: var(--hx-target);
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: .8125rem;
+  font-weight: 500;
+  color: var(--brand);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+#mailAssistant .assistant-navigation button:hover { background: var(--surface-hover); }
+#assistantStatus {
+  grid-row: 5;
+  max-height: max(30px, calc(var(--hx-height) * .12));
+  overflow: auto;
+}
+#assistantForm {
+  grid-row: 6;
+  display: block;
+  padding: 12px max(var(--hx-pad), env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(var(--hx-pad), env(safe-area-inset-left));
+}
+.hx-entry {
+  border: 1px solid var(--control-border);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 8px;
+}
+.hx-entry:has(textarea:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+#assistantInstruction {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  max-height: clamp(32px, calc(var(--hx-height) * .22), 7em);
+  padding: 4px 6px;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+}
+#assistantInstruction::placeholder { color: var(--muted); opacity: 1; }
+.hx-entrybar { display: flex; align-items: center; gap: 8px; }
+.hx-presets { position: relative; min-width: 0; }
+.hx-presets summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  min-height: var(--hx-target);
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  font-size: .8125rem;
+  border-radius: 6px;
+}
+.hx-presets summary::-webkit-details-marker { display: none; }
+.hx-presets summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(-45deg) translateY(2px);
+}
+.hx-presets[open] summary::after { transform: rotate(135deg) translateY(2px); }
+.hx-presets[open] summary, .hx-presets summary:hover { background: var(--surface-hover); color: var(--ink); }
+.hx-presets:has([aria-pressed=true]) summary { color: var(--brand); background: var(--accent-bg); }
+#assistantQuickActions {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 6px);
+  inset-inline-start: 0;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(232px, 76vw);
+  max-height: min(246px, calc(var(--hx-height) * .48));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--elevated, var(--panel));
+  box-shadow: var(--shadow);
+}
+#assistantQuickActions button {
+  min-height: var(--hx-target);
+  padding: 7px 8px;
+  text-align: start;
+  justify-content: flex-start;
+  font-size: .875rem;
+  line-height: 1.35;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+}
+#assistantQuickActions button[aria-pressed=true]::after {
+  content: "✓";
+  background: none;
+  margin-inline-start: auto;
+  width: auto;
+  height: auto;
+}
+#assistantQuickActions button:disabled { cursor: default; opacity: .65; }
+.assistant-send-slot {
+  flex: none;
+  width: var(--hx-target);
+  height: var(--hx-target);
+  margin-inline-start: auto;
+}
+.assistant-send-slot button { border-radius: 50%; }
+#assistantStop picture, #assistantStop img { display: block; width: 100%; height: 100%; }
+/* Keep the shell stationary while the moving eye settles into a stop square.
+   The core uses the same dimensions and gradient as hermes-core.svg. */
+#assistantStop {
+  --stop-opacity: 0;
+  --stop-radius: 50%;
+  position: relative;
+}
+#assistantStop:is(:hover, :focus-visible, :active) {
+  --stop-opacity: 1;
+  --stop-radius: 12%;
+}
+#assistantStop .stop-square {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: url(hermes-core.svg) center / contain no-repeat;
+  opacity: var(--stop-opacity);
+}
+#assistantStop .stop-square::before {
+  content: "";
+  width: 39%;
+  aspect-ratio: 1;
+  border-radius: var(--stop-radius);
+  background: radial-gradient(circle closest-side at 39% 35%, #9bdeff, #83cfff 58%, #69b6fa);
+}
+@media (pointer: coarse), (hover: none), (max-width: 700px) {
+  #mailAssistant[open] { --hx-target: 44px; --hx-pad: 12px; }
+}
+@media (hover: none) {
+  #assistantStop { --stop-opacity: 1; --stop-radius: 12%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #assistantStop .stop-square { transition: opacity .13s; }
+  #assistantStop .stop-square::before { transition: border-radius .2s ease-out; }
+}
+
+/* A single moving highlight preserves line wrapping, text selection and the
+   original live region. Failed requests and completed answers stay still. */
+@keyframes hermes-wave {
+  from { background-position: 100% center; }
+  to { background-position: 0% center; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) and (-webkit-text-fill-color: transparent) {
+    #mailAssistant[data-busy=true] #assistantStatus:not(:empty),
+    #smartFilingDialog[data-state=loading] #smartFilingStatus,
+    .hermes-translation[data-state=pending] [role=status] {
+      width: fit-content;
+      max-width: 100%;
+      background-image: linear-gradient(105deg, currentColor 40%, var(--ink) 49%, var(--brand) 52%, currentColor 60%);
+      background-size: 255% 100%;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: hermes-wave 2.1s linear infinite;
+    }
+  }
+}
+
+/* Match the reading panel and the editor in both palettes. */
+html[data-design="next"] #mailAssistant[open] {
+  background: var(--surface);
+  color: var(--text);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+
+  & .assistant-header {
+    padding: max(8px, env(safe-area-inset-top)) var(--hx-pad) 0;
+    border: 0;
+  }
+  & .assistant-header h2 { font-size: 1.125rem; font-weight: 650; }
+  & .assistant-header img { width: 26px; height: 26px; }
+  & #assistantClose { width: var(--hx-target); height: var(--hx-target); margin-inline-end: -6px; }
+  & .assistant-context {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 8px;
+    padding: 4px var(--hx-pad) 10px;
+    max-height: clamp(40px, calc(var(--hx-height) * .2), 128px);
+  }
+  & .assistant-context label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  & #assistantScope {
+    max-width: 100%;
+    padding: 4px;
+    border: 0;
+    color: var(--muted);
+    background-color: var(--navigation);
+    cursor: pointer;
+  }
+  & #assistantScope:hover { color: var(--text); background-color: var(--hover); }
+  & #assistantContext:not(:empty) { display: contents; }
+  & .assistant-thread-label { color: var(--text); font-weight: 500; }
+  & #assistantContext .assistant-target { grid-column: 1 / -1; }
+  & .assistant-target { font-size: var(--meta); line-height: 1.45; }
+  & .assistant-scroll { padding: var(--hx-pad); }
+  & #assistantMessages { gap: 24px; }
+  & #assistantMessages:empty + .assistant-intro {
+    display: block;
+    min-height: 0;
+    text-align: start;
+  }
+  & .assistant-intro :is(img, strong) { display: none; }
+  & #assistantHint { font-size: var(--ui); }
+  & .assistant-turn { gap: 12px; padding: 0; border: 0; }
+  & .assistant-question {
+    margin: 0 0 0 auto;
+    width: fit-content;
+    max-width: 92%;
+    padding: 8px 12px;
+    gap: 4px;
+    background: var(--navigation);
+    border: 0;
+    border-radius: 8px;
+    line-height: 1.5;
+  }
+  & .assistant-question strong { font-size: .8125rem; font-weight: 600; }
+  & .assistant-question .assistant-target { margin: 0; }
+  & .assistant-answer { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  & .assistant-answer-text { line-height: 1.55; }
+  & .assistant-answer-text :is(p, ul, ol) { margin: 0 0 8px; }
+  & .assistant-answer-text > :last-child { margin-block-end: 0; }
+  & .assistant-answer-text :is(ul, ol) { padding-inline-start: 20px; }
+  & .assistant-answer-text li + li { margin-top: 8px; }
+  & .assistant-turn a { color: var(--accentText); text-underline-offset: 3px; }
+  & .assistant-turn a:focus-visible { outline: 2px solid var(--focus); }
+  & .assistant-source-list summary { cursor: pointer; color: var(--accentText); width: fit-content; }
+  & .assistant-source-list li { margin-block-start: 6px; }
+  & .assistant-source-list ul { padding-inline-start: 18px; }
+  & .assistant-partial { color: var(--muted); }
+  & .assistant-related-rule {
+    gap: 8px;
+    padding: 12px;
+    background: var(--canvas);
+    border-color: var(--divider);
+    border-radius: 8px;
+  }
+  & .assistant-related-rule h3 { font-weight: 600; }
+  & .assistant-related-rule li + li { margin-top: 4px; }
+  & .assistant-related-messages li { padding-block: 10px; gap: 4px; }
+  & .assistant-related-messages a { font-weight: 500; }
+  & .assistant-related-messages .assistant-related-member { color: var(--text); }
+  & :is(.assistant-turn-actions, .assistant-related-preview) button {
+    max-width: 100%;
+    min-height: var(--hx-target);
+    padding: 6px 10px;
+    color: var(--accentText);
+    border: 1px solid var(--divider);
+    border-radius: var(--r);
+    background: var(--surface);
+    font-size: .8125rem;
+    white-space: normal;
+    line-height: 1.4;
+  }
+  & :is(.assistant-turn-actions, .assistant-related-preview) button:enabled:hover { background: var(--hover); }
+  & .assistant-turn-actions [data-assistant-confirm-related] { color: var(--onPrimary); background: var(--primary); }
+  & .assistant-turn-actions [data-assistant-confirm-related]:enabled:hover { background: var(--primary-hover); }
+  & .assistant-turn-actions button:disabled { opacity: .6; cursor: default; }
+  & #assistantStatus:not(:empty) { padding: 6px var(--hx-pad); }
+  & #assistantForm { background: var(--surface); }
+  & .hx-entry:has(textarea:focus-visible) { outline-color: var(--focus); }
+  & #assistantInstruction:focus-visible { outline: 0; }
+  & #assistantRun { background: var(--primary); color: var(--onPrimary); }
+  & #assistantRun:enabled:hover { background: var(--primary-hover); }
+  & #assistantRun:disabled { background: var(--navigation); color: var(--muted); cursor: default; }
+  & #assistantRun:focus-visible { outline-color: var(--onPrimary); outline-offset: -4px; }
+}
+html[data-design="next"] body[data-assistant-layout="side"] #mailAssistant[open] {
+  border-inline-start: 1px solid var(--divider);
+}
+html[data-design="next"] body[data-assistant-layout="single"] #mailAssistant :is(.assistant-scroll, #assistantForm, #assistantStatus) {
+  width: min(100%, 760px);
+  justify-self: center;
+}
+@media (max-height: 500px) {
+  #mailAssistant[open] { --hx-pad: 10px; --hx-target: 34px; }
+  #mailAssistant #assistantForm { padding-block: 6px; }
+  #mailAssistant .hx-entry { padding: 4px; }
+  html[data-design="next"] #mailAssistant[open] .assistant-header { padding-top: 2px; }
+  html[data-design="next"] #mailAssistant[open] .assistant-context { padding-block: 2px 6px; }
+}
+@media (forced-colors: active) {
+  #mailAssistant #assistantRun, #mailAssistant #assistantStop { border: 1px solid ButtonText; }
+  #assistantStop .stop-square { background: ButtonFace; forced-color-adjust: none; }
+  #assistantStop .stop-square::before { background: ButtonText; }
+}
+
+.reader-title-line .assistant-launcher[data-return-answer]::after {
+  content: "К ответу";
+  font-size: .8125rem;
+  color: var(--accentText, var(--brand));
+}
+html[data-design="next"] .reader-title-line .assistant-launcher[data-return-answer] {
+  width: auto;
+  gap: 4px;
+}
+@media (max-width: 440px) {
+  .reader-title-line .assistant-launcher[data-return-answer]::after { content: "↩"; font-size: 1rem; }
+}
+#assistantContext .assistant-target, #assistantContext .assistant-thread-label,
+#mailAssistant .assistant-turn, #assistantStatus { overflow-wrap: anywhere; min-width: 0; }
+#mailAssistant .assistant-question, #mailAssistant .assistant-answer { min-width: 0; }
+#assistantContext .assistant-thread-label { align-self: center; }

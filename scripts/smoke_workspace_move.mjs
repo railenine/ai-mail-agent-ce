@@ -19,6 +19,7 @@ assert(chrome, 'Pass a Chromium executable as the first argument');
 const assets = new Map();
 for (const [route, file, type] of [
   ['/', 'design/mail-workspace.html', 'text/html'],
+  ['/static/mail-settings-navigation.js', 'static/mail-settings-navigation.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-reading-layout.js', 'static/mail-reading-layout.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-settings.css', 'static/mail-settings.css', 'text/css; charset=utf-8'],
   ['/static/mail-settings.js', 'static/mail-settings.js', 'text/javascript; charset=utf-8'],
@@ -26,6 +27,9 @@ for (const [route, file, type] of [
   ['/static/mail-settings-server.js', 'static/mail-settings-server.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.js', 'static/mail-theme.js', 'text/javascript; charset=utf-8'],
   ['/static/mail-theme.css', 'static/mail-theme.css', 'text/css; charset=utf-8'],
+  ['/static/mail-redesign.css', 'static/mail-redesign.css', 'text/css; charset=utf-8'],
+  ['/static/mail-bird.svg', 'static/mail-bird.svg', 'image/svg+xml'],
+  ['/static/hermes-core.svg', 'static/hermes-core.svg', 'image/svg+xml'],
   ['/static/mail-reading.css', 'static/mail-reading.css', 'text/css; charset=utf-8'],
   ['/static/mail-assistant.js', 'static/mail-assistant.js', 'text/javascript'],
   ['/static/mail-compose.js', 'static/mail-compose.js', 'text/javascript'],
@@ -742,7 +746,17 @@ try {
     return active.length === 1 ? active[0].textContent : '';
   })()`);
   assert.match(await activeSender(), /Keep this receipt/, 'Initial highlight follows the selected archive message');
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.thread[aria-pressed=true]')).boxShadow"), 'none');
+  const selectedStyle = () => evaluate("getComputedStyle(document.querySelector('.thread[aria-pressed=true]')).boxShadow");
+  const switchDesign = value => evaluate(`(() => {
+    const choice = document.querySelector('#settingsDesign');
+    choice.value = ${JSON.stringify(value)};
+    choice.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  assert.match(await selectedStyle(), / 3px 0px 0px 0px inset$/, 'New layout marks the selected row');
+  await switchDesign('classic');
+  assert.equal(await selectedStyle(), 'none');
+  await switchDesign('next');
+  assert.match(await activeSender(), /Keep this receipt/, 'Changing layout preserves the open message');
   await until('non-blocking read progress while scan holds the lock', async () =>
     await visible('#reader details[open]:not(.unread)') &&
     await visible('#rows .thread[aria-pressed="true"][data-read-state="pending"] .dot'));
@@ -760,12 +774,16 @@ try {
   await until('explicitly opened sibling', () => readWrites.length === 2);
   assert.deepEqual(readWrites[1], {archive_id: 1, folder: inbox});
   assert.match(await activeSender(), /Move this receipt/);
-  assert(await evaluate(`(() => {
+  const cardColors = () => evaluate(`(() => {
     const active = document.querySelector('#reader .message[data-active-mail][open]');
     const other = document.querySelector('#reader .message[open]:not([data-active-mail])');
-    return active && other && getComputedStyle(active).borderTopColor === 'rgb(53, 77, 118)' &&
-      getComputedStyle(other).borderTopColor === 'rgb(48, 48, 48)';
-  })()`), 'Only the current card has the reference accent when two letters are open');
+    return [active,other].map(card => getComputedStyle(card).borderTopColor);
+  })()`);
+  assert.deepEqual(await cardColors(), ['rgb(100, 128, 170)', 'rgb(51, 60, 73)'],
+    'Only the current card has the reference accent when two letters are open');
+  await switchDesign('classic');
+  assert.deepEqual(await cardColors(), ['rgb(53, 77, 118)', 'rgb(48, 48, 48)']);
+  await switchDesign('next');
   await evaluate("[...document.querySelectorAll('#reader details[open] > summary')].find(s=>s.textContent.includes('Move this receipt')).click()");
   const retryRead = '#reader details[open] [data-read-status]:not([hidden]) [data-action="read-retry"]';
   await present(retryRead);
@@ -952,7 +970,9 @@ try {
   await rowText('Веток не найдено.');
   assert.equal(await readCount(), null);
   reviewedEmpty = false;
-  await click('#refresh');
+  await click('.list-menu summary');
+  assert(await visible('#menuRefresh'));
+  await click('#menuRefresh');
   await rowText('Reviewed fixture');
   assert(await visible(countChip()));
   assert.deepEqual(await readCount(), ['≥1', 'Как минимум 1 письмо']);
@@ -2002,8 +2022,8 @@ try {
     assert.equal(new Set(Object.values(styles).map(style => style[property])).size, 4, `Each severity has a distinct ${property}`);
   }
   for (const [type, color] of Object.entries({
-    info: 'rgb(155, 189, 255)', success: 'rgb(155, 189, 255)',
-    warning: 'rgb(255, 209, 131)', error: 'rgb(255, 173, 174)',
+    info: 'rgb(159, 195, 255)', success: 'rgb(142, 214, 179)',
+    warning: 'rgb(239, 197, 134)', error: 'rgb(255, 163, 167)',
   })) {
     assert.deepEqual(styles[type].colors, {title: color, glyph: color, accent: color}, `${type} palette`);
   }

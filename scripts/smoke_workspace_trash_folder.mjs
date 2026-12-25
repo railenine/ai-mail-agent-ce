@@ -1,5 +1,6 @@
 // node scripts/smoke_workspace_trash_folder.mjs /path/to/chromium (Node 22+).
 import assert from 'node:assert/strict';
+import {crc32,deflateRawSync} from 'node:zlib';
 import {once} from 'node:events';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -22,6 +23,43 @@ function message(id) {
     trashed_at:'2026-01-03T08:00:00.'+id+'456Z', unread:false, attachments:[]};
 }
 
+// Produce a small, compressed first sheet without a spreadsheet dependency.
+function sampleWorkbook() {
+  const local = [], central = [];
+  let offset = 0, index = 0;
+  for (const [file,xml] of Object.entries({
+    'xl/workbook.xml':'<workbook xmlns:r="urn:rel"><sheets><sheet name="Заказы" r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':'<Relationships><Relationship Id="r1" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/sharedStrings.xml':'<sst><si><t>&lt;img src=x&gt;</t></si></sst>',
+    'xl/worksheets/sheet2.xml':'<worksheet><sheetData><row r="7"><c r="A7" t="s"><v>0</v></c><c r="C7"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>',
+  })) {
+    const name=Buffer.from(file), raw=Buffer.from(xml), packed=deflateRawSync(raw);
+    const header=Buffer.alloc(30), entry=Buffer.alloc(46);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20,4);
+    header.writeUInt16LE(8,8);
+    header.writeUInt32LE(crc32(raw),14);
+    header.writeUInt32LE(packed.length,18);
+    header.writeUInt32LE(raw.length,22);
+    header.writeUInt16LE(name.length,26);
+    entry.writeUInt32LE(0x02014b50);
+    header.copy(entry,6,4);
+    entry.writeUInt32LE(offset,42);
+    local.push(header,name,packed);
+    central.push(entry,name);
+    offset+=header.length+name.length+packed.length;
+    index++;
+  }
+  const end=Buffer.alloc(22), directory=Buffer.concat(central);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(index,8);
+  end.writeUInt16LE(index,10);
+  end.writeUInt32LE(directory.length,12);
+  end.writeUInt32LE(offset,16);
+  return Buffer.concat([...local,directory,end]);
+}
+
+const files = ['plan.txt','orders.xlsx','sample.png','broken.xlsx'];
 let state;
 const server = createServer(async (req,res) => {
   const {pathname,searchParams} = new URL(req.url,'http://fixture.invalid');
@@ -59,6 +97,15 @@ const server = createServer(async (req,res) => {
       return {id:emailId,sender,subject,received_at,folders,trashed_at,has_attachments:id===113};
     }),total:state.ids.length});
   }
+  const download=pathname.match(/\/archive\/trash\/113\/attachments\/(\d+)$/);
+  if (download) {
+    state.requests = (state.requests || 0)+1;
+    if (state.requests===1) return json({},503);
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment'});
+    return res.end([Buffer.from('<b>текст</b>'), sampleWorkbook(),
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'),
+      Buffer.from('invalid')][Number(download[1])]);
+  }
   const detail = pathname.match(/\/archive\/trash\/(\d+)$/);
   if (detail) {
     const id=Number(detail[1]);
@@ -66,8 +113,8 @@ const server = createServer(async (req,res) => {
     if (!state.ids.includes(id)) return json({},404);
     const html='<p>'+message(id).body_text+'</p>';
     const formatted=id===113 ? {html,html_with_media:html+'<img src="https://images.fixture.invalid/hidden.png" alt="Fixture">'} : null;
-    return json({message:{...message(id),formatted,uid:null,unread:true,original_available:true,has_attachments:id===113,attachments:['plan.txt'],
-      attachment_downloads:[{part_id:0,filename:'plan.txt',original_sha256:'a'.repeat(64)}]},
+    return json({message:{...message(id),formatted,uid:null,unread:true,original_available:true,has_attachments:id===113,attachments:files,
+      attachment_downloads:files.map((filename,part_id)=>({part_id,filename,original_sha256:'a'.repeat(64)}))},
       folders:['INBOX'],trashed_at:detailTimestamp(id)});
   }
   if (pathname.endsWith('/compose/lookup')) return json({drafts:[]});
@@ -123,6 +170,7 @@ try {
       await click(trashId);
       await click('#trashRetryList');
       await until('Two deleted messages in the regular list',()=>visible(row(113)));
+      assert(await visible('#refresh'), 'Refresh remains available when the archive trash hides the menu');
       assert(await visible(row(113)+' .mail-clip'));
       assert(!await visible(row(112)+' .mail-clip'));
       assert(!await page.inspect('!!document.querySelector("dialog[open]")'));
@@ -136,6 +184,43 @@ try {
       assert(await includes('#reader','Изображения в корзине скрыты.'));
       assert(await visible('#reader a[href="/api/workspace/archive/trash/113/original"]'));
       assert(await visible('#reader a[href^="/api/workspace/archive/trash/113/attachments/0?original_sha256="]'));
+      assert(!state.requests,'No attachment is fetched until requested');
+      assert(await page.inspect('[...document.querySelectorAll(".trash-letter dt")].every(dt=>dt.offsetHeight<=parseFloat(getComputedStyle(dt).lineHeight)+1)'));
+      const modal = '#filePreviewDialog';
+      const openPreview = filename => click('[data-preview-file="'+filename+'"]');
+      const closePreview = async () => {
+        assert(await page.inspect('document.querySelector("#filePreviewDialog").scrollWidth <= innerWidth'));
+        await click(modal+' .close');
+        await until('File preview closed',()=>page.inspect('!document.querySelector("#filePreviewDialog")'));
+      };
+      await openPreview('plan.txt');
+      await click('[data-file-retry]');
+      await until('File text shown literally',()=>includes(modal+' pre','<b>текст</b>'));
+      assert(!await visible(modal+' pre b'));
+      await closePreview();
+      await openPreview('orders.xlsx');
+      await until('First sheet with blank column and cached formula',()=>visible(modal+' td'));
+      assert.deepEqual(await page.inspect('Array.from(document.querySelectorAll("#filePreviewDialog td"),c=>c.textContent)'),
+        ['<img src=x>','','3']);
+      assert(!await visible(modal+' img'));
+      await closePreview();
+      await openPreview('sample.png');
+      await click('[data-file-zoom=in]');
+      assert(await includes(modal+' output','200%'));
+      await click('[data-file-zoom=fit]');
+      assert(await includes(modal+' output','100%'));
+      await closePreview();
+      await openPreview('broken.xlsx');
+      await until('Invalid workbook can be retried',()=>visible('[data-file-retry]'));
+      await closePreview();
+      assert.equal(state.requests,5);
+      await openPreview('plan.txt');
+      await until('Preview restored',()=>visible(modal+' pre'));
+      // A synthetic form emits the logout signal without ever posting credentials.
+      await page.inspect('(() => {const f=document.createElement("form");f.setAttribute("action","/logout");document.body.append(f);f.dispatchEvent(new Event("submit",{bubbles:true}));f.remove()})()');
+      assert(!await page.inspect('!!document.querySelector("#filePreviewDialog")'));
+
+
       assert(!await page.inspect('!!document.querySelector("#reader [data-action=archive-trash], #reader [data-action=archive-move], #reader [data-compose-mode], #reader [data-mail-follow-up], #reader [data-action=favorite]")'));
       for (const type of ['keyDown','keyUp']) await page.command('Input.dispatchKeyEvent',{type,key:'Delete',code:'Delete',windowsVirtualKeyCode:46});
       assert(!await visible('#messageTrashDialog[open]'));
@@ -149,6 +234,13 @@ try {
       await click('#trashRestoreMessage');
       await until('Successful single restore removes only chosen message',()=>state.ids.join(',')==='113,111');
       await until('Returned list no longer contains restored message',async()=>await visible(row(113)) && !await visible(row(112)));
+      for (const id of [113,111]) await click(select(id));
+      assert(await includes('#trashSelectedCount','Выбрано 2'));
+      if (mobile) assert(await page.inspect('document.querySelector("#trashRestoreSelected").offsetTop === document.querySelector("#trashPurgeSelected").offsetTop'));
+      await click('#trashClearSelected');
+      assert(!await visible('#trashRestoreSelected'));
+      assert(!await page.inspect('!!document.querySelector("[data-trash-select]:checked")'));
+      assert.deepEqual(state.ids,[113,111]);
       for (const id of [113,111]) await click(select(id));
       await click('#trashRestoreSelected');
       await until('Empty trash is shown',()=>includes('#rows','пуст'));

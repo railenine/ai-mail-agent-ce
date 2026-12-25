@@ -7,6 +7,7 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
   const catalogStatus = byId('filingCatalogStatus'), recovery = byId('filingRecovery');
   const add = byId('filingAdd'), save = byId('filingSave'), preview = byId('filingPreview');
   const retry = byId('filingRetry');
+  const search = byId('filingSearch'), count = byId('filingCount'), empty = byId('filingEmpty');
   let session;
 
   function destinationOptions(current) {
@@ -18,7 +19,7 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
   }
 
   const editor = createMailRuleCards({
-    cards, add, text, icon, title:'Название фильтра', noun:'Фильтр', changed,
+    cards, add, text, icon, search, title:'Название фильтра', noun:'Фильтр', changed,
     defaults:() => ({name:'', enabled:true, destination:'',
                      match:'all', filters:[{}]}),
     extra:rule => `<div class="filing-destination"><label>Переместить в<select data-filing-destination>${destinationOptions(rule.destination)}</select></label>
@@ -27,21 +28,50 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
                          enabled:card.querySelector('[data-filing-enabled]').checked}),
   });
 
+  function showMatches() {
+    const total = cards.children.length;
+    const matches = editor.sync();
+    count.textContent = session?.loaded ? (search.value.trim() ? matches + ' из ' + total : 'Всего ' + total) : '';
+    byId('filingSearchHint').hidden = !search.value.trim();
+    empty.hidden = !session?.loaded || matches !== 0;
+    empty.textContent = total ? 'Фильтров с таким названием или папкой нет.' : 'Фильтров пока нет.';
+  }
+  cards.addEventListener('click', event => {
+    const toggle = event.target.closest('[data-filing-toggle]');
+    if (!toggle || !search.value.trim()) return;
+    showMatches();
+    if (toggle.closest('.thread-rule').hidden) search.focus();
+  });
+  // Applying filters can move old mail too. Keep Enter for explicit button activation.
+  byId('filingForm').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing &&
+        event.target.matches('#filingSearch, [data-rule-name], [data-condition-value]')) event.preventDefault();
+  });
+  search.addEventListener('input', () => {
+    editor.expand(null);
+    showMatches();
+  });
+
   function controls() {
     const locked = !session?.loaded || session.saving;
     byId('filingEditor').inert = Boolean(locked);
+    search.disabled = Boolean(locked);
     save.disabled = Boolean(locked);
-    retry.disabled = locked || !session.hasIssue || JSON.stringify(editor.read()) !== session.initialShape;
+    retry.disabled = locked || !session.hasIssue || session.dirty;
     add.disabled = locked || !session.paths?.length;
     preview.disabled = locked || !cards.children.length || Boolean(session.preview);
     cancel.disabled = Boolean(session?.saving || session?.loading);
     cancel.textContent = session?.failed ? 'Загрузить снова' : 'Сбросить правки';
-    byId('mailSettingsClose').disabled = Boolean(session?.saving);
+    window.mailSettingsGuard.refresh();
   }
 
-  function changed() {
+  function changed(event) {
     session?.preview?.abort();
-    if (session) session.preview = undefined;
+    if (session) {
+      session.preview = undefined;
+      session.dirty = JSON.stringify(editor.read()) !== session.initialShape;
+    }
+    if (!event) showMatches();
     result.replaceChildren();
     status.textContent = '';
     controls();
@@ -83,6 +113,7 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
       view.paths = data.destinations;
       for (const select of cards.querySelectorAll('[data-filing-destination]')) {
         select.innerHTML = destinationOptions(select.value);
+        editor.summarize(select.closest('.thread-rule'));
       }
       catalogStatus.hidden = view.paths.length > 0;
       catalogStatus.textContent = view.paths.length ? '' : 'Нет доступных серверных папок для переноса.';
@@ -98,6 +129,8 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
     session?.preview?.abort();
     session = undefined;
     cards.replaceChildren();
+    search.value = '';
+    showMatches();
     result.replaceChildren();
     status.textContent = byId('filingIssue').textContent = '';
     recovery.hidden = catalogStatus.hidden = true;
@@ -119,10 +152,11 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
       view.savedRules = data.rules;
       view.hasIssue = Boolean(data.last_error && data.rules.some(rule => rule.enabled));
       editor.render(data.rules);
+      showMatches();
       view.initialShape = JSON.stringify(editor.read());
       controls();
       showRecovery(data);
-      status.textContent = notice || (data.rules.length ? '' : 'Фильтров пока нет.');
+      status.textContent = notice;
     } catch (error) {
       if (view !== session) return;
       view.failed = true;
@@ -139,11 +173,15 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
     const rules = editor.read(), names = new Set();
     for (const [index, rule] of rules.entries()) {
       if (!rule.name || !rule.destination || !rule.filters.length || rule.filters.some(condition => !condition.value)) {
+        editor.reveal(cards.children[index]);
+        showMatches();
         status.textContent = `Фильтр ${index + 1}: укажи название, папку и хотя бы одно заполненное условие.`;
         return;
       }
       const key = rule.name.toLocaleLowerCase();
       if (names.has(key)) {
+        editor.reveal(cards.children[index]);
+        showMatches();
         status.textContent = 'У каждого фильтра должно быть своё название.';
         return;
       }
@@ -164,15 +202,21 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
       const data = await loadJSON(endpoint + '/preview',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(body),signal:request.signal});
       if (view !== session || request.signal.aborted) return;
-      result.innerHTML = `<p>Проверено писем: ${text(data.examined)}. ${data.truncated ? 'Показана выборка из последних писем. ' : ''}Письма при проверке остаются на месте.</p>` +
-        (data.groups.length ? '<ul>' + data.groups.map(g=>`<li>${text(g.name)} → ${text(g.destination)} · к переносу: ${text(g.messages)}</li>`).join('') + '</ul>' : '') +
+      const total = data.groups.reduce((sum, group) => sum + group.messages, 0);
+      result.innerHTML = `<div class="filing-totals"><strong>К переносу · ${text(total)}</strong><span>Проверено писем · ${text(data.examined)}</span></div>
+        <p>${data.truncated ? 'Показана выборка из последних писем. ' : ''}Письма при проверке остаются на месте.</p>` +
+        (data.groups.length ? '<ol>' + data.groups.map(g=>`<li><span><bdi>${text(g.name)}</bdi> → <bdi>${text(g.destination)}</bdi></span><strong>${text(g.messages)}</strong></li>`).join('') + '</ol>' : '') +
         (data.already_in_destination ? `<p>Уже в нужной папке: ${text(data.already_in_destination)}.</p>` : '') +
         (data.unavailable ? `<p>Недоступны для переноса: ${text(data.unavailable)}.</p>` : '') +
         (data.unreadable ? `<p>Не удалось проверить писем: ${text(data.unreadable)}.</p>` : '');
     } catch (error) {
       if (view === session && !request.signal.aborted) result.textContent = 'Не удалось проверить письма. Проверь доступность IMAP и архива.';
     } finally {
-      if (view === session && view.preview === request) { view.preview = undefined; controls(); }
+      if (view === session && view.preview === request) {
+        view.preview = undefined;
+        controls();
+        if (result.getClientRects().length) result.scrollIntoView({block:'start'});
+      }
     }
   });
 
@@ -200,6 +244,10 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
         'Не удалось подтвердить сохранение. Открой фильтры снова.';
     }
   }
+  window.mailSettingsGuard.register(byId('filingForm'), {
+    dirty:() => !!session?.dirty,
+    busy:() => !!session?.saving,
+  });
   retry.addEventListener('click',() => void persist(true));
   byId('filingForm').addEventListener('submit', event => { event.preventDefault(); void persist(false); });
   cancel.addEventListener('click', () => void load());
@@ -216,35 +264,74 @@ function createMailFilingFilters({byId, text, icon, loadJSON}) {
   }};
 }
 
-function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
+function createSmartFiling({byId, text, icon, plural, shortTime, loadJSON}) {
   const dialog = byId('smartFilingDialog'), result = byId('smartFilingResult'), status = byId('smartFilingStatus');
   const confirm = byId('smartFilingConfirm'), retry = byId('smartFilingRetry'), close = byId('smartFilingClose');
-  const fields = {subject:'Тема', sender:'Отправитель', recipient:'Адресат', text:'Текст'};
-  const operators = {contains:'содержит', equals:'равно'};
+  const cards = byId('smartFilingRules'), preview = byId('smartFilingPreview'), fields = byId('smartFilingEditor');
+  const scroll = dialog.querySelector('.smart-filing-body');
   let session;
 
-  function renderProposal(data, view) {
+  const editor = createMailRuleCards({
+    cards, text, icon, title:'Название правила',
+    extra:rule => `<label>Переместить в<select data-filing-destination>${session.paths.map(path =>
+      `<option value="${text(path)}"${path === rule.destination ? ' selected' : ''}>${text(path)}</option>`).join('')}</select></label>`,
+    readExtra:card => ({enabled:true, destination:card.querySelector('[data-filing-destination]').value}),
+    changed() {
+      if (!session) return;
+      cards.querySelectorAll('.smart-reason').forEach(node => node.remove());
+      invalidate('Правила изменены. Проверьте, какие письма попадут в папки.', 'edited');
+    },
+  });
+
+  function show(message, state) {
+    status.textContent = message;
+    dialog.dataset.state = state;
+    if (state !== 'edited') scroll.scrollTop = 0;
+  }
+  function controls() {
+    const view = session;
+    const busy = view.saving || view.loading || view.paging;
+    fields.disabled = !!busy;
+    confirm.hidden = !view.proposal;
+    confirm.disabled = !!busy || !view.proposal;
+    retry.hidden = !!view.saving || !!view.loading;
+    retry.disabled = !!view.paging;
+    retry.textContent = cards.childElementCount ? 'Проверить заново' : 'Повторить';
+    close.disabled = !!view.saving;
+    close.textContent = cards.childElementCount ? 'Отклонить' : 'Закрыть';
+    const more = preview.querySelector('[data-smart-filing-more]');
+    if (more) more.disabled = !!busy;
+  }
+  function invalidate(message, state = 'error') {
+    session.proposal = null;
+    preview.replaceChildren();
+    show(message, state);
+    controls();
+  }
+  function renderRules(data) {
+    session.paths = data.destinations;
+    editor.render(data.rules.map(entry => entry.rule));
+    [...cards.children].forEach((card, i) => {
+      const reason = data.rules[i].reason;
+      if (!reason) return;
+      const note = document.createElement('small');
+      note.className = 'smart-reason';
+      note.textContent = 'Hermes · ' + reason;
+      card.querySelector('.rule-info').append(note);
+    });
+    result.hidden = false;
+  }
+  function renderPreview(data, view) {
     const newNames = new Set(data.rules.map(entry => entry.rule.name));
-    const rules = data.rules.map(({rule, reason}) => {
-      const filters = rule.filters.map(f =>
-        `<li>${text(fields[f.field])} ${text(operators[f.operator])} «${text(f.value)}»</li>`).join('');
-      return `<li class="smart-filing-rule" data-smart-filing-rule>
-        <strong>${text(rule.name)}</strong><span>В папку <bdi>${text(rule.destination)}</bdi></span>
-        <p>${text(reason)}</p><small>${rule.match === 'any' ? 'Любое из условий' : 'Все условия'}</small>
-        <ul>${filters}</ul></li>`;
-    }).join('');
-    result.innerHTML = `<h3>Предложенные правила · ${data.rules.length}</h3>
-      <ol class="smart-filing-rules">${rules}</ol>`;
-    if (!data.token) return;
     const total = data.total ?? data.messages.length;
-    result.insertAdjacentHTML('beforeend', `<p class="threading-note">Действующие правила имеют приоритет. После подтверждения автоперенос обработает старые и новые подходящие письма во всех обычных папках IMAP. Архивные копии перейдут в те же папки.</p>
-      <h3>К переносу сейчас · ${plural(total)}</h3><small class="threading-note">По данным последней синхронизации</small>
-      <ul class="smart-filing-messages"></ul>`);
+    preview.innerHTML = `<div class="smart-total"><h3>К переносу · ${plural(total)}</h3>
+      <small>По последней синхронизации</small></div>
+      <ul class="smart-filing-messages"></ul>`;
     if (!total) {
-      result.insertAdjacentHTML('beforeend', '<p class="threading-note">Сейчас переносов нет. Правила будут учитывать новые подходящие письма.</p>');
+      preview.insertAdjacentHTML('beforeend', '<p>Сейчас совпадений нет. Правила сработают для будущих писем.</p>');
       return;
     }
-    const list = result.querySelector('.smart-filing-messages');
+    const list = preview.querySelector('.smart-filing-messages');
     const more = document.createElement('button');
     more.type = 'button'; more.className = 'button'; more.dataset.smartFilingMore = '';
     list.after(more);
@@ -254,12 +341,12 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
       const rows = rowsInPage.slice(position, position + 40).map(m => {
         const subject = text(m.subject || '(Без темы)');
         const title = Number.isSafeInteger(m.archive_id) && m.archive_id > 0
-          ? `<a href="/mail/thread/${m.archive_id}" target="_blank" rel="noopener noreferrer">${subject}</a>` : subject;
+          ? `<a href="/mail/thread/${m.archive_id}" target="_blank" rel="noopener noreferrer" title="Открыть письмо в новой вкладке">${subject}</a>` : subject;
         const meta = [m.sender, shortTime(m.received_at)].filter(Boolean).join(' · ');
         return `<li data-smart-filing-message="${text(m.archive_id)}">
           <strong>${title}</strong><small>${text(meta)}</small>
-          <div class="smart-filing-route"><bdi>${text(m.source)}</bdi> → <bdi>${text(m.destination)}</bdi></div>
-          <small>${newNames.has(m.rule_name) ? 'Правило' : 'Действующее правило'} · ${text(m.rule_name)}</small></li>`;
+          <div class="smart-filing-route">${icon('folder')}<bdi>${text(m.source)}</bdi> → <bdi>${text(m.destination)}</bdi></div>
+          <small>${newNames.has(m.rule_name) ? 'Новое правило' : 'Действующее правило'} · ${text(m.rule_name)}</small></li>`;
       });
       position += rows.length;
       list.insertAdjacentHTML('beforeend', rows.join(''));
@@ -272,7 +359,7 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
       if (position < rowsInPage.length) { appendBatch(true); return; }
       if (nextOffset === null) return;
       view.paging = true;
-      more.disabled = confirm.disabled = true;
+      controls();
       more.textContent = 'Загружаем письма…';
       try {
         const page = await request('page', {...confirmationBody(view), offset:nextOffset}, view);
@@ -282,25 +369,27 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
         rowsInPage = page.messages;
         position = 0;
         nextOffset = page.next_offset ?? null;
-        status.textContent = data.reason || '';
+        if (dialog.dataset.state === 'error') {
+          dialog.dataset.state = 'ready';
+          status.textContent = 'Список обновлён.';
+        }
         appendBatch(true);
       } catch (error) {
         if (view !== session || view.controller.signal.aborted) return;
         if ([401,403,409].includes(error.status)) {
-          status.textContent = failure(error, false);
-          view.proposal = null;
-          confirm.hidden = true;
-          result.replaceChildren();
-          retry.hidden = false;
+          invalidate(failure(error, false));
+          view.paging = false;
+          controls();
           retry.focus();
         } else {
+          dialog.dataset.state = 'error';
           status.textContent = 'Не удалось загрузить следующую страницу. Попробуйте ещё раз.';
           more.textContent = 'Повторить загрузку';
         }
       } finally {
         if (session === view) {
           view.paging = false;
-          confirm.disabled = more.disabled = false;
+          controls();
         }
       }
     });
@@ -314,7 +403,7 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
     return loadJSON('/api/workspace/smart-filing/' + action, {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
       signal:view.controller.signal, cache:'no-store',
-    }, {readConflict:true, readForbidden:true});
+    }, {readConflict:true, readForbidden:true, readValidation:true});
   }
   function failure(error, saving) {
     if (error.code === 'move_disabled') return 'Автоперенос по IMAP отключён в настройках панели.';
@@ -324,65 +413,79 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
     if (error.code === 'sync_required') return 'Идёт сверка папок с IMAP. Обновите предложение после синхронизации.';
     if (error.code === 'move_busy') return 'Выполняется другой перенос. Обновите предложение немного позже.';
     if (error.status === 409) {
-      return 'Состав писем, состояние папок или правила изменились. Обновите предложение.';
+      return 'Состав писем, состояние папок или правила изменились. Проверьте предложение заново.';
     }
+    if (error.status === 422) return error.validation || 'Проверьте названия, условия и папки назначения.';
     if (saving) return 'Не удалось подтвердить результат. Проверьте раздел «Автоперенос писем» и обновите предложение.';
     if (error.status === 429) return 'Hermes занят. Повторите запрос немного позже.';
     if (error.status === 504) return 'Hermes не успел ответить. Запросите предложение ещё раз.';
     if (error.status === 503) return 'Проверьте доступность Hermes и синхронизации IMAP, затем повторите запрос.';
     return 'Не удалось получить предложение. Попробуйте ещё раз.';
   }
-  async function propose() {
+  async function check() {
     const view = session;
-    view.proposal = null;
-    retry.hidden = confirm.hidden = true;
-    close.textContent = 'Отмена';
-    result.replaceChildren();
-    status.textContent = 'Hermes подбирает правила и проверяет, куда попадут письма…';
+    if (!view || view.loading || view.saving || view.paging) return;
+    const recheck = cards.childElementCount > 0;
+    const rules = editor.read();
+    const invalid = rules.findIndex(rule => !rule.name || !rule.destination || !rule.filters.length ||
+      rule.filters.some(filter => !filter.value));
+    if (invalid >= 0) {
+      invalidate('Заполните название, папку и хотя бы одно условие. Удалите пустые условия.');
+      editor.reveal(cards.children[invalid]);
+      return;
+    }
+    view.loading = true;
+    invalidate(recheck ? 'Проверяем правила по архиву…' : 'Hermes подбирает правила по примерам писем из архива…', 'loading');
     try {
-      const data = await request('propose', {path:view.path}, view);
+      const data = await request(recheck ? 'preview' : 'propose', recheck ? {path:view.path, rules} : {path:view.path}, view);
       if (view !== session) return;
-      status.textContent = data.reason || (data.rules.length ? '' : 'Подходящих правил пока не найдено.');
-      if (data.rules.length) renderProposal(data, view);
-      if (data.token && data.rules.length) {
-        view.proposal = data;
-        confirm.hidden = false;
-      } else {
-        close.textContent = 'Закрыть';
-        retry.hidden = false;
+      if (!data.rules.length || !data.token) {
+        show(data.reason || 'Подходящих правил пока нет.', 'empty');
+        return;
       }
+      if (!data.rules.every(({rule}) => data.destinations.includes(rule.destination))) {
+        throw new Error('Missing destination');
+      }
+      renderRules(data);
+      view.proposal = data;
+      show(recheck ? 'Состав обновлён. Проверьте список перед подтверждением.' :
+        'Hermes предложил правила. Раскройте правило, чтобы изменить условия или папку.', 'ready');
+      renderPreview(data, view);
+      if (recheck) preview.focus();
     } catch (error) {
       if (view !== session || view.controller.signal.aborted) return;
-      status.textContent = failure(error, false);
-      retry.hidden = false;
+      invalidate(failure(error, false));
+    } finally {
+      if (view === session) {
+        view.loading = false;
+        controls();
+      }
     }
   }
   async function applyProposal() {
-    const view = session, data = view?.proposal;
-    if (!data || view.saving || view.paging) return;
+    const view = session;
+    if (!view?.proposal || view.saving || view.paging || view.loading) return;
     view.saving = true;
-    confirm.disabled = close.disabled = true;
-    const more = result.querySelector('[data-smart-filing-more]');
-    if (more) more.disabled = true;
-    status.textContent = 'Сверяем список писем и сохраняем правила…';
+    controls();
+    show('Сверяем список писем и сохраняем правила…', 'saving');
     try {
       const saved = await request('confirm', confirmationBody(view), view);
       if (view !== session) return;
-      result.replaceChildren();
-      status.textContent = `Правила сохранены · ${saved.saved}. К фоновому переносу · ${plural(saved.queued)}.`;
-      close.textContent = 'Готово';
+      result.hidden = true;
+      cards.replaceChildren();
+      invalidate(`Сохранено правил · ${saved.saved}. К фоновому переносу · ${plural(saved.queued)}.`, 'saved');
     } catch (error) {
       if (view !== session || view.controller.signal.aborted) return;
-      status.textContent = failure(error, true);
-      result.replaceChildren();
-      retry.hidden = false;
+      invalidate(failure(error, true));
     } finally {
       if (view === session) {
         view.saving = false;
-        view.proposal = null;
-        confirm.hidden = true;
-        confirm.disabled = close.disabled = false;
-        (retry.hidden ? close : retry).focus();
+        controls();
+        if (result.hidden) {
+          close.textContent = 'Готово';
+          retry.hidden = true;
+          close.focus();
+        } else retry.focus();
       }
     }
   }
@@ -390,23 +493,25 @@ function createSmartFiling({byId, text, plural, shortTime, loadJSON}) {
     const opener = session?.opener;
     session?.controller.abort();
     session = undefined;
-    result.replaceChildren();
+    result.hidden = true;
+    cards.replaceChildren();
+    preview.replaceChildren();
     status.textContent = '';
     if (dialog.open) dialog.close();
     if (restoreFocus && opener?.isConnected) opener.focus({preventScroll:true});
   }
   close.addEventListener('click', () => reset(true));
-  retry.addEventListener('click', () => void propose());
+  retry.addEventListener('click', () => void check());
   confirm.addEventListener('click', () => void applyProposal());
   dialog.addEventListener('cancel', event => { if (session?.saving) event.preventDefault(); });
   dialog.addEventListener('close', () => { if (!dialog.open) reset(true); });
   return {reset, open(path, opener) {
     if (dialog.open) return;
     session = {path, opener, controller:new AbortController()};
-    byId('smartFilingSource').textContent = 'Подбор по папке · ' + path;
+    byId('smartFilingSource').textContent = 'Папка для анализа · ' + path;
     close.disabled = confirm.disabled = false;
     dialog.showModal();
     close.focus();
-    void propose();
+    void check();
   }};
 }

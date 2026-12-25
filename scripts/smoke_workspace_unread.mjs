@@ -70,6 +70,10 @@ const server = createServer(async (req, res) => {
     bulkWrites++; unread.delete(103);
     return json({count:1,pending:0});
   }
+  if (pathname.endsWith('/folders') && idleInbox?.starting) return json({
+    enabled:true, reader_account_context:'fixture-reader', archive_provisional:true,
+    archive:{state:'starting',messages_archived:61}, folders:[{path:'INBOX',kind:'folder',
+      selectable:true,delimiter:null,archive_ready:true,archive_only:true,unread_count:0}]});
   if (pathname.endsWith('/folders')) return json({enabled:true, reader_account_context:'fixture-reader',
     archive:{state:'ready',messages_archived:61}, folders:[{path:'INBOX',kind:'inbox',selectable:true,delimiter:'/',archive_ready:true,
       unread_count:idleInbox ? idleInbox.latest-300 : Number(retained.unread)+Number(older.unread)+Number(newer.unread),
@@ -90,7 +94,14 @@ const server = createServer(async (req, res) => {
             : {archive_ids:includesReply ? [300,303] : [id]}),
           archive_revision:live ? null : 'r'+anchor, unread:includesReply || id>300, message_count:includesReply ? 2 : 1};
       });
-      return json({archived:!live, uid_validity:41, scanned:threads.length, total:threads.length, has_more:false, threads});
+      if (idleInbox.paged && idleInbox.latest <= 301) {
+        // Keep the selected letter beyond page one across the cold-start refresh.
+        const first = !Number(searchParams.get('offset'));
+        const page = first ? [{...message(299,299,'Письмо 299'),uids:[299],archive_ids:[299],message_count:1}] : threads;
+        return json({archived:true,uid_validity:idleInbox.starting ? 0 : 41,scanned:page.length,
+          total:threads.length+1,has_more:first,threads:page});
+      }
+      return json({archived:!live, uid_validity:idleInbox.starting ? 0 : 41, scanned:threads.length, total:threads.length, has_more:false, threads});
     }
     const row = (m, group, extras={}) => ({...m, archive_id:live ? null : m.id,
       uids:(live ? group : [m]).map(x=>x.uid).filter(Boolean), archive_ids:group.map(x=>x.id),
@@ -210,7 +221,7 @@ try {
     const {until,click,set} = browserFormControls(page,mobile);
     const has = (expr) => () => page.inspect(expr);
     const badge = n => until('Folder count '+n+' with children from the selected source', has(
-      'document.querySelector("[data-server-folder]") && Number(document.querySelector("#listTitle .counter")?.textContent||0)==='+n+
+      'document.querySelector("[data-server-folder]") && !document.querySelector("#listTitle .counter")'+
       ' && Number(document.querySelector("[data-server-folder]")?.querySelector(".counter")?.textContent||0)==='+(n+Number(activeSource==='archive'))));
     const source = async name => {
       if (mobile) await set('#sourcePicker',name); else await click('[data-read-source="'+name+'"]');
@@ -223,7 +234,7 @@ try {
       await badge(3);
       await source('server'); await badge(2);
       await source('archive'); await badge(3);
-      await click('.list-menu > summary'); await click('[data-filter=unread]');
+      await click('.list-menu > summary'); await click('#listShowFilters'); await click('[data-filter=unread]');
       await until('Both archive matches found on first filtered page',has('document.querySelectorAll("#rows .thread.unread").length === 2'));
       const retainedRow = '[data-thread="archive-101"]';
       await click(retainedRow);
@@ -259,7 +270,7 @@ try {
       await until('Another explicit click opens the next unread member',() => !unread.has(103));
       await badge(0);
       if (mobile) await click('[data-pane-target=list]');
-      await click('.list-menu > summary'); await click('[data-filter=all]');
+      await click('.list-menu > summary'); await click('#listShowFilters'); await click('[data-filter=all]');
       await click(mode==='server' ? '[data-thread="imap-16"]' : '[data-thread="archive-105"]');
       for(const order of ['newest','oldest']) {
         await set('#reader .reader-order',order);
@@ -290,7 +301,8 @@ try {
     const uid={102:12,103:13};
     const row=id=>live ? `[data-thread="imap-${uid[id]}"]` : `[data-thread="archive-${id}"]`;
     const key=id=>live ? 'bound-'+id : id;
-    const counter=async()=>Number(await page.inspect('document.querySelector("#listTitle .counter")?.textContent||0'));
+    // The parent includes one archive-only unread child.
+    const counter=async()=>Number(await page.inspect('document.querySelector("[data-server-folder]")?.querySelector(".counter")?.textContent||0'))-Number(!live);
     try {
       await page.command('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile});
       await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
@@ -342,7 +354,8 @@ try {
     const mobile = width === 390;
     unread = new Set();
     writes = [];
-    idleInbox = {latest:300, probes:0};
+    const cold = mobile && mode === 'archive';
+    idleInbox = {latest:300, probes:0, starting:cold, paged:cold};
     const page = await browser.page();
     const {until, click, set} = browserFormControls(page,mobile);
     const row = id => `[data-thread="${mode === 'server' ? 'imap' : 'archive'}-${id}"]`;
@@ -360,10 +373,21 @@ try {
       const scroll = mobile ? 0 : await page.inspect('(()=>{const reader=document.querySelector("#reader");reader.scrollTop=180;return reader.scrollTop})()');
       if (!mobile) assert(scroll > 0);
 
+      const glyph = () => page.inspect('document.querySelector("[data-server-folder] use")?.getAttribute("href")');
+      assert.equal(await glyph(),'#i-inbox');
+      if (!idleInbox.starting) {
+        idleInbox.starting = true;
+        for (const stream of streams) stream.write('event: sync\ndata: {}\n\n');
+        await until('Temporary catalog retained',()=>page.inspect('document.querySelector("#catalogNote").textContent.includes("Сверяем")'));
+        assert.equal(await glyph(),'#i-inbox');
+        assert(await page.inspect('document.querySelector("#reader .letter")?.innerText.includes("Строка для чтения")'));
+      }
+      idleInbox.starting = false;
       // Observe the two unrelated arrivals without interacting with the tab.
       idleInbox.latest = 301;
       for (const stream of streams) stream.write('event: sync\ndata: {"revision":"301"}\n\n');
       await until('New incoming letter appears on SSE',()=>hasRow(301));
+      if (cold) assert(await page.inspect(`document.querySelector('${row(300)}')?.getAttribute('aria-pressed')==='true'`));
       // Allow the post-IDLE/SSE burst reconciliation to finish before the
       // next arrival, which deliberately gets no notification on this stream.
       await delay(2600);
@@ -372,7 +396,8 @@ try {
       while (!await hasRow(302) && Date.now()<deadline) await delay(160);
       assert(await hasRow(302), 'Idle inbox missed new mail when the open SSE connection lost its notification');
       assert(idleInbox.probes > 0, 'Inbox checked its current revision');
-      assert.equal(Number(await page.inspect('document.querySelector("#listTitle .counter")?.textContent')),2);
+      assert(!await page.inspect('document.querySelector("#listTitle .counter")'));
+      assert.equal(Number(await page.inspect('document.querySelector("[data-server-folder]")?.querySelector(".counter")?.textContent')),2+Number(mode==='archive'));
       assert(await page.inspect('document.querySelector("#listTitle").textContent.includes("Входящие")'));
       assert(await page.inspect('document.querySelector("#reader .letter")?.innerText.includes("Строка для чтения")'));
       if (!mobile) assert.equal(await page.inspect('document.querySelector("#reader").scrollTop'),scroll);

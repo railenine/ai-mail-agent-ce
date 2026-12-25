@@ -187,6 +187,7 @@ class FolderCatalog(BaseModel):
     move_enabled: bool
     folders: list[FolderEntry]
     archive: "ArchiveStatus | None" = None
+    archive_provisional: bool = False
     unread_deferred: bool = False
     catalog_context: str | None = Field(default=None, description="Opaque account and catalog identity; not a capability.")
     reader_account_context: str | None = Field(default=None, description="Opaque reader account identity; not a capability.")
@@ -521,6 +522,7 @@ async def list_imap_folders(
     return FolderCatalog(
         enabled=True, move_enabled=move_enabled, folders=entries,
         **({"archive": archive} if archive else {}),
+        **({"archive_provisional": True} if settings.imap_enabled and snapshot and not snapshot.coverage else {}),
         **({
             "unread_deferred": snapshot is None and unread == "deferred" and any(entry.selectable for entry in entries),
             "catalog_context": _catalog_context(account, move_enabled, entries),

@@ -1,4 +1,13 @@
 (() => {
+  // Route the header button through the existing cancel action. This preserves
+  // save locks, focus restoration and the dialog's own cancellation result.
+  for (const cancel of document.querySelectorAll('dialog [data-dialog-cancel]')) {
+    const dialog = cancel.closest('dialog');
+    const close = dialog.querySelector('.dialog-heading .dialog-close');
+    close.addEventListener('click', () => {
+      if (dialog.open && !cancel.closest('[hidden]')) cancel.click();
+    });
+  }
   const mast = document.querySelector('.mast');
   const search = document.getElementById('search');
   const toggle = document.getElementById('toggleFolderSearch');
@@ -8,87 +17,6 @@
   const listHeader = document.querySelector('.list-header');
   const foldersButton = paneNav.querySelector('[data-pane-target="folders"]');
   const readerButton = paneNav.querySelector('[data-pane-target="reader"]');
-  const settings = document.getElementById('mailSettingsDialog');
-  const settingsButton = document.getElementById('mailSettingsButton');
-  const settingsStatus = document.getElementById('mailSettingsStatus');
-  const searchOptions = [...settings.querySelectorAll('input[name="searchOpening"]')];
-  const searchKey = 'mail.search.opening.v1';
-  const nextSearch = 'Новый режим действует со следующего открытия письма из поиска.';
-  const sessionOnly = 'Не удалось сохранить выбор в браузере. Он действует до перезагрузки страницы.';
-  let searchOpening = 'thread';
-  window.mailPreferences = {searchOpening: () => searchOpening};
-
-  function restoreSearchOpening() {
-    try {
-      const saved = localStorage.getItem(searchKey);
-      searchOpening = searchOptions.find(option => option.value === saved)?.value ?? 'thread';
-      settingsStatus.textContent = 'Выбор сохраняется в этом браузере. ' + nextSearch;
-    } catch {
-      settingsStatus.textContent = sessionOnly;
-    }
-    for (const option of searchOptions) option.checked = option.value === searchOpening;
-  }
-  restoreSearchOpening();
-  window.addEventListener('storage', event => {
-    if (event.key === searchKey || event.key === null) restoreSearchOpening();
-  });
-  const tabs = settings.querySelector('.settings-tabs');
-  const sections = [...settings.querySelectorAll('[data-settings-nav]')].map(tab => {
-    const name = tab.dataset.settingsNav;
-    const panel = settings.querySelector('[data-settings-section="' + name + '"]');
-    tab.id = 'settingsTab-' + name;
-    panel.id = 'settingsPanel-' + name;
-    tab.setAttribute('aria-controls', panel.id);
-    panel.setAttribute('aria-labelledby', tab.id);
-    panel.tabIndex = 0;
-    tab.addEventListener('click', () => selectSection(name));
-    return {name, tab, panel};
-  });
-  function orientTabs() {
-    tabs.setAttribute('aria-orientation', phone.matches ? 'horizontal' : 'vertical');
-    if (settings.open) tabs.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest', inline:'center'});
-  }
-  phone.addEventListener('change', orientTabs);
-  function selectSection(name) {
-    for (const item of sections) {
-      const current = item.name === name;
-      item.panel.hidden = !current;
-      item.tab.setAttribute('aria-selected', String(current));
-      item.tab.tabIndex = current ? 0 : -1;
-      if (current) item.panel.scrollTop = 0;
-    }
-    if (!settings.open) settings.showModal();
-    orientTabs();
-    document.dispatchEvent(new CustomEvent('mail-settings-section', {detail: name}));
-  }
-  tabs.addEventListener('keydown', event => {
-    const index = sections.findIndex(item => item.tab === event.target);
-    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
-    const keys = phone.matches ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-    const size = sections.length;
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? size - 1 :
-      event.key === keys[0] ? (index + size - 1) % size : event.key === keys[1] ? (index + 1) % size : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    selectSection(sections[next].name);
-    sections[next].tab.focus({preventScroll:true});
-  });
-  settingsButton.addEventListener('click', () => {
-    for (const option of searchOptions) option.autofocus = option.checked;
-    selectSection('search');
-  });
-  document.getElementById('mailSettingsClose').addEventListener('click', () => settings.close());
-  settings.addEventListener('change', event => {
-    if (!searchOptions.includes(event.target) || !event.target.checked) return;
-    searchOpening = event.target.value;
-    try {
-      localStorage.setItem(searchKey, searchOpening);
-      settingsStatus.textContent = 'Сохранено в этом браузере. ' + nextSearch;
-    } catch {
-      settingsStatus.textContent = sessionOnly;
-    }
-  });
-
   function placeNavigation() {
     if (phone.matches) {
       listHeader.prepend(foldersButton);

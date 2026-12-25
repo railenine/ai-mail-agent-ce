@@ -86,7 +86,7 @@ window.mailChatLayout = (() => {
   divider.addEventListener('dblclick', resetWidth);
   panel.addEventListener('keydown', event => {
     if (event.key !== 'Tab' || document.body.dataset.assistantLayout !== 'single') return;
-    const controls = [...panel.querySelectorAll('button:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]')]
+    const controls = [...panel.querySelectorAll('button:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]')]
       .filter(el => el.getClientRects().length);
     if (!controls.length) return;
     const first = controls[0], last = controls[controls.length - 1];

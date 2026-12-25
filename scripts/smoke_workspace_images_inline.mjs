@@ -139,6 +139,15 @@ async function exercise(page, width, live, port) {
     await until('Viewer opens over the reader',()=>visible(view));
     assert(await page.inspect('document.querySelector(".mail-photo-view.enlarged").clientWidth >= innerWidth-24'));
     assert(await page.inspect('getComputedStyle(document.querySelector(".mail-photo-view.enlarged")).backgroundColor !== "rgba(0, 0, 0, 0)"'));
+    assert(await page.inspect(`(() => {
+      const viewer = document.querySelector('.mail-photo-view.enlarged.photo-plus');
+      const inside = el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= -1 && r.top >= -1 && r.right <= innerWidth+1 && r.bottom <= innerHeight+1 && r.height > 0;
+      };
+      return viewer && viewer.querySelector('img').clientHeight >= innerHeight/2
+        && [...viewer.querySelectorAll('button,output')].every(inside);
+    })()`), 'Full-height picture and toolbar controls fit even inside links and quoted tables');
     await key('Delete',46);
     assert(!await page.inspect('!!document.querySelector("dialog[open]")'));
     await click(view+' [aria-pressed=false]');

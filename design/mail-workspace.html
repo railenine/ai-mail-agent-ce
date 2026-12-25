@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Почта</title>
-<script src="/static/mail-theme.js?v=settings-10"></script>
-<link rel="icon" type="image/svg+xml" href="/static/mail-logo.svg">
+<script src="/static/mail-theme.js?v=a2-settings-1"></script>
+<link rel="icon" type="image/svg+xml" href="/static/mail-logo.svg?v=bird-1">
 <style>
   :root {
     color-scheme: dark;
@@ -62,11 +62,6 @@
   .server-folder-list { list-style: none; margin: 6px 0 0; padding: 0; }
   .server-folder { display: flex; align-items: center; padding-left: calc(11px * var(--depth)); }
   .server-folder .folder { flex: 1; min-width: 0; padding-left: 4px; }
-  .folder-chevron { flex: none; width: 12px; height: 12px; margin-right: -3px; display: grid; place-items: center; color: var(--faint); }
-  .folder-chevron .icon { width: 12px; height: 12px; stroke-width: 2.2; transition: transform .15s ease; }
-  .folder[aria-expanded="true"] .folder-chevron .icon { transform: rotate(90deg); }
-  .folder:hover .folder-chevron, .folder[aria-pressed="true"] .folder-chevron { color: inherit; }
-  @media (prefers-reduced-motion: reduce) { .folder-chevron .icon { transition: none; } }
   .server-folder .folder:disabled { cursor: default; opacity: .65; background: transparent; }
   .server-folder .folder.mail-drop-target { outline: 2px solid var(--brand); background: var(--accent-bg); color: var(--brand); }
   .server-folder bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -124,17 +119,7 @@
   .crumb .icon { width: 14px; height: 14px; }
   h1 { margin: 0 0 5px; font-size: clamp(1.5rem, .1875rem + 2.3vw, 2.25rem); line-height: 1.2; letter-spacing: -.035em; }
   .thread-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); margin-bottom: 18px; font-size: var(--font-sm); }
-  /* Reserve the same space for loading, completion and retry above the open letter. */
-  .history-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
-    block-size: 3.25rem; margin-bottom: 8px; padding-inline: 10px; background: var(--rail); border: 1px solid var(--line);
-    border-radius: 8px; color: var(--muted); font-size: var(--font-sm); }
-  .history-status { display: flex; align-items: center; gap: 8px; }
-  .history-spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--line); border-top-color: var(--brand);
-    border-radius: 50%; animation: history-spin .8s linear infinite; }
-  @keyframes history-spin { to { transform: rotate(1turn); } }
-  @media (prefers-reduced-motion: reduce) { .history-spinner { animation: none; } }
-  .history-retry[aria-disabled="true"]:not(:focus) { visibility: hidden; }
-  .history-retry[aria-disabled="true"]:focus { opacity: .65; }
+
   .history-heading { margin: 8px 0 0; font-size: 1.0625rem; }
   .messages { display: grid; gap: 8px; margin-bottom: 12px; }
   .message { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
@@ -221,8 +206,9 @@
   .form { display: grid; gap: 12px; }
   .form h2 { margin: 0; }
   .form label { display: grid; gap: 4px; }
-  #signatureText { width: 100%; min-height: 7em; max-height: 40dvh; resize: vertical; font: inherit; color: inherit; padding: 8px 10px; background: var(--reader); border: 1px solid var(--control-border); border-radius: 7px; }
-  #signatureEnabled { width: auto; }
+  #settingsExit .button { white-space: normal; height: auto; min-height: 36px; }
+  #settingsExit footer { gap: 8px; }
+  @media (max-width: 700px) { #settingsExit .button { width: 100%; min-height: 44px; } }
   .form footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
   #messageTrashForm fieldset { margin: 0; min-width: 0; border: 0; padding: 0; }
   #messageTrashForm legend { font-weight: 650; margin-bottom: 5px; }
@@ -352,14 +338,19 @@
   .message-tool[data-action="favorite"][aria-pressed="true"] { color: var(--mark-ink); }
   [data-action="favorite"][aria-pressed="true"] .icon, [data-mark="favorite"] .icon { fill: currentColor; }
 </style>
-<link rel="stylesheet" href="/static/mail-reader-loading.css?v=reader-2">
-<link rel="stylesheet" href="/static/mail-reading.css?v=community-1-inbox-filing">
+<link rel="stylesheet" href="/static/mail-reader-loading.css?v=history-3">
+<link rel="stylesheet" href="/static/mail-reading.css?v=a2-smart-1">
 <link rel="stylesheet" href="/static/mail-theme.css?v=1">
-<link rel="stylesheet" href="/static/mail-assistant.css?v=presets-1">
-<link rel="stylesheet" href="/static/mail-settings.css?v=inbox-filing">
+<link rel="stylesheet" href="/static/mail-assistant.css?v=catalog-hermes-1">
+<link rel="stylesheet" href="/static/mail-settings.css?v=a2-smart-1">
+<link rel="stylesheet" href="/static/mail-redesign.css?v=catalog-hermes-1">
+<link rel="stylesheet" href="/static/mail-composer-design.css?v=a2-editor-1">
+<link rel="stylesheet" href="/static/mail-hermes-design.css?v=catalog-hermes-1">
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></symbol>
   <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l2 3h4l2-3h5"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="4.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19.5" cy="12" r="1.7"/></g></symbol>
@@ -373,6 +364,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   <symbol id="i-thread" viewBox="0 0 24 24"><path d="M20 5H4v12h4v3l4-3h8zM8 9h8m-8 4h6"/></symbol>
+  <symbol id="i-smart" viewBox="0 0 24 24"><path d="M3 7h6l2 2h3m4 3v8H3V7 M18 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2zM19 3v4m-2-2h4"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
   <symbol id="i-order" viewBox="0 0 24 24"><path d="M5 4v15m-3-3 3 3 3-3M11 6h10m-10 5h7m-7 5h4"/></symbol>
@@ -394,7 +386,7 @@
   <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 5 7 6-7 6m6-6h-8c-6 0-8 3-8 8"/></symbol>
 </svg>
 <header class="mast">
-  <div class="brand"><img class="brand-icon" src="/static/mail-logo.svg" alt=""><span>Почта</span></div>
+  <div class="brand"><img class="brand-icon" src="/static/mail-logo.svg?v=bird-1" alt=""><span>Почта</span></div>
   <div id="workspaceSource" class="workspace-source" hidden>
     <div id="sourceSegments" role="group" aria-label="Источник писем">
       <button type="button" data-read-source="archive" aria-pressed="true">Архив</button>
@@ -427,7 +419,7 @@
     <div class="tree-scroll">
     <div class="compose-launchers" data-new-mail-controls hidden>
       <button type="button" class="button primary" data-new-mail><span data-icon="pencil"></span>Написать письмо</button>
-      <button type="button" class="tab" data-new-mail-drafts>Черновики новых писем</button>
+      <button type="button" class="tab" data-new-mail-drafts><span data-icon="draft"></span>Черновики</button>
     </div>
     <nav id="folders" aria-label="Папки"></nav>
     <details class="server-folders" id="serverFolders" open hidden>
@@ -438,7 +430,7 @@
     </details>
     <details class="server-folders" id="agentFolders" open hidden>
       <summary>Мои папки</summary>
-      <ul class="server-folder-list" id="agentFolderList" aria-label="Папки агента"></ul>
+      <ul class="server-folder-list" id="agentFolderList" aria-label="Папки по фильтру"></ul>
       <small class="catalog-note" id="agentNote" role="status"></small>
     </details>
     </div>
@@ -458,22 +450,28 @@
         <details class="panel-menu list-menu">
           <summary class="mast-icon" aria-label="Параметры списка" title="Параметры списка"><span data-icon="more"></span></summary>
           <div class="menu-surface">
-            <button type="button" class="tab" data-new-mail-drafts data-new-mail-controls hidden><span data-icon="draft"></span>Черновики новых писем</button>
+            <button type="button" class="tab" data-new-mail-drafts data-new-mail-controls hidden><span data-icon="draft"></span>Черновики</button>
             <div class="tabs" aria-label="Фильтр списка">
-              <span class="menu-caption"><span data-icon="filter"></span>Фильтры</span>
-              <button class="tab" data-filter="all" aria-pressed="true">Все ветки</button>
-              <button class="tab" data-filter="favorite" aria-pressed="false">Избранное</button>
-              <button class="tab" data-filter="unread" aria-pressed="false">Непрочитанные</button>
+              <button type="button" class="tab" id="listShowFilters" aria-controls="listFilters" aria-expanded="false"><span data-icon="filter"></span>Показывать</button>
+              <div id="listFilters" role="group" aria-label="Показывать">
+                <button type="button" class="tab" id="listFiltersBack">Назад</button>
+                <button class="tab" data-filter="all" aria-pressed="true">Все ветки</button>
+                <button class="tab" data-filter="favorite" aria-pressed="false">Избранное</button>
+                <button class="tab" data-filter="unread" aria-pressed="false">Непрочитанные</button>
+              </div>
             </div>
             <button class="tab" id="threadingSettings" hidden><span data-icon="thread"></span>Формирование веток</button>
+            <button type="button" class="tab" id="menuRefresh" hidden><span data-icon="refresh"></span>Обновить список</button>
             <button type="button" class="tab" id="markFolderRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
-            <button class="tab" id="smartFilingSettings" hidden><span data-icon="spark"></span>Умная сортировка</button>
+            <button class="tab" id="smartFilingSettings" hidden><span data-icon="smart"></span>Умная сортировка</button>
             <button class="tab" id="editFolder" hidden><span data-icon="filter"></span>Фильтр папки</button>
             <small class="folder-window" id="folderWindow" hidden></small>
           </div>
         </details>
       </div>
       <div class="trash-selection-actions">
+          <strong id="trashSelectedCount" role="status" hidden></strong>
+          <button type="button" class="button" id="trashClearSelected" hidden>Снять выбор</button>
         <button id="trashRestoreSelected" type="button" class="button" hidden>Восстановить выбранные</button>
         <button id="trashPurgeSelected" type="button" class="button trash-purge" aria-haspopup="dialog" hidden>Удалить навсегда</button>
       </div>
@@ -486,8 +484,11 @@
 </main>
 <dialog id="mailSettingsDialog" aria-labelledby="mailSettingsTitle">
   <header>
+    <button class="mast-icon" id="mailSettingsBack" type="button" aria-label="К разделам настроек">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
     <h2 id="mailSettingsTitle">Настройки</h2>
-    <button class="mast-icon" id="mailSettingsClose" type="button" aria-label="Закрыть настройки" title="Закрыть"><span data-icon="dismiss"></span></button>
+    <button class="mast-icon" id="mailSettingsClose" type="button" aria-label="Закрыть настройки" title="Закрыть"></button>
   </header>
   <div class="settings-body">
     <div class="settings-tabs" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
@@ -503,12 +504,15 @@
     </div>
     <section role="tabpanel" data-settings-section="appearance" hidden>
       <h3 id="appearanceSettingsTitle">Оформление</h3>
-      <div class="settings-row">
-        <span>Светлая тема</span>
-        <button type="button" id="themeToggle" aria-label="Светлая тема" aria-pressed="false" title="Включить светлую тему">
-          <span></span>
-        </button>
-      </div>
+      <label class="settings-row">Тема
+        <select id="settingsTheme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+      </label>
+      <label class="settings-row">Интерфейс
+        <select id="settingsDesign">
+          <option value="next">Новый</option>
+          <option value="classic">Прежний</option>
+        </select>
+      </label>
       <label class="settings-row">Плотность списков
         <select id="settingsDensity"><option value="normal">Обычная</option><option value="compact">Компактная</option></select>
       </label>
@@ -527,27 +531,31 @@
     </section>
     <section role="tabpanel" data-settings-section="compose" hidden>
       <h3 id="composeSettingsTitle">Написание</h3>
+      <form class="settings-editor" id="signatureForm" hidden>
+        <fieldset disabled>
+          <label class="settings-row">Подпись
+            <textarea id="signatureText" rows="3" maxlength="4000" placeholder="Имя, должность и контакты"></textarea>
+          </label>
+          <label class="settings-row">Добавлять к новым письмам, ответам и пересылкам<input type="checkbox" id="signatureEnabled"></label>
+          <p class="settings-help">Предпросмотр подписи</p>
+          <div class="settings-preview" id="signaturePreview" dir="auto"></div>
+          <button type="submit" class="button primary" id="signatureSave">Сохранить подпись</button>
+        </fieldset>
+        <div id="signatureStatus" class="settings-status" role="status"></div>
+        <button type="button" class="button" id="signatureRetry" hidden>Повторить загрузку</button>
+      </form>
       <div id="settingsCompose"></div>
-      <button type="button" class="button" id="signatureSettings" aria-haspopup="dialog" hidden><span data-icon="pencil"></span>Подпись писем</button>
     </section>
     <section role="tabpanel" data-settings-section="search">
       <h3 id="searchSettingsTitle">Поиск</h3>
       <div id="settingsSearch"></div>
-      <fieldset class="search-settings">
-        <legend>Как открывать найденные письма?</legend>
-        <label>
-          <input type="radio" name="searchOpening" value="thread" checked>
-          <span><strong>Вся ветка</strong><small>Открыть переписку и прокрутить её до найденного письма.</small></span>
-        </label>
-        <label>
-          <input type="radio" name="searchOpening" value="message-thread">
-          <span><strong>Письмо с переходом к ветке</strong><small>Показать письмо и кнопку для загрузки всей ветки.</small></span>
-        </label>
-        <label>
-          <input type="radio" name="searchOpening" value="message">
-          <span><strong>Только письмо</strong><small>Открыть письмо без перехода к переписке.</small></span>
-        </label>
-      </fieldset>
+      <label class="settings-row">Открывать совпадение
+        <select id="searchOpening">
+          <option value="thread">В ветке</option>
+          <option value="message-thread">Письмо с переходом в ветку</option>
+          <option value="message">Только письмо</option>
+        </select>
+      </label>
       <small id="mailSettingsStatus" class="settings-status" role="status"></small>
     </section>
     <section role="tabpanel" data-settings-section="folders" hidden>
@@ -561,16 +569,26 @@
             <h3 id="filingTitle">Автоперенос писем</h3>
             <button type="button" class="button" id="filingAdd">Добавить фильтр</button>
           </div>
-          <p class="threading-note">Первый подходящий фильтр сверху переносит старые и новые письма из «Входящих» и других папок IMAP. Перенос отражается и в архиве.</p>
-          <p class="threading-note">Служебные папки и письма без копии на IMAP пропускаются.</p>
+          <p class="threading-note">Старые и новые письма перемещаются на IMAP и в архиве по первому подходящему фильтру сверху. Служебные папки и письма без копии на IMAP пропускаются.</p>
+          <div class="filing-find">
+            <label for="filingSearch">Поиск по названию или папке</label>
+            <small id="filingCount" role="status"></small>
+            <div class="filing-query"><span data-icon="search"></span>
+              <input id="filingSearch" type="search" autocomplete="off" placeholder="Название или папка">
+            </div>
+            <small id="filingSearchHint" hidden>Очистите поиск, чтобы менять приоритет. Проверка и сохранение учитывают все фильтры.</small>
+          </div>
           <div id="filingRecovery" class="filing-recovery" hidden>
             <p class="threading-note" id="filingIssue"></p>
             <button type="button" class="button" id="filingRetry">Повторить пропущенные</button>
           </div>
           <p id="filingCatalogStatus" class="threading-note" hidden></p>
-          <div id="filingEditor"><div id="filingRules"></div></div>
+          <div id="filingEditor">
+            <div id="filingRules"></div>
+            <p id="filingEmpty" class="threading-note" hidden></p>
+          </div>
           <div class="threading-preview">
-            <button type="button" class="button" id="filingPreview">Проверить на недавних письмах</button>
+            <button type="button" class="button" id="filingPreview">Проверить на выборке</button>
             <div id="filingPreviewResult" aria-live="polite"></div>
           </div>
         </div>
@@ -607,15 +625,16 @@
 <dialog id="newMailDialog" class="new-mail-dialog" aria-labelledby="newMailTitle">
   <header class="new-mail-header">
     <h2 id="newMailTitle">Новое письмо</h2>
-    <button class="close" type="button" id="newMailClose" aria-label="Закрыть окно" title="Закрыть окно">×</button>
+    <button class="button compose-discard" type="button" id="newMailDiscard" aria-label="Удалить черновик" title="Удалить черновик" hidden><span data-icon="trash"></span></button>
+    <button class="close" type="button" id="newMailClose" aria-label="Свернуть письмо" title="Свернуть письмо"></button>
   </header>
   <div id="newMailContent"></div>
 </dialog>
 <dialog id="mailAssistant" class="mail-assistant" aria-labelledby="mailAssistantTitle">
   <div id="assistantDivider" class="assistant-divider" role="separator" aria-controls="mailAssistant" aria-label="Ширина чата" aria-orientation="vertical" tabindex="0" hidden></div>
   <header class="assistant-header">
-    <h2 id="mailAssistantTitle"><img src="/static/ai-mark.svg" width="24" height="24" alt="">AI-помощник</h2>
-    <button class="close" type="button" id="assistantClose" aria-label="Закрыть помощника">×</button>
+    <h2 id="mailAssistantTitle"><img src="/static/hermes-core.svg" width="26" height="26" alt="">Hermes</h2>
+    <button class="close" type="button" id="assistantClose" aria-label="Закрыть Hermes" title="Закрыть Hermes"></button>
   </header>
   <div class="assistant-context">
     <label for="assistantScope">Область чата</label>
@@ -625,7 +644,7 @@
     </select>
     <p id="assistantContext"></p>
   </div>
-  <div class="assistant-scroll">
+  <div class="assistant-scroll" tabindex="0" role="region" aria-label="История диалога">
     <div id="assistantMessages" role="log" aria-label="Переписка с помощником" aria-live="polite"></div>
     <div class="assistant-intro">
       <img src="/static/ai-mark.svg" width="32" height="32" alt="">
@@ -633,39 +652,58 @@
       <span id="assistantHint"></span>
     </div>
   </div>
-  <p id="assistantStatus" role="status"></p>
+  <div class="assistant-navigation">
+    <button class="button" type="button" id="assistantJump" hidden>К новому тексту ↓</button>
+    <button class="button" type="button" id="assistantImmediate" hidden>Показать сразу</button>
+  </div>
+  <p id="assistantStatus" role="status" aria-atomic="true"></p>
   <form id="assistantForm">
-    <div id="assistantQuickActions" role="group" aria-label="Быстрые запросы" hidden>
-      <button type="button" data-assistant-action="summary" aria-pressed="false">Сводка ветки</button>
-      <button type="button" data-assistant-action="translate" aria-pressed="false">Перевод письма</button>
-      <button type="button" data-assistant-action="draft" aria-pressed="false">Черновик ответа</button>
-      <button type="button" data-assistant-action="related">Найти связанные ветки</button>
-    </div>
-    <textarea id="assistantInstruction" rows="2" maxlength="1600" aria-label="Сообщение Hermes" placeholder="Написать Hermes…"></textarea>
-    <div class="assistant-send-slot">
-      <button type="submit" id="assistantRun" aria-label="Отправить запрос"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
-      <button type="button" id="assistantStop" aria-label="Остановить ответ">
-        <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/ai-mark.svg"><img src="/static/ai-thinking.svg" width="44" height="44" alt=""></picture>
-        <span class="stop-square" aria-hidden="true"></span>
-      </button>
+    <div class="hx-entry">
+      <textarea id="assistantInstruction" rows="1" maxlength="1600" aria-label="Сообщение Hermes" placeholder="Спросите Hermes…"></textarea>
+      <div class="hx-entrybar">
+        <details id="assistantPresets" class="hx-presets">
+          <summary id="assistantPresetLabel">Быстрые действия</summary>
+          <div id="assistantQuickActions" role="group" aria-label="Быстрые действия">
+            <button type="button" data-assistant-action="summary" aria-pressed="false">Сводка ветки</button>
+            <button type="button" data-assistant-action="translate" aria-pressed="false">Перевод письма</button>
+            <button type="button" data-assistant-action="draft" aria-pressed="false">Черновик ответа</button>
+            <button type="button" data-assistant-action="related">Найти связанные ветки</button>
+            <button type="button" data-mailbox-prompt="Найди письма по теме " hidden>Найти письма по теме</button>
+            <button type="button" data-mailbox-prompt="Найди связанные переписки по запросу " hidden>Найти связанные ветки</button>
+          </div>
+        </details>
+        <div class="assistant-send-slot">
+          <button type="submit" id="assistantRun" aria-label="Отправить запрос" title="Отправить запрос"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+          <button type="button" id="assistantStop" aria-label="Остановить ответ" title="Остановить ответ">
+            <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/hermes-core.svg"><img src="/static/hermes-core-thinking.svg" width="44" height="44" alt=""></picture>
+            <span class="stop-square" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
     </div>
   </form>
 </dialog>
 <dialog id="trashPurgeDialog" aria-labelledby="trashPurgeTitle" aria-describedby="trashPurgeSubject trashPurgeNotice">
   <div class="form">
-    <h2 id="trashPurgeTitle">Удалить навсегда?</h2>
+    <header class="dialog-heading">
+      <h2 id="trashPurgeTitle">Удалить навсегда?</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <strong id="trashPurgeSubject" dir="auto"></strong>
     <p id="trashPurgeNotice">Восстановить удалённые письма из архива будет невозможно. Копии на сервере IMAP останутся без изменений.</p>
     <small id="trashPurgeStatus" role="status"></small>
     <footer>
-      <button class="button" type="button" id="trashPurgeClose" autofocus>Отмена</button>
+      <button class="button" type="button" id="trashPurgeClose" data-dialog-cancel autofocus>Отмена</button>
       <button class="button" type="button" id="trashPurgeApply">Удалить навсегда</button>
     </footer>
   </div>
 </dialog>
 <dialog id="messageTrashDialog" aria-labelledby="messageTrashTitle">
   <form class="form" id="messageTrashForm">
-    <h2 id="messageTrashTitle">Удалить письма</h2>
+    <header class="dialog-heading">
+      <h2 id="messageTrashTitle">Удалить письма</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <fieldset id="messageTrashSelection">
       <legend>Письма в переписке</legend>
       <div id="messageTrashItems"></div>
@@ -679,79 +717,115 @@
     <small id="messageTrashStatus" role="status"></small>
     <ul id="messageTrashProblems" aria-label="Незавершённые операции" hidden></ul>
     <footer>
-      <button class="button" type="button" id="messageTrashClose">Отмена</button>
+      <button class="button" type="button" id="messageTrashClose" data-dialog-cancel>Отмена</button>
       <button class="button primary" id="messageTrashApply" disabled>Удалить</button>
     </footer>
   </form>
 </dialog>
 <dialog id="archiveMoveDialog" aria-labelledby="archiveMoveTitle">
   <form class="form" id="archiveMoveForm">
-    <h2 id="archiveMoveTitle">Переместить письмо</h2>
+    <header class="dialog-heading">
+      <h2 id="archiveMoveTitle">Переместить письмо</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <p id="archiveMoveMail"></p>
     <label>Папка назначения<select id="archiveMoveTarget" required></select></label>
     <small>Если письмо есть в исходной папке на IMAP, оно переместится и на сервере.</small>
     <label class="check" id="archiveMoveSentLabel" hidden><input id="archiveMoveSent" type="checkbox">Переместить из отправленных</label>
     <small id="archiveMoveStatus" role="status"></small>
-    <footer><button class="button" id="archiveMoveClose" type="button">Отмена</button>
+    <footer><button class="button" id="archiveMoveClose" data-dialog-cancel type="button">Отмена</button>
       <button class="button primary" id="archiveMoveApply" disabled>Переместить</button></footer>
   </form>
 </dialog>
-<dialog id="folderDialog" class="wide" aria-labelledby="folderDialogTitle">
-  <form class="form" id="folderForm">
-    <h2 id="folderDialogTitle">Новая папка агента</h2>
-    <small>Папка — это фильтр по архиву. Письма не перемещаются и не удаляются.</small>
-    <label>Название <input id="folderName" required maxlength="100"></label>
-    <label>Родительская папка
-      <select id="folderParent">
-        <option value="">Нет (корневая папка)</option>
-      </select>
-    </label>
-    <label>Совпадение
-      <select id="folderMatch">
-        <option value="any">Достаточно одного условия</option>
-        <option value="all">Все условия сразу</option>
-      </select>
-    </label>
-    <label class="check"><input type="checkbox" id="folderFlattenThreads"> Только письма, совпавшие с фильтром</label>
-    <div id="folderRules"></div>
-    <button class="button" id="addRule" type="button">Добавить условие</button>
-    <small id="folderPreview" role="status"></small>
+<dialog id="deleteVirtualDialog" aria-labelledby="deleteVirtualTitle" aria-describedby="deleteVirtualSummary">
+  <div class="form">
+    <header class="dialog-heading">
+      <h2 id="deleteVirtualTitle">Удалить папку по фильтру?</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
+    <p id="deleteVirtualSummary"></p>
     <footer>
-      <button class="button" id="deleteFolder" type="button" hidden>Удалить</button>
-      <button class="button" id="cancelFolder" type="button">Отмена</button>
-      <button class="button primary">Сохранить</button>
+      <button class="button" type="button" id="deleteVirtualCancel" data-dialog-cancel autofocus>Отмена</button>
+      <button class="button primary" type="button" id="deleteVirtualApply">Удалить</button>
     </footer>
-  </form>
+  </div>
 </dialog>
-<div id="treeFolderMenu" class="tree-popup menu-surface" popover="auto" aria-label="Действия с папкой">
-  <button class="tab" type="button" id="treeCreateChild"><span data-icon="folder"></span>Создать подпапку</button>
-  <button class="tab" type="button" id="treeSmartFiling" hidden><span data-icon="spark"></span>Умная сортировка</button>
-  <button class="tab" type="button" id="treeEditThreading"><span data-icon="thread"></span>Формирование веток</button>
-  <button class="tab" type="button" id="treeMarkRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
-  <button class="tab" type="button" id="treeEditFilter"><span data-icon="filter"></span>Фильтр папки</button>
+<div id="treeFolderMenu" class="tree-popup menu-surface" popover="auto" role="menu" aria-label="Действия с папкой">
+  <strong id="treeMenuTitle" dir="auto"></strong>
+  <button role="menuitem" class="tab" type="button" id="treeCreateChild"><span data-icon="folder"></span>Создать подпапку</button>
+  <button role="menuitem" class="tab" type="button" id="treeSmartFiling" hidden><span data-icon="smart"></span>Умная сортировка</button>
+  <button role="menuitem" class="tab" type="button" id="treeEditThreading"><span data-icon="thread"></span>Формирование веток</button>
+  <button role="menuitem" class="tab" type="button" id="treeMarkRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
+  <button role="menuitem" class="tab" type="button" id="treeEditFilter"><span data-icon="filter"></span>Фильтр папки</button>
 </div>
 <dialog id="folderReadDialog" aria-labelledby="folderReadTitle">
-  <h2 id="folderReadTitle">Отметить папку прочитанной?</h2>
+  <header class="dialog-heading">
+    <h2 id="folderReadTitle">Отметить папку прочитанной?</h2>
+    <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+  </header>
   <p id="folderReadSummary" role="status"></p>
   <footer>
-    <button class="button" type="button" id="folderReadCancel">Закрыть</button>
+    <button class="button" type="button" id="folderReadCancel" data-dialog-cancel>Закрыть</button>
     <button class="button primary" type="button" id="folderReadApply" disabled>Отметить прочитанными</button>
   </footer>
 </dialog>
-<dialog id="physicalFolderDialog" class="wide" aria-labelledby="physicalFolderTitle">
-  <form class="form" id="physicalFolderForm">
-    <h2 id="physicalFolderTitle">Создать папку</h2>
-    <label>Где создать <select id="physicalFolderSource"><option value="archive">Архив</option><option value="imap">Сервер (IMAP)</option></select></label>
-    <label>Родительская папка <select id="physicalFolderParent"><option value="">Верхний уровень</option></select></label>
-    <label>Название <input id="physicalFolderName" maxlength="255" required autocomplete="off"></label>
-    <button class="tab virtual-folder-link" type="button" id="newVirtualFolder">Создать папку по фильтру…</button>
-    <small role="status" id="physicalFolderStatus"></small>
-    <footer><button type="button" class="button" id="physicalFolderCancel">Отмена</button><button type="submit" class="button primary" id="physicalFolderSubmit">Создать</button></footer>
-  </form>
+<dialog id="physicalFolderDialog" aria-labelledby="physicalFolderTitle">
+  <div class="form">
+    <header class="dialog-heading">
+      <h2 id="physicalFolderTitle">Создать папку</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
+    <label id="folderKindLabel">Вид
+      <select id="folderKind">
+        <option value="folder">Папка</option>
+        <option value="view">Папка по фильтру</option>
+      </select>
+    </label>
+    <form id="physicalFolderForm">
+      <label>Где создать
+        <select id="physicalFolderSource"><option value="archive">Архив</option><option value="imap">Сервер (IMAP)</option></select>
+      </label>
+      <label>Родительская папка <select id="physicalFolderParent"><option value="">Верхний уровень</option></select></label>
+      <label>Название <input id="physicalFolderName" maxlength="255" required autocomplete="off" aria-describedby="physicalFolderStatus"></label>
+      <div class="folder-path" id="physicalFolderPath"></div>
+      <small id="physicalFolderHint"></small>
+      <small role="status" id="physicalFolderStatus"></small>
+      <button type="button" class="button" id="physicalFolderRetry" hidden>Обновить список папок</button>
+      <footer>
+        <button type="button" class="button" id="physicalFolderCancel" data-dialog-cancel>Отмена</button>
+        <button type="submit" class="button primary" id="physicalFolderSubmit">Создать</button>
+      </footer>
+    </form>
+    <form id="folderForm" hidden>
+      <small>Папка по фильтру показывает подходящие письма из архива. Сами письма остаются в исходных папках.</small>
+      <label>Родительская папка <select id="folderParent"><option value="">Верхний уровень</option></select></label>
+      <label>Название <input id="folderName" required maxlength="100" autocomplete="off"></label>
+      <div class="folder-path" id="virtualFolderPath"></div>
+      <label>Совпадение
+        <select id="folderMatch">
+          <option value="any">Достаточно одного условия</option>
+          <option value="all">Все условия сразу</option>
+        </select>
+      </label>
+      <div id="folderRules"></div>
+      <button class="button" id="addRule" type="button">Добавить условие</button>
+      <label class="check"><input type="checkbox" id="folderFlattenThreads">Только письма, совпавшие с фильтром</label>
+      <small id="folderPreview" role="status"></small>
+      <small id="virtualFolderStatus" role="status"></small>
+      <footer>
+        <button class="button" id="deleteFolder" type="button" hidden>Удалить</button>
+        <button class="button" id="cancelFolder" data-dialog-cancel type="button">Отмена</button>
+        <button class="button primary" id="saveVirtualFolder" type="submit">Создать</button>
+      </footer>
+    </form>
+  </div>
 </dialog>
 <dialog id="threadingDialog" class="wide" aria-labelledby="threadingTitle">
   <form class="form" id="threadingForm">
-    <header><h2 id="threadingTitle">Формирование веток</h2><small id="threadingFolder"></small></header>
+    <header class="dialog-heading">
+      <div><h2 id="threadingTitle">Формирование веток</h2><small id="threadingFolder"></small></div>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <label>Режим <select id="threadingMode"><option value="normal">Обычные ветки</option><option value="separate">Показывать письма отдельно</option><option value="rules">Ветки по условиям</option></select></label>
     <div id="threadingRuleEditor" hidden>
       <p class="threading-note">Письмо входит в первую подходящую группу. Остальные письма сохраняют обычные ветки.</p>
@@ -759,37 +833,52 @@
     </div>
     <section class="threading-preview"><button type="button" class="button" id="threadingPreview">Проверить на письмах</button><div id="threadingPreviewResult" aria-live="polite"></div></section>
     <small id="threadingStatus" role="status"></small>
-    <footer><button type="button" class="button" id="threadingCancel">Отмена</button><button type="submit" class="button primary" id="threadingSave">Сохранить для папки</button></footer>
+    <footer><button type="button" class="button" id="threadingCancel" data-dialog-cancel>Отмена</button><button type="submit" class="button primary" id="threadingSave">Сохранить для папки</button></footer>
   </form>
 </dialog>
-<dialog id="signatureDialog" aria-labelledby="signatureTitle">
-  <form class="form" id="signatureForm">
-    <header><h2 id="signatureTitle">Подпись писем</h2></header>
-    <label for="signatureText">Текст подписи</label>
-    <textarea id="signatureText" rows="5" maxlength="4000" placeholder="Имя, должность и контакты"></textarea>
-    <label class="check"><input type="checkbox" id="signatureEnabled">Добавлять в новые письма, ответы и пересылки</label>
-    <small id="signatureStatus" role="status"></small>
-    <footer><button type="button" class="button" id="signatureCancel">Закрыть</button><button type="submit" class="button primary" id="signatureSave">Сохранить</button></footer>
-  </form>
+<dialog id="settingsExit" aria-labelledby="settingsExitTitle" aria-describedby="settingsExitChanges">
+  <div class="form">
+    <header class="dialog-heading">
+      <h2 id="settingsExitTitle">Сохранить изменения?</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
+    <p id="settingsExitChanges"></p>
+    <footer>
+      <button type="button" class="button" id="settingsStay" data-dialog-cancel autofocus>Продолжить редактирование</button>
+      <button type="button" class="button" id="settingsDiscard">Закрыть без сохранения</button>
+      <button type="button" class="button primary" id="settingsCommit">Сохранить и закрыть</button>
+    </footer>
+  </div>
 </dialog>
 <dialog id="smartFilingDialog" class="wide" aria-labelledby="smartFilingTitle">
-  <header>
-    <img src="/static/ai-mark.svg" width="24" height="24" alt="">
+  <header class="dialog-heading">
+    <img src="/static/hermes-core.svg" width="28" height="28" alt="">
     <div><h2 id="smartFilingTitle">Умная сортировка</h2><p id="smartFilingSource"></p></div>
+    <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
   </header>
   <div class="smart-filing-body">
     <p id="smartFilingStatus" role="status" aria-live="polite"></p>
-    <div id="smartFilingResult"></div>
+    <div id="smartFilingResult" hidden>
+      <fieldset id="smartFilingEditor">
+        <legend>Предложенные правила</legend>
+        <div id="smartFilingRules"></div>
+      </fieldset>
+      <p class="smart-scope">После подтверждения правила действуют на старые и новые письма во всех обычных папках IMAP. Архивные копии переместятся вместе с ними. Действующие правила имеют приоритет.</p>
+      <section id="smartFilingPreview" aria-label="Предпросмотр переноса" tabindex="-1"></section>
+    </div>
   </div>
   <footer>
-    <button class="button" id="smartFilingClose" type="button">Отмена</button>
-    <button class="button" id="smartFilingRetry" type="button" hidden>Обновить предложение</button>
+    <button class="button" id="smartFilingClose" data-dialog-cancel type="button">Отмена</button>
+    <button class="button" id="smartFilingRetry" type="button" hidden>Проверить заново</button>
     <button class="button primary" id="smartFilingConfirm" type="button" hidden>Подтвердить правила</button>
   </footer>
 </dialog>
 <dialog id="moveDialog" class="wide" aria-labelledby="moveDialogTitle" aria-describedby="moveDestinationText moveExplanation">
   <div class="form">
-    <h2 id="moveDialogTitle">Что переместить?</h2>
+    <header class="dialog-heading">
+      <h2 id="moveDialogTitle">Что переместить?</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <label id="moveDestinationField" hidden>Папка назначения <select id="moveDestination"></select></label>
     <p id="moveDestinationText"></p>
     <p id="moveExplanation">«Вся ветка» выбирает доступные письма из разных папок. После подтверждения выбранные письма исчезнут из исходных папок.</p>
@@ -805,7 +894,7 @@
     </fieldset>
     <p id="moveSelection" role="status"></p>
     <footer>
-      <button id="cancelMove" class="button" type="button" autofocus>Отмена</button>
+      <button id="cancelMove" data-dialog-cancel class="button" type="button" autofocus>Отмена</button>
       <button id="chooseMoveDestination" class="button primary" type="button" hidden>Показать список писем</button>
       <button id="confirmMove" class="button primary" type="button" hidden>Перенести</button>
     </footer>
@@ -813,11 +902,14 @@
 </dialog>
 <dialog id="mediaDialog" aria-labelledby="mediaTitle" aria-describedby="mediaExplanation">
   <form class="form" method="dialog">
-    <h2 id="mediaTitle">Показать изображения из письма?</h2>
+    <header class="dialog-heading">
+      <h2 id="mediaTitle">Показать изображения из письма?</h2>
+      <button type="button" class="dialog-close" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
     <p id="mediaExplanation">Браузер загрузит внешние изображения напрямую. Их серверы увидят твой IP-адрес и могут зафиксировать открытие письма. По умолчанию разрешение действует только на этот просмотр. Отмена и удаление изображений не отзывают уже отправленные запросы.</p>
     <label class="check"><input type="checkbox" id="alwaysLoadImages"> Автоматически загружать изображения при открытии писем в этом браузере</label>
     <footer>
-      <button class="button" value="cancel" autofocus>Не сейчас</button>
+      <button class="button" value="cancel" data-dialog-cancel autofocus>Не сейчас</button>
       <button class="button primary" value="load">Показать изображения</button>
     </footer>
   </form>
@@ -849,16 +941,17 @@
     <button class="close notification-dismiss" type="button" title="Закрыть уведомление" aria-label="Закрыть уведомление"><svg class="icon" aria-hidden="true"><use href="#i-dismiss"></use></svg></button>
   </article>
 </template>
-<script src="/static/mail-chat-layout.js?v=settings-10"></script>
-<script src="/static/mail-signature.js?v=settings-10"></script>
-<script src="/static/mail-compose.js?v=settings-10"></script>
-<script src="/static/mail-assistant.js?v=presets-1"></script>
-<script src="/static/mail-folder-settings.js?v=related-1"></script>
-<script src="/static/mail-filing-filters.js?v=inbox-filing"></script>
-<script src="/static/mail-workspace.js?v=community-020"></script>
-<script src="/static/mail-reading-layout.js?v=settings-10"></script>
-<script src="/static/mail-settings.js?v=inbox-filing"></script>
-<script src="/static/mail-settings-compose.js?v=settings-10"></script>
-<script src="/static/mail-settings-server.js?v=community-020"></script>
+<script src="/static/mail-chat-layout.js?v=a2-chat-1"></script>
+<script src="/static/mail-settings-navigation.js?v=a2-settings-1"></script>
+<script src="/static/mail-signature.js?v=a2-settings-1"></script>
+<script src="/static/mail-compose.js?v=a2-reader-2"></script>
+<script src="/static/mail-assistant.js?v=a2-chat-1"></script>
+<script src="/static/mail-folder-settings.js?v=a2-smart-1"></script>
+<script src="/static/mail-filing-filters.js?v=a2-smart-1"></script>
+<script src="/static/mail-workspace.js?v=history-3"></script>
+<script src="/static/mail-reading-layout.js?v=a2-reader-2"></script>
+<script src="/static/mail-settings.js?v=a2-settings-1"></script>
+<script src="/static/mail-settings-compose.js?v=a2-settings-1"></script>
+<script src="/static/mail-settings-server.js?v=a2-settings-1"></script>
 </body>
 </html>

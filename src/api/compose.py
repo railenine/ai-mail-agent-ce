@@ -80,6 +80,7 @@ class Version(Input):
 
 
 class Edit(Version):
+    plain_text: bool | None = None
     to: list[Address] = Field(max_length=100)
     cc: list[Address] = Field(default_factory=list, max_length=100)
     bcc: list[Address] = Field(default_factory=list, max_length=100)
@@ -294,18 +295,21 @@ async def new_draft(data: NewDraft, db: AsyncSession = Depends(get_db)):
 @router.get("/new")
 async def list_new_drafts(offset: Annotated[int, Query(ge=0)] = 0,
                           limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                          all_modes: bool = False,
                           db: AsyncSession = Depends(get_db)):
     # Fetch only the picker fields, regardless of body or attachment size.
-    query = select(ComposeDraft.id, ComposeDraft.subject, ComposeDraft.to, ComposeDraft.status,
-                   ComposeDraft.error, ComposeDraft.updated_at, ComposeDraft.version).where(
-        ComposeDraft.owner == owner_key(), ComposeDraft.mode == "new",
-        ComposeDraft.status.not_in(("sent", "unknown_closed")),
-    ).order_by(ComposeDraft.updated_at.desc(), ComposeDraft.id).offset(offset).limit(limit + 1)
+    query = select(ComposeDraft.id, ComposeDraft.mode, ComposeDraft.subject, ComposeDraft.to,
+                   ComposeDraft.status, ComposeDraft.error, ComposeDraft.updated_at, ComposeDraft.version).where(
+        ComposeDraft.owner == owner_key(), ComposeDraft.status.not_in(("sent", "unknown_closed")),
+    )
+    if not all_modes:
+        query = query.where(ComposeDraft.mode == "new")
+    query = query.order_by(ComposeDraft.updated_at.desc(), ComposeDraft.id).offset(offset).limit(limit + 1)
     rows = (await db.execute(query)).all()
     drafts = []
     for row in rows[:limit]:
         state, error = delivery_state(row)
-        drafts.append(dict(id=row.id, subject=row.subject, to=row.to, status=state, error=error,
+        drafts.append(dict(id=row.id, mode=row.mode, subject=row.subject, to=row.to, status=state, error=error,
                            updated_at=row.updated_at, version=row.version))
     return {"drafts": drafts, "has_more": len(rows) > limit}
 
@@ -396,11 +400,18 @@ async def save(draft_id: str, edit: Edit, db: AsyncSession = Depends(get_db)):
                              sum(part["size"] for part in row.attachments if part["id"] in selected))
         except service.ComposeError as exc:
             raise HTTPException(exc.status_code, detail=exc.detail) from exc
-    changes = edit.model_dump(exclude={"version", "attachment_ids"})
-    if row.source.get("plain_text"):
+    changes = edit.model_dump(exclude={"version", "attachment_ids", "plain_text"})
+    was_plain = row.source.get("plain_text", False)
+    plain = was_plain if edit.plain_text is None else edit.plain_text
+    if plain != was_plain:
+        # Keep the verified locator, digest and quote preference in the same versioned update.
+        changes["source"] = {**row.source, "plain_text": plain}
+    if plain:
         changes["body_html"] = None
     elif edit.body_html is not None:
         changes["body_html"] = service.clean_editor_html(edit.body_html)
+    elif was_plain:
+        changes["body_html"] = service.text_as_html(edit.body)
     elif "body_html" not in edit.model_fields_set and row.body == edit.body:
         changes.pop("body_html")
     return present(await transition(db, row, edit.version, "draft", **changes, attachment_ids=selected, error=None))

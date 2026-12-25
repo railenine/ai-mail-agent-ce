@@ -26,6 +26,7 @@ ORIGINAL = rule("Priority supplier", "Nested/Invoices", "VIP-773")
 SUGGESTED = rule("Freight invoices", "Billing", "FREIGHT-771")
 PATH = {"path": "INBOX"}
 PROPOSE = "smart-filing/propose"
+PREVIEW = "smart-filing/preview"
 CONFIRM = "smart-filing/confirm"
 FOLDERS = [b'() "/" INBOX', b'() "/" Billing', b'() "/" Nested/Invoices', b'(\\Sent) "/" Sent']
 
@@ -126,6 +127,52 @@ async def test_exact_filing_preview_then_explicit_save_and_new_arrival(smart_pan
 
 
 @pytest.mark.asyncio
+async def test_owner_edit_recalculates_signed_pages_without_model_or_writes(smart_panel, imap, monkeypatch):
+    http, _, wakeup, model = smart_panel
+    monkeypatch.setattr(filing_api, "PAGE_SIZE", 1)
+    original = (await http.post(PROPOSE, json=PATH)).json()
+    assert original["destinations"] == ["Billing", "Nested/Invoices"]
+    edited = rule(SUGGESTED["name"], "Nested/Invoices", "dispatch")
+    request = {**PATH, "rules": [edited]}
+    imap.reset_mock()
+    response = await http.post(PREVIEW, json=request)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["token"] and result["token"] != original["token"]
+    assert result["destinations"] == original["destinations"]
+    assert result["rules"] == [{"rule": edited, "reason": ""}]
+    assert result["total"] == 2 and result["next_offset"] == 1
+    assert result["messages"][0]["rule_name"] == ORIGINAL["name"]
+    body = confirmation(result)
+    page = await http.post("smart-filing/page", json={**body, "offset": 1})
+    assert page.status_code == 200 and page.json()["next_offset"] is None, page.text
+    assert [(m["archive_id"], m["destination"]) for m in page.json()["messages"]] == [(1, "Nested/Invoices")]
+    assert (await http.post(CONFIRM, json={**request, "token": original["token"]})).status_code == 409
+    assert (await http.get("filing-filters")).json()["rules"] == [ORIGINAL]
+    assert not wakeup.is_set() and not imap.mock_calls
+    saved = await http.post(CONFIRM, json=body)
+    assert saved.status_code == 200 and saved.json()["queued"] == 2, saved.text
+    assert (await http.get("filing-filters")).json()["rules"] == [ORIGINAL, edited]
+    assert wakeup.is_set()
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_owner_edit_rejects_unsafe_targets_and_invalid_rules(smart_panel):
+    http, _, wakeup, model = smart_panel
+    for target in ("Missing", "Sent"):
+        response = await http.post(PREVIEW, json={**PATH, "rules": [rule(destination=target)]})
+        assert response.status_code == 409, response.text
+    for rules in ([], [rule(destination="INBOX")], [rule(term="Re:")], [rule(term="vip-773")],
+                  [rule(name=" Priority SUPPLIER ")], [rule(), rule("Other")],
+                  [{**SUGGESTED, "enabled": False}]):
+        response = await http.post(PREVIEW, json={**PATH, "rules": rules})
+        assert response.status_code == 422, response.text
+    model.assert_not_awaited()
+    assert (await http.get("filing-filters")).json()["rules"] == [ORIGINAL] and not wakeup.is_set()
+
+
+@pytest.mark.asyncio
 async def test_pages_share_the_entire_reviewed_plan_without_saving(smart_panel, monkeypatch):
     http, sessions, wakeup, model = smart_panel
     monkeypatch.setattr(filing_api, "PAGE_SIZE", 1)
@@ -201,5 +248,6 @@ async def test_empty_result_and_owner_only(smart_panel, monkeypatch):
     assert not empty.json()["rules"] and not wakeup.is_set()
     monkeypatch.setattr(panel_login, "signed_in", AsyncMock(return_value=False))
     assert (await http.post(PROPOSE, json=PATH)).status_code in {401, 403}
+    assert (await http.post(PREVIEW, json={**PATH, "rules": [SUGGESTED]})).status_code in {401, 403}
     assert (await http.post(CONFIRM, json={**PATH, "rules": [SUGGESTED], "token": "test"})).status_code in {401, 403}
     model.assert_awaited_once()

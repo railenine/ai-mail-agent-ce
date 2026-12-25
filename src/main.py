@@ -26,6 +26,7 @@ from src.mail.monitor import EmailMonitor
 from src.mail.events import mail_events
 from src.mail.archive import archive_worker
 from src.mail.filing_worker import filing_worker
+from src.mail.draft_worker import draft_worker
 from src.mail.hermes_learning import enabled as learning_enabled, learning_worker
 
 logging.basicConfig(
@@ -74,6 +75,7 @@ async def lifespan(app: FastAPI):
     email_monitor = None
     archive_task = None
     filing_task = None
+    draft_task = None
     learning_task = None
     try:
         if learning_enabled():
@@ -102,13 +104,14 @@ async def lifespan(app: FastAPI):
                     settings_changed=app.state.sync_settings_changed,
                 ))
             await email_monitor.start()
+            draft_task = asyncio.create_task(draft_worker(AsyncSessionLocal, settings.mail_storage_path))
         else:
             logger.info("IMAP monitor is disabled")
 
         yield
     finally:
         try:
-            tasks = [task for task in (archive_task, filing_task, learning_task) if task is not None]
+            tasks = [task for task in (archive_task, filing_task, learning_task, draft_task) if task is not None]
             for task in tasks:
                 task.cancel()
             if tasks:

@@ -122,6 +122,7 @@ try {
     }
     async function requestFrom(button, type, id) {
       const count = requests.length;
+      if (button === search) await click('#assistantPresetLabel');
       await click(button);
       await until('One '+type+' request', () => requests.length > count);
       assert.equal(requests.length,count+1);
@@ -194,6 +195,7 @@ try {
       await set('#threadingMode','separate');
       assert.deepEqual(await visibleNames(),[rule.name]);
       const edited = {...rule,whole_thread:true,name:'Исправленная поставка'};
+      await click(card+' [data-rule-toggle]');
       await set(card+' [data-rule-name]',edited.name);
       await click('#threadingPreview');
       await until('Grouping preview', () => groupPreviews.length===1);
@@ -204,6 +206,7 @@ try {
       await until('Dialog closed', async () => !await visible('#threadingDialog'));
       await openSettings();
       assert.deepEqual(await visibleNames(),[edited.name]);
+      await click(card+' [data-rule-toggle]');
       await click(card+' [data-rule-action=remove]');
       await set('#threadingMode','normal');
       await click('#threadingSave');

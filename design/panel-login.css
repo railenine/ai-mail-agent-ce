@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light;
+  --canvas: #f3f5f8;
+  --elevated: #fff;
+  --surface: #fff;
+  --divider: #dce2eb;
+  --text: #192332;
+  --muted: #53637a;
+  --accentText: #214f9b;
+  --hover: #eff3f9;
+  --primary: #2956b8;
+  --borderControl: #758298;
+  --focus: #2057bc;
+  --danger: #a42e38;
+  --r: 6px;
+  font: 100%/1.45 "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --canvas: #111419;
+    --elevated: #242b35;
+    --surface: #1c2129;
+    --divider: #333c49;
+    --text: #ecf0f6;
+    --muted: #abb6c6;
+    --accentText: #9fc3ff;
+    --hover: #28303c;
+    --primary: #315bc4;
+    --borderControl: #8391a4;
+    --focus: #a5c6ff;
+    --danger: #ffa3a7;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-size: .875rem;
+}
+main {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 16px;
+  padding-block: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-bottom));
+}
+.mail-login {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(420px, 100%);
+  min-width: 0;
+  gap: 8px;
+  padding: 24px;
+  background: var(--elevated);
+  border: 1px solid var(--divider);
+  border-radius: var(--r);
+  overflow-wrap: anywhere;
+}
+header, footer { display: flex; align-items: center; gap: 12px; }
+header { padding-bottom: 20px; font-size: 1.25rem; }
+.step { color: var(--muted); font-size: .75rem; }
+h1 { margin: 0; font-size: 1.375rem; line-height: 1.25; }
+p { margin: 0 0 8px; line-height: 1.5; }
+label { display: grid; min-width: 0; gap: 8px; }
+label + label { margin-top: 4px; }
+input, button, .restart { font: inherit; color: inherit; border-radius: var(--r); }
+input {
+  min-width: 0;
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--borderControl);
+}
+#code { font-variant-numeric: tabular-nums; letter-spacing: .22em; }
+[role=alert] { color: var(--danger); margin: 0; }
+input[aria-invalid=true] { border-color: var(--danger); }
+footer { margin-top: 8px; justify-content: space-between; flex-wrap: wrap; }
+button, .restart {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 12px;
+  min-height: 36px;
+  border: 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+button { margin-inline-start: auto; background: var(--primary); color: #fff; }
+button:hover { background: color-mix(in srgb, var(--primary) 88%, black); }
+.restart { text-decoration: none; color: var(--accentText); }
+.restart:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .mail-login { padding: 16px; }
+  input { font-size: 1rem; }
+  button, .restart { min-height: 44px; }
+}

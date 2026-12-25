@@ -9,6 +9,12 @@ const mailAssistant = (() => {
   const presets = new Map([...quickActions.querySelectorAll('[aria-pressed]')].map(button =>
     [button.dataset.assistantAction, button.textContent]));
   const log = byId('assistantMessages');
+  const scroller = panel.querySelector('.assistant-scroll');
+  const menu = byId('assistantPresets'), menuLabel = byId('assistantPresetLabel');
+  const jump = byId('assistantJump'), immediate = byId('assistantImmediate');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const positions = new Map(), pendingInputs = new Map();
+  let reveal, returnTarget, following = true;
   const run = byId('assistantRun');
   const stop = byId('assistantStop');
   const status = byId('assistantStatus');
@@ -86,11 +92,26 @@ const mailAssistant = (() => {
     node.addEventListener('click', handler);
     return node;
   }
+  function setReturnTarget(anchor, index) {
+    if (returnTarget) {
+      const {trigger, title, label} = returnTarget;
+      trigger.removeAttribute('data-return-answer');
+      trigger.title = title;
+      trigger.setAttribute('aria-label', label);
+      returnTarget = undefined;
+    }
+    const trigger = anchor?.trigger;
+    if (!trigger?.isConnected || index < 0) return;
+    returnTarget = {trigger, index, key:anchor.threadKey, title:trigger.title, label:trigger.getAttribute('aria-label')};
+    trigger.setAttribute('data-return-answer', '');
+    trigger.title = 'К ответу Hermes';
+    trigger.setAttribute('aria-label', trigger.title);
+  }
   function sourceLink(id, label, newTab = false) {
     const link = element('a', '', label);
     link.href = '/mail/thread/' + id;
     link.dataset.assistantSource = String(id);
-    if (newTab) {
+    if (newTab || context === mailbox) {
       link.target = '_blank';
       link.rel = 'noopener';
       return link;
@@ -98,8 +119,12 @@ const mailAssistant = (() => {
     link.addEventListener('click', event => {
       if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.button !== 0 || !context) return;
       const selected = context;
+      const index = [...log.children].indexOf(link.closest('.assistant-turn'));
       close(false);
-      if (selected.revealSource?.(id)) event.preventDefault();
+      if (selected.revealSource?.(id)) {
+        event.preventDefault();
+        setReturnTarget(threadAnchor, index);
+      }
     });
     return link;
   }
@@ -108,15 +133,144 @@ const mailAssistant = (() => {
       node.textContent = turn.answer;
       return;
     }
+    // Text nodes only. A citation can navigate only to an ID returned by this job.
     const ids = new Set(turn.sources.map(source => source.id));
-    let start = 0;
-    for (const match of turn.answer.matchAll(/\[#([1-9]\d{0,9})\]/g)) {
-      const id = Number(match[1]);
-      if (!ids.has(id)) continue;
-      node.append(turn.answer.slice(start, match.index), sourceLink(id, match[0]));
-      start = match.index + match[0].length;
+    const citations = (parent, text) => {
+      let start = 0;
+      for (const match of text.matchAll(/\[#([1-9]\d{0,9})\]/g)) {
+        const id = Number(match[1]);
+        if (!ids.has(id)) continue;
+        parent.append(text.slice(start, match.index), sourceLink(id, match[0]));
+        start = match.index + match[0].length;
+      }
+      parent.append(text.slice(start));
+    };
+    const append = (parent, text) => {
+      let start = 0;
+      for (const match of text.matchAll(/\*\*([^*\n]{1,250})\*\*/g)) {
+        citations(parent, text.slice(start, match.index));
+        const strong = element('strong');
+        citations(strong, match[1]);
+        parent.append(strong);
+        start = match.index + match[0].length;
+      }
+      citations(parent, text.slice(start));
+    };
+    let list;
+    for (const line of turn.answer.split(/\r?\n/)) {
+      const bullet = line.match(/^\s*[-*•]\s+(.+)/);
+      if (bullet) {
+        if (!list) { list = element('ul'); node.append(list); }
+        const item = element('li');
+        append(item, bullet[1]);
+        list.append(item);
+      } else {
+        list = undefined;
+        if (!line.trim()) continue;
+        const paragraph = element('p');
+        append(paragraph, line);
+        node.append(paragraph);
+      }
     }
-    node.append(turn.answer.slice(start));
+  }
+
+  function grow() {
+    if (!panel.open) return;
+    instruction.style.height = 'auto';
+    instruction.style.height = instruction.scrollHeight + 'px';
+  }
+  function followEnd() {
+    following = true;
+    jump.hidden = true;
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+  function advance() {
+    if (following) followEnd();
+    else jump.hidden = false;
+  }
+  scroller.addEventListener('scroll', () => {
+    if (!panel.open) return;
+    following = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+    if (following) jump.hidden = true;
+  });
+  jump.addEventListener('click', followEnd);
+  new ResizeObserver(() => {
+    if (following && panel.open) followEnd();
+  }).observe(scroller);
+
+  // The job API returns one complete result. Only the visible conversation
+  // animates. Background jobs, drafts and translation cards always keep full text.
+  function endReveal(show = true) {
+    if (!reveal) return;
+    const {turn, section, timer} = reveal;
+    clearTimeout(timer);
+    reveal = undefined;
+    const focused = document.activeElement === immediate;
+    immediate.hidden = true;
+    if (show && section.isConnected && context?.threadKey === turn.threadKey) {
+      section.replaceWith(renderTurn(turn));
+      controls();
+      advance();
+      if (focused) instruction.focus({preventScroll: true});
+    }
+  }
+  function revealAnswer(turn, section) {
+    const output = element('div', 'assistant-answer-text');
+    output.setAttribute('aria-hidden', 'true');
+    const text = document.createTextNode('');
+    output.append(text);
+    const answer = element('div', 'assistant-answer');
+    answer.append(output);
+    section.append(answer);
+    immediate.hidden = false;
+    const state = reveal = {turn, section};
+    const words = turn.answer.matchAll(/[\u3040-\u30ff\u3400-\u9fff]|[^\s\u3040-\u30ff\u3400-\u9fff]+|\s+/gu);
+    const deadline = performance.now() + 8500;
+    let count = 0;
+    function tick() {
+      if (state !== reveal) return;
+      if (performance.now() >= deadline || document.hidden) { endReveal(); return; }
+      let chunk = '', remaining = 1 + count++ % 3;
+      while (remaining > 0) {
+        const next = words.next();
+        if (next.done) { endReveal(); return; }
+        chunk += next.value[0];
+        if (next.value[0].trim()) remaining--;
+        if (/[.!?。！？]$/.test(chunk)) break;
+      }
+      text.appendData(chunk);
+      advance();
+      state.timer = setTimeout(tick, /[.!?。！？]$/.test(chunk) ? 250 : 85);
+    }
+    tick();
+  }
+  immediate.addEventListener('click', () => endReveal());
+  reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) endReveal(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) endReveal(); });
+
+  // The selected email is part of the target even for a free-form question.
+  // Never send text entered for one letter with another letter as its anchor.
+  const inputKey = owner => JSON.stringify([owner.threadKey, owner.id]);
+  function saveInput() {
+    const key = inputKey(context);
+    if (instruction.value || preset) pendingInputs.set(key, {value:instruction.value, preset, composerTarget});
+    else pendingInputs.delete(key);
+  }
+  function loadInput(owner) {
+    const saved = pendingInputs.get(inputKey(owner));
+    instruction.value = saved?.value || '';
+    preset = saved?.preset;
+    composerTarget = saved?.composerTarget;
+    menu.open = false;
+  }
+  function rememberView() {
+    if (!context) return;
+    const key = context.threadKey;
+    saveInput();
+    positions.set(key, {top: scroller.scrollTop, following, count: log.childElementCount});
+    endReveal(false);
+    menu.open = false;
+    jump.hidden = true;
   }
 
   function applyDraft(turn) {
@@ -128,10 +282,17 @@ const mailAssistant = (() => {
   function showTranslation(turn) {
     if (!context) return;
     const selected = context;
+    turn.folded = false;
     translations.set(JSON.stringify([turn.threadKey, turn.id]), turn);
     selected.refreshMessage(turn.id);
     close(false);
     if (!selected.revealSource(turn.id)) location.assign('/mail/thread/' + turn.id);
+    else requestAnimationFrame(() => {
+      if (threadAnchor?.threadKey !== turn.threadKey) return;
+      const note = document.querySelector('.hermes-translation[data-anchor="' + turn.id + '"]');
+      note?.focus({preventScroll:true});
+      note?.scrollIntoView({block:'nearest'});
+    });
   }
 
   function relatedPreview(turn) {
@@ -212,14 +373,15 @@ const mailAssistant = (() => {
     }
   }
 
-  function renderTurn(turn) {
+  function renderTurn(turn, preview = false) {
     const question = element('div', 'assistant-question');
-    question.append(element('strong', '', turn.operation === 'related' ? relatedLabel : presets.get(turn.preset) || 'Вы'));
-    if (turn.label) question.append(element('small', 'assistant-target', turn.label));
+    const title = turn.operation === 'related' ? relatedLabel : presets.get(turn.preset);
+    if (title) question.append(element('strong', '', title));
+    if (turn.label && ['translate','draft'].includes(turn.preset)) question.append(element('small', 'assistant-target', turn.label));
     if (turn.instruction) question.append(element('p', '', turn.instruction));
     const section = element('section', 'assistant-turn');
     section.append(question);
-    if (turn.state === 'pending') return section;
+    if (turn.state === 'pending' || preview) return section;
     const answer = element('div', 'assistant-answer');
     const actions = element('div', 'assistant-turn-actions');
     if (turn.operation === 'related') {
@@ -241,6 +403,22 @@ const mailAssistant = (() => {
         sources.append(list);
         answer.append(sources);
       }
+      if (turn.partial) actions.append(button('Повторить запрос', 'data-repeat-partial', () => {
+        if (context?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring || reveal) return;
+        const {id, group, threadKey, label, instruction, preset, draftId} = turn;
+        const retry = {id, group, threadKey, label, instruction, preset, draftId, operation:'chat'};
+        addTurn(retry);
+        following = true;
+        submit(retry);
+      }));
+      if (navigator.clipboard?.writeText) {
+        const copy = button('Копировать', 'data-copy-answer', async () => {
+          try { await navigator.clipboard.writeText(turn.answer); copy.textContent = 'Скопировано'; }
+          catch { copy.textContent = 'Не удалось скопировать'; }
+          setTimeout(() => { copy.textContent = 'Копировать'; }, 1800);
+        });
+        actions.append(copy);
+      }
       if (turn.operation === 'draft') actions.append(button('Открыть в черновике', 'data-assistant-apply', () => applyDraft(turn)));
       if (turn.operation === 'translate') actions.append(button('К переводу в письме', 'data-assistant-translation', () => showTranslation(turn)));
     } else {
@@ -258,55 +436,75 @@ const mailAssistant = (() => {
     const drafting = [...active.values()].find(record => record.turn.draftId);
     mailCompose.generating(drafting?.turn.id ?? null, drafting?.turn.draftId);
     panel.dataset.busy = String(busy);
-    run.disabled = busy || Boolean(restoring) || (!preset && !instruction.value.trim());
+    run.disabled = busy || Boolean(restoring || reveal) || (!preset && !instruction.value.trim());
     stop.disabled = !busy || Boolean(current?.stopping);
-    for (const action of log.querySelectorAll('[data-assistant-retry],[data-assistant-confirm-related]')) {
-      action.disabled = busy || Boolean(restoring);
+    for (const action of log.querySelectorAll('[data-assistant-retry],[data-repeat-partial],[data-assistant-confirm-related]')) {
+      action.disabled = busy || Boolean(restoring || reveal);
     }
     for (const button of quickActions.children) {
-      button.disabled = busy || Boolean(restoring);
-      if (button.dataset.assistantAction === 'related') continue;
+      button.disabled = busy || Boolean(restoring || reveal);
+      if (button.dataset.mailboxPrompt || button.dataset.assistantAction === 'related') continue;
       const selected = preset === button.dataset.assistantAction;
       button.setAttribute('aria-pressed', String(selected));
       button.title = selected ? 'Отменить выбор' : 'Выбрать и при желании уточнить запрос';
     }
-    instruction.placeholder = hints[preset] || 'Написать Hermes…';
+    instruction.placeholder = hints[preset] || 'Спросите Hermes…';
+    menuLabel.textContent = presets.get(preset) || 'Быстрые действия';
+    menuLabel.toggleAttribute('data-selected', Boolean(preset));
     run.setAttribute('aria-label', preset ? 'Отправить запрос «' + presets.get(preset) + '»' : 'Отправить запрос');
     status.textContent = current?.stopping ? 'Останавливаем…' : current?.turn.progress ||
       (busy ? 'Hermes готовит ответ…' : restoring ? 'Восстанавливаем чат…' : '');
   }
   function showConversation() {
     const turns = conversations.get(context.threadKey) || [];
-    log.replaceChildren(...turns.map(renderTurn));
-    log.lastElementChild?.scrollIntoView({block: 'nearest'});
+    endReveal(false);
+    log.replaceChildren(...turns.map(turn => renderTurn(turn)));
     controls();
+    grow();
+    const saved = positions.get(context.threadKey);
+    if (!saved || saved.following) followEnd();
+    else {
+      following = false;
+      scroller.scrollTop = saved.top;
+      jump.hidden = saved.count === turns.length && !turns.some(turn => turn.unseen);
+    }
+    for (const turn of turns) turn.unseen = false;
   }
   function showContext() {
     if (!context) return;
     const isMailbox = context === mailbox;
     scopePicker.value = isMailbox ? 'mailbox' : 'thread';
     scopePicker.options[0].disabled = !threadAnchor;
-    quickActions.hidden = isMailbox;
-    byId('assistantHint').textContent = isMailbox ? 'Задайте вопрос по всей почте.' :
+    for (const control of quickActions.children) control.hidden = Boolean(control.dataset.mailboxPrompt) !== isMailbox;
+    byId('assistantHint').textContent = isMailbox ? 'Задайте вопрос о письмах или найдите связанную переписку.' :
       'Задайте вопрос или выберите действие и добавьте уточнение по желанию.';
     const heading = byId('assistantContext');
     heading.replaceChildren();
     if (!isMailbox) {
       heading.append(element('strong', 'assistant-thread-label', context.subject || 'Без темы'),
-        element('span', 'assistant-target', 'Письмо · ' + context.label));
+        element('span', 'assistant-target', 'Письмо · ' + (context.senderLabel || context.label)));
     }
   }
-  function updateTurn(turn) {
-    if (turn.threadKey !== context?.threadKey) return;
+  function updateTurn(turn, animate = false) {
+    if (turn.threadKey !== context?.threadKey) {
+      turn.unseen = true;
+      return;
+    }
     const index = conversations.get(turn.threadKey)?.indexOf(turn) ?? -1;
     if (index < 0) return;
-    const node = renderTurn(turn);
+    const preview = animate && !reducedMotion.matches && !document.hidden && !restoring && panel.open &&
+      turn.answer && turn.answer.length > 28 && index === log.children.length - 1;
+    const node = renderTurn(turn, preview);
     if (log.children[index]) log.children[index].replaceWith(node);
     else log.append(node);
-    node.scrollIntoView({block: 'nearest'});
+    if (preview) revealAnswer(turn, node);
     controls();
+    if (turn.operation === 'related' || (turn.state === 'pending' && index < log.childElementCount - 1)) {
+      node.scrollIntoView({block:'nearest'});
+    } else advance();
   }
   function close(restoreFocus = true) {
+    rememberView();
     const trigger = context?.trigger;
     trigger?.setAttribute('aria-expanded', 'false');
     context = undefined;
@@ -323,14 +521,23 @@ const mailAssistant = (() => {
   panel.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
     event.preventDefault();
-    if (preset) choosePreset();
+    if (menu.open) { menu.open = false; menuLabel.focus(); }
+    else if (preset) choosePreset();
     else close();
   });
   scopePicker.addEventListener('change', () => {
     const next = scopePicker.value === 'thread' ? threadAnchor : mailbox;
     if (next) display(next);
   });
-  instruction.addEventListener('input', controls);
+  instruction.addEventListener('input', () => { grow(); controls(); });
+  const resized = new ResizeObserver(() => grow());
+  resized.observe(byId('assistantForm').querySelector('.hx-entrybar'));
+  document.addEventListener('pointerdown', event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener('focusout', event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+  });
   function choosePreset(action) {
     preset = action;
     if (preset !== 'draft') composerTarget = undefined;
@@ -339,7 +546,20 @@ const mailAssistant = (() => {
   }
   quickActions.addEventListener('click', event => {
     const action = event.target.closest('[data-assistant-action]')?.dataset.assistantAction;
-    if (!context || context === mailbox) return;
+    if (!context) return;
+    menu.open = false;
+    if (context === mailbox) {
+      const prefix = event.target.closest('[data-mailbox-prompt]')?.dataset.mailboxPrompt;
+      if (!prefix) return;
+      const previous = [...quickActions.querySelectorAll('[data-mailbox-prompt]')].find(
+        item => instruction.value.startsWith(item.dataset.mailboxPrompt));
+      const value = previous ? instruction.value.slice(previous.dataset.mailboxPrompt.length) : instruction.value;
+      if (prefix.length + value.length <= instruction.maxLength) instruction.value = prefix + value;
+      instruction.focus({preventScroll:true});
+      grow();
+      controls();
+      return;
+    }
     if (action === 'related') startTurn(true);
     else if (presets.has(action)) choosePreset(action === preset ? undefined : action);
   });
@@ -365,7 +585,7 @@ const mailAssistant = (() => {
     conversations.get(turn.threadKey).push(turn);
   }
   function startTurn(related) {
-    if (!context || active.has(context.threadKey) || restoring) return;
+    if (!context || active.has(context.threadKey) || restoring || reveal) return;
     const prompt = related ? '' : instruction.value.trim();
     if (!related && !preset && !prompt) return;
     const turn = {operation: related ? 'related' : 'chat', threadKey:context.threadKey, id:context.id,
@@ -376,6 +596,10 @@ const mailAssistant = (() => {
       instruction.value = '';
       preset = composerTarget = undefined;
     }
+    grow();
+    menu.open = false;
+    following = true;
+    jump.hidden = true;
     submit(turn);
   }
   function stillActive(record) {
@@ -386,7 +610,8 @@ const mailAssistant = (() => {
     const restoreInput = context?.threadKey === record.turn.threadKey && document.activeElement === stop;
     active.delete(record.turn.threadKey);
     Object.assign(record.turn,{state,error});
-    updateTurn(record.turn);
+    updateTranslation(record.turn);
+    updateTurn(record.turn, state === 'ready' && record.turn.operation !== 'related');
     controls();
     if (restoreInput) instruction.focus({preventScroll:true});
   }
@@ -442,10 +667,6 @@ const mailAssistant = (() => {
           Number.isSafeInteger(source?.id) && source.id > 0 && source.id <= 2147483647);
         turn.answer = result.text;
         turn.partial = Boolean(result.partial);
-        if (turn.operation === 'translate') {
-          translations.set(JSON.stringify([turn.threadKey, turn.id]),turn);
-          if (threadAnchor?.threadKey === turn.threadKey) threadAnchor.refreshMessage(turn.id);
-        }
         finish(record, 'ready');
         return;
       }
@@ -474,12 +695,14 @@ const mailAssistant = (() => {
       }
     }
   }
-  async function submit(turn) {
-    if (context?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring) return;
+  async function submit(turn, owner = context) {
+    if (owner?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring) return;
+    if (reveal?.turn.threadKey === turn.threadKey) endReveal();
     const focusStop = document.activeElement === run || document.activeElement?.hasAttribute('data-assistant-retry');
     const record = {turn,controller:new AbortController()};
     active.set(turn.threadKey,record);
     turn.state = 'pending';
+    updateTranslation(turn);
     turn.progress = turn.operation === 'related' ? 'Ищем связанные ветки по архиву…' : '';
     updateTurn(turn);
     if (focusStop) stop.focus({preventScroll:true});
@@ -549,6 +772,7 @@ const mailAssistant = (() => {
       addTurn(turn);
       const record = {turn,controller:new AbortController()};
       active.set(key,record);
+      updateTranslation(turn);
       applyJob(record,job);
       if (stillActive(record)) void poll(record);
     }
@@ -577,6 +801,14 @@ const mailAssistant = (() => {
     updateTurn(turn);
   }
 
+  function updateTranslation(turn) {
+    if (!turn.id || (turn.preset !== 'translate' && turn.operation !== 'translate')) return;
+    const key = JSON.stringify([turn.threadKey, turn.id]);
+    if (turn.state === 'ready' && turn.operation !== 'translate') translations.delete(key);
+    else translations.set(key, turn);
+    if (threadAnchor?.threadKey === turn.threadKey) threadAnchor.refreshMessage(turn.id);
+  }
+
   function syncTranslation(card, id, threadKey) {
     const turn = threadKey && translations.get(JSON.stringify([threadKey, id]));
     let note = card.querySelector('.hermes-translation');
@@ -585,13 +817,72 @@ const mailAssistant = (() => {
       note?.remove();
       note = element('section', 'hermes-translation');
       note.dataset.anchor = String(id);
-      note.append(element('strong', '', 'Перевод письма'), element('p'), element('small', 'assistant-partial'));
+      note.tabIndex = -1;
+      note.setAttribute('aria-label','Перевод письма');
       const original = card.querySelector('.letter');
       if (original) original.after(note);
       else card.append(note);
     }
-    note.querySelector('p').textContent = turn.answer;
-    note.querySelector('small').textContent = turn.partial ? 'Обработана только доступная часть переписки.' : '';
+    const ready = turn.state === 'ready';
+    const pending = turn.state === 'pending';
+    const folded = ready && Boolean(turn.folded);
+    if (note.dataset.state === turn.state && note.hasAttribute('data-folded') === folded &&
+        (!ready || note.querySelector('p')?.textContent === turn.answer)) return;
+    note.dataset.state = turn.state;
+    const heading = element('header');
+    heading.append(element('strong', '', 'Перевод'));
+    const status = element('div');
+    status.setAttribute('role','status');
+    note.replaceChildren(heading, status);
+    note.toggleAttribute('data-folded', folded);
+    if (ready) {
+      const body = element('p','',turn.answer);
+      note.append(body);
+      const syncFold = () => {
+        body.hidden = Boolean(turn.folded);
+        note.toggleAttribute('data-folded',body.hidden);
+        toggle.textContent = body.hidden ? 'Развернуть' : 'Свернуть';
+        toggle.setAttribute('aria-expanded',String(!body.hidden));
+      };
+      const toggle = button('', 'data-fold-translation', () => {
+        turn.folded = !turn.folded;
+        syncFold();
+        toggle.scrollIntoView({block:'nearest'});
+      });
+      syncFold();
+      const copy = button('Копировать', 'data-copy-translation', async () => {
+        try {
+          await navigator.clipboard.writeText(body.textContent);
+          copy.textContent = 'Скопировано';
+          setTimeout(() => { copy.textContent = 'Копировать'; }, 1800);
+        } catch {
+          if (!note.isConnected || !copy.isConnected) return;
+          const range = document.createRange();
+          turn.folded = false;
+          syncFold();
+          range.selectNodeContents(body);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          copy.textContent = 'Выделено для копирования';
+        }
+      });
+      heading.append(toggle, copy);
+      if (turn.partial) status.textContent = 'Переведена только доступная часть письма.';
+    } else {
+      status.textContent = pending ? 'Переводим письмо…' : turn.error || 'Перевод не получен.';
+    }
+    if (!pending && (!ready || turn.partial)) {
+      heading.append(button('Повторить', 'data-retry-translation', () => {
+        if (threadAnchor?.threadKey !== threadKey || !card.isConnected) return;
+        if (active.has(threadKey) || restoring) {
+          status.textContent = (turn.partial ? 'Переведена только доступная часть письма. ' : '') +
+            'Дождитесь завершения текущего запроса и повторите.';
+          return;
+        }
+        void submit(turn, threadAnchor);
+      }));
+    }
   }
 
   function syncDraft(card, id, threadKey) {
@@ -653,9 +944,16 @@ const mailAssistant = (() => {
     if (erase && scoped) {
       try { sessionStorage.removeItem(jobsKey); } catch {}
     }
+    const preview = byId('filePreviewDialog');
+    if (preview) {
+      preview.close();
+      preview.replaceChildren();
+      preview.remove();
+    }
     mailCompose.clear(erase);
     close(false);
     threadAnchor = undefined;
+    pendingInputs.clear(); positions.clear(); setReturnTarget();
     conversations.clear();
     translations.clear();
     drafts.clear();
@@ -681,9 +979,9 @@ const mailAssistant = (() => {
   });
   function display(next) {
     if (context !== next) {
+      rememberView();
       context?.trigger?.setAttribute('aria-expanded','false');
-      instruction.value = '';
-      preset = composerTarget = undefined;
+      loadInput(next);
     }
     context = next;
     if (!panel.open) window.mailChatLayout.open();
@@ -712,12 +1010,18 @@ const mailAssistant = (() => {
       threadAnchor = anchor;
       recover();
       display(anchor);
+      if (returnTarget?.key === anchor.threadKey && !selectedAction) {
+        const section = log.children[returnTarget.index];
+        section?.scrollIntoView({block:'nearest'});
+      }
+      setReturnTarget();
       if (selectedAction === 'draft') {
         composerTarget = draftId;
         choosePreset('draft');
       } else byId('assistantClose').focus({preventScroll:true});
     },
     syncThread(thread, threadKey) {
+      if (returnTarget && returnTarget.key !== threadKey) setReturnTarget();
       if (threadAnchor && threadAnchor.threadKey !== threadKey) {
         threadAnchor = undefined;
         if (context && context !== mailbox) close(false);
@@ -730,7 +1034,12 @@ const mailAssistant = (() => {
       if (!context) return;
       if (context === mailbox) { showContext(); return; }
       if (!anchor || anchor.threadKey !== context.threadKey) { close(false); return; }
-      if (context.id !== anchor.id) composerTarget = undefined;
+      if (context.id !== anchor.id) {
+        saveInput();
+        loadInput(anchor);
+        grow();
+        controls();
+      }
       context = anchor;
       anchor.trigger.setAttribute('aria-expanded',String(panel.open));
       showContext();

@@ -23,7 +23,7 @@ async function exercise(browser,width) {
     if(parent){await click('[data-tree-path="'+parent+'"]');await click('#treeCreateChild');}
     else await click('#newFolder');
     await set('#physicalFolderSource',source);
-    await until('Parents ready',()=>page.inspect('!document.querySelector("#physicalFolderSubmit").disabled'));
+    await until('Parents ready',()=>page.inspect('!document.querySelector("#physicalFolderParent").disabled'));
     if(parent) assert.equal(await page.inspect('document.querySelector("#physicalFolderParent").value'),parent);
     await set('#physicalFolderName',name); await click('#physicalFolderSubmit');
     await until('Created '+name,async()=>!await visible('#physicalFolderDialog'));
@@ -75,7 +75,10 @@ async function exercise(browser,width) {
     ));
     await settings();
     assert.equal(await page.inspect('document.querySelectorAll("[data-rule-name]").length'),2);
-    while(await page.inspect('document.querySelectorAll(".thread-rule").length')) await click('.thread-rule [data-rule-action=remove]');
+    while(await page.inspect('document.querySelectorAll("#threadingRules .thread-rule").length')) {
+      await click('#threadingRules .thread-rule [data-rule-toggle]');
+      await click('#threadingRules .thread-rule [data-rule-action=remove]');
+    }
     await set('#threadingMode','normal');await click('#threadingSave');
     await until('Reset',async()=>!await visible('#threadingDialog'));
     assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
