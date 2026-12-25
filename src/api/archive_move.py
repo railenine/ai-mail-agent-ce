@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api import workspace, workspace_move
 from src.db import get_db
-from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, PhysicalArchiveFolder
+from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox, PhysicalArchiveFolder
 from src.db.models import Email
 from src.mail.archive_workspace import workspace_archive
 from src.mail.archive_attachments import ArchiveUnavailable, is_original_sha256, stored_original
@@ -24,6 +24,7 @@ from src.config import settings
 from src.mail.events import mail_events
 from src.mail.folders import MailboxFolder, is_move_target, move_source_state
 from src.mail.imap_move import IMAPMoveError, listed_mailbox, listed_target, valid_uid
+from src.mail.message_marks import account_key
 from src.mail.thread_move import preflight_thread_move, preview_message_move
 
 router = APIRouter(route_class=workspace.MoveRoute)
@@ -270,11 +271,14 @@ async def _checklist(db, anchor, destination):
             target_epoch = snapshot.coverage[target.path].validity
     except IMAPMoveError as exc:
         raise workspace._move_error(exc) from exc
-    ids, partial, version, _, _ = await workspace.indexed_branch(db, index, folder, anchor.email_id)
+    ids, partial, version, name, grouping_revision = await workspace.indexed_branch(db, index, folder, anchor.email_id)
     if anchor.archive_revision and version != anchor.archive_revision:
         raise conflict("stale_source")
     if len(ids) > workspace_move.MAX_PREVIEW_ROWS:
         raise conflict("preview_too_large")
+    # Initial preview checks the reader revision. Confirmation checks the
+    # grouping, originals and locations again, independently of badge changes.
+    context = (folder.by_cargo, grouping_revision, name, partial, tuple(ids))
     members = index.members(anchor.folder, ids)
     members.sort(key=lambda m: (m.id == anchor.email_id, m.received_at, m.id), reverse=True)
     originals = dict((await db.execute(select(Email.id, Email.raw_archive_path).where(
@@ -308,11 +312,15 @@ async def _checklist(db, anchor, destination):
                 role = "protected"
         elif retained[key] is not None or member.uid is not None:
             role = "protected"
+        header = index.title_headers[member.id]
         rows.append({
             "email_id": member.id, "folder": member.folder or "Без папки", "path": path, "epoch": retained.get(key),
             "uid_validity": member.uid_validity or 0, "uid": member.uid or member.id,
             "scope": "archive_and_imap" if links else "archive", "is_anchor": member.id == anchor.email_id,
-            "revision": version, "sender": member.sender, "subject": member.subject or "(Без темы)",
+            "context": context, "message_id": header.message_id, "identifiers": header.identifiers,
+            "sent_at": index.sent_dates.get(member.id),
+            "locations": tuple((r.folder, r.uid_validity, r.uid) for r in index.locations[member.id]),
+            "sender": member.sender, "subject": member.subject or "(Без темы)",
             "date": member.received_at.isoformat(), "state": role,
         })
     return {"rows": rows, "complete": not partial, "destination_uidvalidity": target_epoch}
@@ -354,6 +362,12 @@ async def _preflight(db, plan, rows):
     expected = set(await db.scalars(select(EmailMailbox.uid).where(
         EmailMailbox.folder == plan.destination_folder, EmailMailbox.uid_validity == plan.destination_uidvalidity,
     )))
+    # A purged archive original can still occupy a known UID on IMAP.
+    # Match the scanner's coverage without exposing it as a selectable row.
+    expected.update(await db.scalars(select(ExcludedMailbox.uid).where(
+        ExcludedMailbox.account == account_key(), ExcludedMailbox.folder == plan.destination_folder,
+        ExcludedMailbox.uid_validity == plan.destination_uidvalidity,
+    )))
     try:
         async with workspace.imap_session() as client:
             await preflight_thread_move(client, rows=linked, destination_folder=plan.destination_folder,
@@ -378,7 +392,7 @@ async def confirm_archive_move(change: workspace_move.ConfirmRequest, request: R
             plan = archive_store.consume(change, account, journal, generation)
             blocked = workspace_move.unresolved_pairs(journal, plan.journal_account)
         first = next(row for row in plan.rows.values() if row["is_anchor"])
-        anchor = ArchiveAnchor(email_id=first["email_id"], folder=first["folder"], archive_revision=first["revision"])
+        anchor = ArchiveAnchor(email_id=first["email_id"], folder=first["folder"])
         current = await _checklist(db, anchor, plan.destination_folder)
         if current["destination_uidvalidity"] != plan.destination_uidvalidity:
             raise conflict("stale_destination")

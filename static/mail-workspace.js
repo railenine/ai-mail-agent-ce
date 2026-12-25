@@ -4282,7 +4282,11 @@
     byId('moveChecklist').disabled = !ready;
     byId('includeSentMoveField').hidden = !rows?.some(row => row.state === 'sent_opt_in');
     includeSent.disabled = !ready;
-    checks?.forEach(({row, input}) => { input.disabled = !ready || !canSelectMoveRow(row); });
+    checks?.forEach(({row, input}) => {
+      const type = session.single ? 'radio' : 'checkbox';
+      if (input.type !== type) input.type = type;
+      input.disabled = !ready || !canSelectMoveRow(row);
+    });
     bulkButton.hidden = !bulkAction;
     bulkButton.disabled = !ready || !bulkAction;
     bulkButton.textContent = bulkAction === 'clear' ? 'Снять выбор' : 'Вся ветка';
@@ -4365,6 +4369,7 @@
         const label = document.createElement('label');
         label.className = 'move-check';
         const input = document.createElement('input');
+        input.name = 'move-letter';
         input.type = 'checkbox';
         const content = document.createElement('span');
         const subject = document.createElement('strong');
@@ -6836,7 +6841,9 @@
     if (session.single) {
       // IMAP previews put the anchor first. Archive previews mark it explicitly.
       // Never substitute a different message if that one is protected.
-      const chosen = session.checks.find(({row}) => row.is_anchor) ?? (!session.anchor.email_id && session.checks[0]);
+      const selected = session.checks.filter(({row,input}) => input.checked && canSelectMoveRow(row));
+      const chosen = selected.length === 1 ? selected[0] :
+        session.checks.find(({row}) => row.is_anchor) ?? (!session.anchor.email_id && session.checks[0]);
       session.checks.forEach(check => { check.input.checked = check === chosen && canSelectMoveRow(check.row); });
     }
     renderMoveDialog(session);
@@ -6847,7 +6854,10 @@
     const action = moveBulkAction(session, checkedMoveRows(session).length);
     if (!action) return;
     session.single = false;
-    session.checks.forEach(({row, input}) => { input.checked = action === 'select' && canSelectMoveRow(row); });
+    session.checks.forEach(({row, input}) => {
+      input.type = 'checkbox';
+      input.checked = action === 'select' && canSelectMoveRow(row);
+    });
     renderMoveDialog(session);
     if (event.currentTarget.hidden) session.checks.find(({input}) => !input.disabled)?.input.focus();
   });

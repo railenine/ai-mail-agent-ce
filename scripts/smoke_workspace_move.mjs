@@ -592,7 +592,7 @@ try {
     return `[...document.querySelectorAll(${JSON.stringify(`${dialog} #moveRows label`)})]
       .find(label => label.querySelector('strong')?.textContent === ${JSON.stringify(subject)})`;
   };
-  const checkbox = id => `${rowLabel(id)}?.querySelector('input[type=checkbox]')`;
+  const checkbox = id => `${rowLabel(id)}?.querySelector('input:is([type=checkbox],[type=radio])')`;
   const clickCheckbox = id => evaluate(`${checkbox(id)}.click()`);
   const checkboxChecked = id => evaluate(`${checkbox(id)}?.checked`);
   const checkboxDisabled = id => evaluate(`${checkbox(id)}?.matches(':disabled')`);
@@ -1463,6 +1463,8 @@ try {
   assert(await bulkAvailable(), 'A complete preview offers select-all');
   await click('#moveOne');
   assert.deepEqual(await checkedRows(), ['receive-a'], 'A legacy IMAP preview has no anchor flag');
+  await clickCheckbox('receive-a');
+  assert.deepEqual(await checkedRows(), ['receive-a'], 'A second click keeps the single choice selected');
   await clickCheckbox('receive-b');
   assert.deepEqual(await checkedRows(), ['receive-b'], 'Single-letter selection replaces the previous choice');
   assert.equal(confirms().length, 0, 'Choosing a mode or a letter must not move anything');

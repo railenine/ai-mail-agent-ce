@@ -12,9 +12,29 @@ def _addresses(values) -> list[str]:
     return [address.casefold() for _, address in getaddresses(values or []) if address]
 
 
+def _sender_addresses(sender: str) -> list[str]:
+    # A mixed-width pair such as "Company(Office）" can make the parser
+    # swallow the mailbox as an unterminated comment. Repair only the
+    # display name of a single, unambiguous angle address.
+    addresses = _addresses(sender)
+    if addresses or not ("（" in sender or "）" in sender):
+        return addresses
+    name, sep, tail = sender.strip().partition("<")
+    if not sep or not tail.endswith(">") or any(c in name for c in '@<>,;:"\\\r\n'):
+        return []
+    address = tail[:-1]
+    if address.count("@") != 1 or any(c.isspace() or c in "<>" for c in address):
+        return []
+    repaired = name.replace("（", "(").replace("）", ")")
+    if repaired == name or repaired.count("(") != repaired.count(")"):
+        return []
+    parsed = _addresses(repaired + "<" + tail)
+    return parsed if parsed == [address.casefold()] else []
+
+
 def _candidates(row, field: str) -> list[str]:
     if field == "sender":
-        return _addresses(row.sender) + [(row.sender or "").casefold()]
+        return _sender_addresses(row.sender or "") + [(row.sender or "").casefold()]
     if field == "recipient":
         return _addresses(row.recipients) + [str(value).casefold() for value in row.recipients or []]
     if field == "subject":
