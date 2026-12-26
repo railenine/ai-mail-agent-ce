@@ -21,7 +21,8 @@ ROOT = Path("/app/mail-storage/rehearsal")
 ATTACHMENT = bytes(range(256)) * 16
 PRE_IMPORTANCE = "a6c14239e8bd"
 IMPORTANCE = "b560a3cd12ff"
-CURRENT = "e813ac50fd67"
+PLANNER = "e813ac50fd67"
+CURRENT = "a6c881f20ed3"
 DRAFT_FIELDS = ("wait_email", "wait_date", "wait_timezone", "scheduled_at", "timezone", "delivery_identity")
 
 
@@ -71,7 +72,7 @@ async def seed(db, baseline):
 
 async def check_schema(db, revision):
     important = revision != PRE_IMPORTANCE
-    planned = revision == CURRENT
+    planned = revision in (PLANNER, CURRENT)
     for table in ("emails", "live_mail_marks"):
         present = await db.scalar(text(
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
@@ -85,9 +86,11 @@ async def check_schema(db, revision):
         "SELECT column_name FROM information_schema.columns "
         "WHERE table_schema='public' AND table_name='compose_drafts'")))
     assert fields.intersection(DRAFT_FIELDS) == (set(DRAFT_FIELDS) if planned else set())
+    for name in ("chat_exchanges", "ix_chat_exchanges_owner_email_id"):
+        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision == CURRENT), name
 
 
-async def exercise_upgrade(db):
+async def exercise_planner(db):
     # These imports must stay local: the same probe runs in the previous release.
     from src.db import ComposeLibrary, MailPlan, ReplyWait
 
@@ -119,9 +122,33 @@ async def exercise_upgrade(db):
     assert (library.templates, library.signatures) == (templates, signatures)
 
 
+async def exercise_history(db):
+    from src.api.mail_chat_history import HistoryPage, erase, page
+    from src.db import ChatExchange
+
+    assert not await db.scalar(select(ChatExchange.id).limit(1))
+    for owner, email_id, label in (("fixture", 1, "thread"), ("fixture", None, "mailbox"), ("other", 1, "private")):
+        db.add(ChatExchange(owner=owner, email_id=email_id, job_id=label,
+                            context={"scope": "thread" if email_id else "mailbox", "instruction": label},
+                            result={"text": f"Ответ {label}", "kind": "chat", "partial": False, "sources": []}))
+    await db.commit()
+    db.expire_all()
+    thread = HistoryPage(scope="thread", email_id=1)
+    mailbox = HistoryPage(scope="mailbox")
+
+    async def replies(owner, scope):
+        return [entry["result"]["text"] for entry in (await page(db, owner, scope))["items"]]
+
+    assert await replies("fixture", thread) == ["Ответ thread"]
+    assert await erase(db, "fixture", await thread.members(db)) == 1
+    assert await replies("fixture", thread) == []
+    assert await replies("fixture", mailbox) == ["Ответ mailbox"]
+    assert await replies("other", thread) == ["Ответ private"]
+
+
 async def probe(action, baseline):
     assert action in ("seed", "upgraded", "rolled-back", "restored")
-    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, CURRENT)
+    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, CURRENT)
     assert settings.database_use_postgres and settings.postgres_host == "db"
     assert settings.postgres_db == "fixture" and not settings.imap_enabled
     assert settings.mail_storage_path in ("./mail-storage", "/app/mail-storage")
@@ -150,11 +177,19 @@ async def probe(action, baseline):
             await check_schema(db, revision)
             if action == "seed":
                 await seed(db, baseline)
+                if baseline in (PLANNER, CURRENT):
+                    await exercise_planner(db)
+                if baseline == CURRENT:
+                    await exercise_history(db)
             counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144,
                           compose_drafts=1, compose_draft_files=1, compose_signatures=1)
             # Compare every original field, excluding only columns added during this upgrade.
             added = {}
-            if revision != baseline:
+            if baseline == CURRENT:
+                counts["chat_exchanges"] = 2
+            if baseline in (PLANNER, CURRENT):
+                counts.update(mail_plans=1, reply_waits=1, compose_libraries=1)
+            elif revision != baseline:
                 added["compose_drafts"] = DRAFT_FIELDS
                 if baseline == PRE_IMPORTANCE:
                     added["emails"] = ("is_important",)
@@ -178,7 +213,9 @@ async def probe(action, baseline):
             if revision != PRE_IMPORTANCE:
                 assert await db.scalar(text("SELECT is_important FROM emails WHERE id=1"))
             if added:
-                await exercise_upgrade(db)
+                await exercise_planner(db)
+            if revision != baseline:
+                await exercise_history(db)
         assert panel.get("/api/emails/").json()["total"] == 115
         assert panel.get("/api/emails/1").json()["is_favorite"]
         assert panel.get("/api/emails/120").status_code == 404

@@ -74,6 +74,22 @@ body[data-assistant-layout="single"] .mail-assistant[open] {
 }
 .assistant-turn-actions button:hover { color: var(--ink); background: var(--surface-hover); }
 #assistantMessages, .assistant-turn { display: grid; gap: 16px; }
+.assistant-history:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  margin-bottom: 12px; color: var(--muted); font-size: .8125rem;
+}
+.assistant-history span:not(:empty) { flex-basis: 100%; line-height: 1.5; }
+#mailAssistant .assistant-history button {
+  min-height: 32px; border: 0; background: transparent; padding: 4px;
+  font: inherit; color: var(--accentText, var(--brand)); cursor: pointer;
+}
+#mailAssistant .assistant-history [data-history-clear] { margin-left: auto; color: var(--muted); }
+#mailAssistant .assistant-history [data-history-confirm] { color: var(--danger); }
+#mailAssistant .assistant-history button:enabled:hover { text-decoration: underline; }
+#mailAssistant .assistant-history button:disabled { opacity: .6; cursor: default; }
+@media (pointer:coarse) {
+  #mailAssistant .assistant-history button { min-height: 44px; }
+}
 .assistant-turn { min-width: 0; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
 .assistant-turn :is(p, h3, ul) { margin: 0; }
 .assistant-turn h3 { font-size: .9375rem; }
@@ -83,6 +99,47 @@ body[data-assistant-layout="single"] .mail-assistant[open] {
 .assistant-source-list ul { padding-inline-start: 20px; }
 .assistant-turn a, .hermes-translation a { color: var(--brand); }
 .assistant-turn-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#mailAssistant .assistant-feedback {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+  white-space: normal; min-width: 0; padding: 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--canvas, var(--reader));
+  font-size: .875rem; line-height: 1.4;
+}
+#mailAssistant .assistant-feedback small, #mailAssistant .feedback-receipt {
+  font-size: .8125rem; color: var(--muted); line-height: 1.4;
+}
+#mailAssistant .assistant-feedback .feedback-error { color: var(--danger); }
+.assistant-feedback :is(.feedback-modes, .feedback-options, .feedback-actions) {
+  display: flex; flex-wrap: wrap; gap: 4px 8px;
+}
+.assistant-feedback .feedback-actions { justify-content: flex-end; }
+#mailAssistant .assistant-feedback button {
+  min-height: 32px; border-radius: 6px; white-space: normal; font-size: .8125rem;
+  padding: 5px 8px; border: 1px solid var(--line); color: var(--ink); background: var(--panel);
+}
+#mailAssistant .assistant-feedback button:enabled:hover { background: var(--surface-hover); }
+#mailAssistant .assistant-feedback button[aria-pressed=true] {
+  background: var(--accent-bg); border-color: var(--accent-border); color: var(--accentText, var(--brand));
+}
+#mailAssistant .assistant-feedback .feedback-options button {
+  color: var(--accentText, var(--brand)); padding-inline: 0; background: transparent; border: 0;
+}
+#mailAssistant .assistant-feedback .feedback-options button:enabled:hover { text-decoration: underline; }
+#mailAssistant .assistant-feedback [data-feedback-save] {
+  color: var(--onPrimary, white); border-color: transparent; background: var(--primary, var(--brand));
+}
+#mailAssistant .assistant-feedback [data-feedback-save]:enabled:hover { background: var(--primary-hover, var(--brand)); }
+#mailAssistant .assistant-feedback button:disabled { opacity: .6; cursor: default; }
+.assistant-feedback .feedback-status:empty { display: none; }
+#mailAssistant .assistant-feedback textarea {
+  width: 100%; min-width: 0; min-height: 72px; resize: vertical; font: inherit;
+  padding: 8px; border-radius: 6px; border: 1px solid var(--control-border);
+  color: var(--ink); background: var(--panel); box-sizing: border-box;
+}
+@media (max-width: 700px) {
+  #mailAssistant .assistant-feedback textarea { font-size: 1rem; }
+  #mailAssistant .assistant-feedback button { min-height: 36px; }
+}
 .assistant-partial, #assistantStatus { color: var(--muted); font-size: .8125rem; }
 #assistantStatus { margin: 0; padding: 5px 14px; }
 #assistantStatus:empty { padding: 0; }

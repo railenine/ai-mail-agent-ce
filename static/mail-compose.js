@@ -22,7 +22,7 @@ const mailCompose = (() => {
   const records = new Map(), openings = new Map(), discarded = new Set();
   const dialog = document.getElementById('newMailDialog'), content = document.getElementById('newMailContent');
   let newMailView = 0, currentNewId = null;
-  let sourceText = new Map();
+  let sourceText = new Map(), readerGroup;
   let timeline, order, assist, reveal, sources = new Map(), visibleCopies = [], signature, lookupSequence = 0, ownerGeneration = 0;
   const keyOf = source => JSON.stringify(source);
 
@@ -711,7 +711,7 @@ const mailCompose = (() => {
       toolbarState(rec);
     }
   });
-  const editorTools = useQueue && window.createEditorTools?.({
+  const editorHost = {
     node, button, save, clear,
     current: rec => records.get(rec.dto.id) === rec && rec.generation === ownerGeneration &&
       rec.dto.status === 'draft' && !rec.conflict && !rec.busy && !rec.unconfirmed && rec.el.isConnected,
@@ -723,7 +723,11 @@ const mailCompose = (() => {
       rec.range = null;
       changed(rec);
     },
-  });
+  };
+  const editorTools = useQueue && window.createEditorTools?.(editorHost);
+  function checkDraft(rec) {
+    return window.mailDraftReview.open(rec,{...editorHost,group:sources.has(rec.key) ? readerGroup : undefined});
+  }
   function build(rec) {
     const {el, dto} = rec;
     el.dataset.draftId = dto.id;
@@ -806,7 +810,15 @@ const mailCompose = (() => {
     rec.body.addEventListener('drop', event => event.preventDefault());
     rec.files = node('div', 'compose-files');
     rec.fields.append(subjectLabel);
-    if (editorTools) rec.fields.append(editorTools.tools(rec));
+    if (editorTools) {
+      const tools = editorTools.tools(rec);
+      if (window.mailDraftReview && dto.mode !== 'new') {
+        const check = button('Проверить ответ',()=>checkDraft(rec));
+        check.dataset.editorTool = 'review';
+        tools.append(check);
+      }
+      rec.fields.append(tools);
+    }
     rec.fields.append(toolbar, rec.link, rec.body);
     if (['reply', 'reply_all'].includes(dto.mode)) {
       if (dto.include_quote === false) rec.fields.append(node('small', 'compose-quote-note', 'Ответ без цитаты исходного письма.'));
@@ -1060,8 +1072,9 @@ const mailCompose = (() => {
       if (seq === lookupSequence) notice(error.message, () => lookup(items, seq));
     }
   }
-  function sync(container, items, nextOrder, help, revealOriginal, copies = []) {
+  function sync(container, items, nextOrder, help, revealOriginal, copies = [], group) {
     if (!enabled) return;
+    readerGroup = group;
     timeline = container; order = nextOrder; assist = help; reveal = revealOriginal; visibleCopies = copies;
     const unique = new Map(items.map(item => [keyOf(item.source), item.source]));
     sources = new Map(items.map(item => [keyOf(item.source), item.label]));
@@ -1257,6 +1270,12 @@ const mailCompose = (() => {
     // remains editable in its own window, including replies and forwards.
     await standalone(id, null, null, null, dto);
   }
+  async function reviewSaved(id) {
+    if (!enabled) return;
+    await resumeDelivery(id);
+    const rec = records.get(id);
+    if (rec && inWindow(rec)) await checkDraft(rec);
+  }
   function reconcileQueue(items) {
     const latest = new Map(items.map(item => [item.id, item]));
     for (const [id, rec] of records) {
@@ -1312,6 +1331,7 @@ const mailCompose = (() => {
   }
   function clear(erase = true) {
     if (editorTools) editorTools.reset();
+    window.mailDraftReview?.reset();
     ownerGeneration++; lookupSequence++;
     outgoing?.reset();
     for (const id of chips.keys()) undock(id);
@@ -1343,6 +1363,6 @@ const mailCompose = (() => {
     for (const rec of records.values()) rec.el.toggleAttribute('data-generating',
       Boolean(archiveId && rec.el.dataset.anchor === String(archiveId) && (!targetId || rec.dto.id === targetId)));
   }
-  return {enabled, outgoing, queued:useQueue, modes, sync, open, apply, clear, account, generating, remind,
+  return {enabled, outgoing, queued:useQueue, modes, sync, open, apply, clear, account, generating, remind, reviewSaved,
     newWithFiles: files=>enabled && !dialog.open && standalone(null,crypto.randomUUID(),files)};
 })();

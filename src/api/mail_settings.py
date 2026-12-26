@@ -17,6 +17,7 @@ from src.api.workspace import MoveRoute
 from src.config import settings
 from src.db import Email, get_db
 from src.mail import hermes_learning as learning
+from src.mail import hermes_memory
 from src.mail.archive import archive_status
 from src.mail.message_marks import owner_key
 from src.mail.owner_work_profile import (
@@ -169,6 +170,27 @@ async def get_profile():
 @router.put("/profile")
 async def set_profile(value: ProfileUpdate):
     return await _settings("profile", value)
+
+
+async def _memory(operation, *args):
+    try:
+        return await asyncio.to_thread(operation, *args)
+    except hermes_memory.Conflict:
+        raise HTTPException(409, "Память изменилась. Обновите список.") from None
+    except hermes_memory.InvalidChange:
+        raise HTTPException(422, "Такая запись уже есть или достигнут лимит записей.") from None
+    except (OSError, sqlite3.Error, ValueError):
+        raise HTTPException(503, "Рабочая память недоступна.") from None
+
+
+@router.get("/memory")
+async def get_memory():
+    return await _memory(hermes_memory.read)
+
+
+@router.put("/memory")
+async def change_memory(value: hermes_memory.Change):
+    return await _memory(hermes_memory.update, value)
 
 
 class LearningUpdate(Input):

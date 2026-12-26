@@ -11,6 +11,7 @@ from src.db.followup import MailPlan, ReplyWait
 from src.db.compose_signature import ComposeLibrary, ComposeSignature
 from src.db.reader_models import EmailReaderHeaders
 from src.db.panel_session import PanelSession
+from src.db.chat_history import ChatExchange
 from src.db.session import (
     AsyncSessionLocal,
     close_db_connection,
@@ -89,6 +90,7 @@ __all__ = [
     "EmailMailbox",
     "EmailReaderHeaders",
     "PanelSession",
+    "ChatExchange",
     "AgentFolder",
     "ComposeDraft",
     "ComposeLibrary",

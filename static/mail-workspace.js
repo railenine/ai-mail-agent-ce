@@ -2424,7 +2424,9 @@
   function startSearch(immediate = false, preset) {
     clearTimeout(searchTimer);
     const q = byId('search').value.trim();
-    if (!q) { closeSearch(); return; }
+    const conditions = byId('searchScope').value==='archive'
+      ? (preset ? preset.conditions : mailSearch?.params?.conditions) : null;
+    if (!q && !conditions?.sender && !conditions?.period && !conditions?.clip) { closeSearch(); return; }
     if (!mailSearch) {
       // Preserve list position without retaining any message bodies or stale rows.
       const scroll = byId('rows').scrollTop;
@@ -2451,6 +2453,7 @@
     const {origin, savedTarget} = mailSearch;
     const scope = byId('searchScope').value;
     const params = {q, scope, filter, limit: 30};
+    if (conditions) params.conditions=conditions;
     if (scope === 'folder' && savedTarget) {
       Object.assign(params, savedTarget, {q,filter});
     } else if (scope === 'folder') {
@@ -2552,7 +2555,7 @@
       const privateOnly=params.scope==='personal';
       const data = privateOnly ? {results:[]} : await loadJSON('/api/workspace/search', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(params), signal: request.signal, cache: 'no-store'});
-      if (personal && !append) {
+      if (personal && !params.conditions && !append) {
         const extra = privateOnly ? await personal.search(params) : await personal.search(params).catch(()=>[]);
         data.results.push(...extra);
       }
@@ -2670,7 +2673,7 @@
     // button under a pointer and the row to which mobile Back restores focus.
     const rows = byId('rows');
     if (!mailSearch.items) {
-      rows.innerHTML = `<div class="search-context">${icon('search')}${text(scopeLabel)} · ${text(params.q)}</div><div class="search-items"></div><div id="searchStatus" class="search-status" role="status"></div><div class="list-more" hidden><button type="button" id="searchMore" class="button"></button></div>`;
+      rows.innerHTML = `<div class="search-context">${icon('search')}${text(scopeLabel)}${params.q ? ' · '+text(params.q) : ''}</div><div class="search-items"></div><div id="searchStatus" class="search-status" role="status"></div><div class="list-more" hidden><button type="button" id="searchMore" class="button"></button></div>`;
       mailSearch.items = new Map();
     }
     const items = mailSearch.items;
@@ -2767,6 +2770,16 @@
       serverPage.archived === false && serverPage.groupingApplied === false);
     byId('groupingNotice').hidden = !showArchiveRules;
     byId('openGroupedArchive').hidden = !showArchiveRules || !folderArchiveReady(serverFolder.path) || liveFolders.has(serverFolder.path);
+    const criteria = mailSearch?.params?.conditions;
+    const edit = byId('hermesSearchFilters');
+    edit.hidden = !criteria;
+    if (criteria) {
+      const summary = ['Условия Hermes',criteria.sender && 'От: '+criteria.sender,criteria.clip && 'С вложениями',
+        {week:'За неделю',today:'Сегодня'}[criteria.period],
+        {unread:'Непрочитанные',important:'Важно',favorite:'Избранное'}[mailSearch.params.filter],mailSearch.params.q].filter(Boolean).join(' · ');
+      edit.textContent = summary;
+      edit.title = 'Изменить условия поиска · '+summary;
+    } else edit.textContent = edit.title = '';
     savedSearches?.sync(mailSearch?.params);
     const label = mailSearch && savedSearches?.title() || folderName();
     if (title.firstChild?.nodeType !== Node.TEXT_NODE || title.firstChild.data !== label) title.textContent = label;
@@ -4025,7 +4038,7 @@
 
   function enableFragmentActions() {
     const actions=byId('fragmentActions'), reader=byId('reader');
-    const note=byId('fragmentNote');
+    const note=byId('fragmentNote'), ask=byId('fragmentHermes');
     let target, pinned=false, frame;
     function hide() {
       actions.hidden=true;
@@ -4033,7 +4046,7 @@
     }
     function selectionTarget() {
       if (!canViewMail() || readerPageSuspended || needsAccountCatalog || reader.closest('[inert]') ||
-          inArchiveTrash() || document.querySelector('dialog:modal')) return;
+          inArchiveTrash() || outgoingFolder() || document.querySelector('dialog:modal')) return;
       const selection=getSelection();
       if (!selection || selection.rangeCount!==1 || selection.isCollapsed) return;
       const range=selection.getRangeAt(0);
@@ -4043,16 +4056,27 @@
       const card=content?.closest('details.message[open][data-mail-index]');
       if (!card || !reader.contains(card) || el.closest('button,textarea,summary,[contenteditable]')) return;
       const noteId=personal?.quoteId(card);
-      if (!noteId) return;
       const text=selection.toString().trim();
       if (!text) return;
-      return {card,range,noteId,quote:text.slice(0,16001)};
+      const message=messageForCard(card);
+      const trigger=reader.querySelector('[data-action="hermes"]');
+      const anchor=trigger && assistantAnchor(current(),message,trigger);
+      const translation=content.closest('.hermes-translation');
+      const job=anchor && translation && mailAssistant.translationJob(anchor);
+      const info=anchor && (!translation || job) ? {
+        key:anchor.threadKey,id:anchor.id,text:text.slice(0,6001),subject:message.subject || anchor.subject,job
+      } : null;
+      if (!info && !noteId) return;
+      return {card,range,info,noteId,quote:text.slice(0,16001)};
     }
     function show() {
       if (pinned) return;
       const selected=selectionTarget();
       if (!selected) { hide(); return; }
       const {range,...snapshot}=selected;
+      ask.hidden=!snapshot.info;
+      note.hidden=!snapshot.noteId;
+      if (snapshot.info) mailAssistant.captureSelection(snapshot.info);
       const rect=range.getBoundingClientRect(), bounds=reader.getBoundingClientRect();
       const pad=8, left=Math.max(pad,bounds.left+pad), edge=Math.min(innerWidth,bounds.right)-pad;
       actions.style.maxWidth=Math.floor(edge-left)+'px';
@@ -4086,12 +4110,38 @@
       const next=target;
       hide();
       if (!next?.card.isConnected || !next.card.open || !canViewMail()) return;
+      if (button===ask && next.info) {
+        const trigger=reader.querySelector('[data-action="hermes"]');
+        const anchor=trigger && assistantAnchor(current(),messageForCard(next.card),trigger);
+        if (!anchor || anchor.id!==next.info.id || anchor.threadKey!==next.info.key) return;
+        selectMailCard(next.card);
+        getSelection()?.removeAllRanges();
+        mailAssistant.openSelection(anchor,next.info);
+        return;
+      }
       if (button!==note || personal?.quoteId(next.card)!==next.noteId) return;
       selectMailCard(next.card);
       getSelection()?.removeAllRanges();
       void personal.quote(next.card,next.noteId,next.quote);
     });
   }
+  const hermesFilters = byId('hermesSearchFilters');
+  const currentSearch = () => mailSearch?.params?.conditions ? mailSearch.params : null;
+  mailAssistant.attachDesk(showToast, {
+    currentSearch,
+    results(params) {
+      if (byId('flagTasksOpen')?.getAttribute('aria-pressed')==='true') byId('flagTasksOpen').click();
+      byId('search').value = params.q;
+      byId('searchScope').value = 'archive';
+      startSearch(true,params);
+      hermesFilters.focus({preventScroll:true});
+    },
+    openMessage(id,subject,sender) {
+      if (byId('flagTasksOpen')?.getAttribute('aria-pressed')==='true') byId('flagTasksOpen').click();
+      void openFlaggedMessage({archive_id:id,key:'today-'+id,subject,sender},false,true);
+    }
+  });
+  hermesFilters.addEventListener('click',()=>mailAssistant.openMailbox(null,'search'));
   enableFragmentActions();
 
   function syncAssistantSelection(thread, message) {
@@ -5632,7 +5682,7 @@
     })).filter(entry => entry.source) : [], readerOrder, help, revealOriginal,
       timeline ? t.messages.filter(message => message.messageId).map(message => ({
         messageId: message.messageId, folders: message.copyFolders || [],
-      })) : []);
+      })) : [], timeline ? assistantGroup(t) : null);
     personal?.render();
     flagDesk?.render(t);
     planner?.render(t);
@@ -7962,7 +8012,7 @@
       closeSearch();
     }
   });
-  byId('searchScope').addEventListener('change', () => { if (byId('search').value.trim()) startSearch(true); });
+  byId('searchScope').addEventListener('change', () => { if (byId('search').value.trim() || currentSearch()) startSearch(true); });
   byId('searchClose').addEventListener('click', () => {
     closeSearch();
     byId('search').focus();
@@ -8854,7 +8904,8 @@
         byId('search').value = params.q;
         byId('searchScope').value = params.scope;
         startSearch(true,params);
-        if (edit) focusMailSearch();
+        if (edit && params.conditions) hermesFilters.click();
+        else if (edit) focusMailSearch();
         return true;
       }
     });

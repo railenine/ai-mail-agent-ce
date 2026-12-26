@@ -39,6 +39,13 @@ for (const [route, file, type] of [
   ['/static/mail-outgoing.css', 'static/mail-outgoing.css', 'text/css'],
   ['/static/mail-panel-alignment.js', 'static/mail-panel-alignment.js', 'text/javascript'],
   ['/static/mail-panel-alignment.css', 'static/mail-panel-alignment.css', 'text/css'],
+  ['/static/mail-draft-review.js', 'static/mail-draft-review.js', 'text/javascript'],
+  ['/static/mail-today.js', 'static/mail-today.js', 'text/javascript'],
+  ['/static/mail-context.js', 'static/mail-context.js', 'text/javascript'],
+  ['/static/mail-draft-review.css', 'static/mail-draft-review.css', 'text/css'],
+  ['/static/mail-today.css', 'static/mail-today.css', 'text/css'],
+  ['/static/mail-context.css', 'static/mail-context.css', 'text/css'],
+  ['/static/mail-fragment.css', 'static/mail-fragment.css', 'text/css'],
   ['/static/mail-commands.js', 'static/mail-commands.js', 'text/javascript'],
   ['/static/mail-commands.css', 'static/mail-commands.css', 'text/css'],
   ['/static/mail-saved-search.js', 'static/mail-saved-search.js', 'text/javascript'],
@@ -891,6 +898,7 @@ try {
   await click(peer + ' [data-action="archive-trash"]');
   await present('#messageTrashDialog[open]');
   assert.match(await evaluate("document.querySelector('#messageTrashDialog [name=trash-message]:checked').closest('label').textContent"), /Move filed receipt/);
+  await until('archive deletion preview ready',()=>visible('#messageTrashScopes [value=archive]:enabled'));
   await click('#messageTrashDialog [name=trash-scope][value=archive]');
   await click('#messageTrashApply');
   await until('confirmed delete from another open card', () => archiveActionRequests.length === 2);

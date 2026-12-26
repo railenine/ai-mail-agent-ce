@@ -95,6 +95,7 @@ const server = createServer(async (req, res) => {
       data:JSON.parse(Buffer.concat(parts).toString('utf8')), respond:json});
     return;
   }
+  if (req.method === 'POST' && pathname.endsWith('/mail-chat/history')) return json({items:[],before:null});
   if (req.method !== 'GET') requests.push({type:'unexpected', path:pathname});
   return json({},404);
 });

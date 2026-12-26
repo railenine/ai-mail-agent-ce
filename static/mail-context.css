@@ -1,0 +1,175 @@
+#hermesSearchFilters:not([hidden]) {
+  display: block; min-width: 0; width: calc(100% - 20px); margin: 0 10px 8px;
+  padding: 6px 9px; color: var(--accentText); background: var(--selected);
+  font-size: var(--meta); text-align: left; border: 1px solid transparent; border-radius: var(--r);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+#hermesSearchFilters:hover { border-color: var(--brand); }
+@media (max-width: 700px), (pointer: coarse) {
+  #hermesSearchFilters:not([hidden]) { min-height: 40px; }
+  #mailContextPage select { font-size: 1rem; }
+}
+/* D7. Keep the existing divider and header when changing Hermes sections. */
+#mailAssistant[open].hd-active {
+  grid-template-rows: auto minmax(0, 1fr);
+  & > :is(.assistant-context,.assistant-scroll,.assistant-navigation,#assistantStatus,#assistantForm) {
+    display: none;
+  }
+}
+#mailAssistant > .assistant-header:has(.hd-anchor) { gap: 4px; }
+.hd-anchor {
+  position: relative;
+  margin-inline-start: auto;
+  flex: none;
+}
+#mailContextMenu {
+  display: grid;
+  place-items: center;
+  width: var(--hx-target);
+  height: var(--hx-target);
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 6px;
+}
+#mailContextMenu:is(:hover,[aria-expanded=true]) {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+#mailContextSections:not([hidden]) {
+  position: absolute;
+  z-index: 8;
+  inset: calc(100% + 4px) 0 auto auto;
+  display: grid;
+  width: max-content;
+  max-width: min(240px,calc(100vw - 72px));
+  max-height: 60dvh;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--elevated,var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  & button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--hx-target);
+    padding: 6px 8px;
+    text-align: start;
+    color: var(--ink);
+    font-size: .875rem;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+  }
+  & button:before { content: '✓'; color: var(--brand); }
+  & button:not([aria-current]):before { visibility: hidden; }
+  & button:hover { background: var(--surface-hover); }
+}
+#mailContextPage {
+  grid-row: 2;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  font-size: .875rem;
+  line-height: 1.5;
+  padding: 16px 16px max(16px,env(safe-area-inset-bottom));
+  & h2 { font-size: 1.25rem; margin: 0 0 12px; }
+  & h3 { font-size: .9375rem; margin: 16px 0 6px; }
+  & p { margin: 8px 0; }
+  & p:empty { display: none; }
+  & small { color: var(--muted); font-size: .8125rem; }
+  & blockquote {
+    padding: 8px 12px;
+    margin: 8px 0 4px;
+    background: var(--canvas,var(--surface-hover));
+    border-radius: 6px;
+    white-space: pre-wrap;
+  }
+  & article { padding-block: 4px; }
+  & article + article { padding-top: 12px; }
+  & .hd-warning { color: var(--warning,var(--ink)); }
+  & .hd-answer { white-space: pre-wrap; }
+  & .hd-progress { color: var(--muted); }
+  & .hd-mail { margin-bottom: 12px; }
+  & summary { padding-block: 5px; cursor: pointer; }
+  & summary:hover { color: var(--brand); }
+  & button, & [data-context-source] {
+    display: inline-block;
+    max-width: 100%;
+    padding: 6px 8px;
+    color: var(--brand);
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  & [data-context-source] { font-size: .8125rem; text-decoration: none; }
+  & .hd-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 10px; }
+  & button:enabled:hover, & [data-context-source]:hover { background: var(--accent-bg); }
+  & button:disabled { opacity: .6; cursor: wait; }
+  & .hd-row {
+    display: block;
+    width: 100%;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+  }
+  & .hd-row small { display: block; white-space: pre-wrap; }
+  & label { display: grid; gap: 4px; margin: 10px 0; }
+  & :is(input,textarea) {
+    width: 100%;
+    min-width: 0;
+    padding: 8px;
+    color: var(--ink);
+    font: inherit;
+    background: var(--panel);
+    border: 1px solid var(--control-border);
+    border-radius: 6px;
+  }
+  & textarea { min-height: 96px; resize: vertical; }
+  & form { min-width: 0; }
+  & select {
+    width: 100%; padding: 8px; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--control-border); border-radius: 6px; font: inherit;
+  }
+  & label.hd-clip { display: flex; align-items: center; gap: 8px; min-height: var(--hx-target); cursor: pointer; }
+  & input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); }
+  & button[data-hd=results]:disabled, & button[data-hd=parse]:disabled { cursor: default; }
+  & .hd-primary { background: var(--primary,var(--brand)); color: var(--onPrimary,var(--panel)); padding-inline: 12px; }
+  & .hd-primary:enabled:hover { background: var(--primary,var(--brand)); filter: brightness(1.09); }
+  & .hd-danger { color: var(--danger); }
+}
+:is(#mailContextPage,#mailContextSections) :focus-visible:not(h2) {
+  outline: 2px solid var(--focus,var(--brand));
+  outline-offset: -2px;
+}
+@media (max-width: 700px), (pointer: coarse) {
+  #mailContextMenu, #mailContextSections button { min-width: 44px; min-height: 44px; }
+  #mailContextPage {
+    padding-top: 12px;
+    & :is(button,[data-context-source],summary) { min-height: 44px; padding-block: 11px; }
+    & :is(input,textarea) { font-size: 1rem; }
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) and (-webkit-text-fill-color: transparent) {
+    #mailContextPage .hd-progress {
+      width: fit-content;
+      background-image: linear-gradient(105deg, currentColor 40%, var(--ink) 49%, var(--brand) 52%, currentColor 60%);
+      background-size: 255% 100%;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: hermes-wave 2.1s linear infinite;
+    }
+  }
+}

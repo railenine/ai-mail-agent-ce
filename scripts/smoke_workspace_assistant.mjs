@@ -23,6 +23,13 @@ const files = new Map([
   ['mail-outgoing.css', css],
   ['mail-panel-alignment.js', js],
   ['mail-panel-alignment.css', css],
+  ['mail-draft-review.js', js],
+  ['mail-today.js', js],
+  ['mail-context.js', js],
+  ['mail-draft-review.css', css],
+  ['mail-today.css', css],
+  ['mail-context.css', css],
+  ['mail-fragment.css', css],
   ['mail-commands.js', js],
   ['mail-commands.css', css],
   ['mail-saved-search.js', js],
@@ -42,8 +49,10 @@ const html = (await readFile(new URL('../design/mail-workspace.html', import.met
   .replace('</head>', '<meta name="mail-draft-scope" content="' + 'a'.repeat(64) + '"></head>');
 const calls = [], writes = [], streams = new Set();
 const outgoing = new Map(), opens = [], sendCalls = [], copyCalls = [];
+const searches=[], interpretations=[];
+let digests=0;
 let smtpConfigured = true;
-let deliveryScenario;
+let deliveryScenario, visits, terms;
 const filed = {path:'Filed', kind:'folder', selectable:true, archive_ready:true, delimiter:'/'};
 const receivedAt = '2026-01-02T08:00:00Z';
 const epoch = 41;
@@ -52,6 +61,12 @@ const threadName = id => 'Fixture thread ' + id;
 const textOf = id => 'Fixture original ' + id;
 const revision = id => deliveryScenario?.anchor === id && deliveryScenario.indexed ? 'v2' : 'v1';
 const jobs = new Map();
+const history = new Map(), clearRequests = [];
+let historyOffline = false, holdHistory, releaseHistory, historyConflict;
+const historyPath = '/api/workspace/mail-chat/history';
+const feedbackCalls = [];
+let feedbackConflict=false, slowFeedback=false, finishFeedback;
+const historyKey = data => data.scope==='mailbox' ? 'mailbox' : data.thread_anchor;
 const jobPath = '/api/workspace/mail-chat/jobs';
 function message(id, anchor) {
   const path = id === anchor ? 'INBOX' : 'Filed';
@@ -107,6 +122,50 @@ const server = createServer(async (req, res) => {
       return json({messages, thread_subject: threadName(anchor),
         archive_revision: revision(anchor), partial: false});
     }
+  }
+  if (pathname.startsWith('/api/workspace/context/today')) {
+    assert(searchParams.get('zone'));
+    const snapshot={date:'2026-01-02',zone:searchParams.get('zone'),counts:{mail:1,tasks:1,late:1,wait:1}};
+    if (pathname.endsWith('/summary')) {
+      assert.equal(req.method,'POST');
+      digests++;
+      const sources=[{id:4,subject:threadName(4),sender:'Склад',quote:textOf(4)}];
+      return json({...snapshot,analysed:1,partial:true,facts:[{text:'Дата подтверждена',sources}],
+        assumptions:[{text:'Может понадобиться пропуск',sources}]});
+    }
+    return json({...snapshot,items:[{id:4,subject:threadName(4),detail:'Склад'}],more:false});
+  }
+  if (pathname==='/api/workspace/search/interpret' || pathname==='/api/workspace/search') {
+    let source='';
+    for await (const chunk of req) source+=chunk;
+    const params=JSON.parse(source);
+    if (pathname.endsWith('/interpret')) {
+      interpretations.push(params);
+      return json({sender:'Склад',clip:true,text:'TEST-7',period:'week',warning:'Проверьте отправителя.'});
+    }
+    searches.push(params);
+    return json({results:[{archive_id:6,folder:'Filed',sender:'Анна',subject:'Поиск TEST-7',received_at:receivedAt,
+      preview:'Поставка',has_attachments:true,unread:false}],partial:false,next_cursor:null});
+  }
+  if (pathname==='/api/workspace/flag-tasks/thread' || pathname==='/api/workspace/archive/linked-thread') {
+    const id=Number(searchParams.get('email_id'));
+    return json({messages:[message(id,id)],thread_subject:threadName(id),partial:false});
+  }
+  if (pathname === '/api/workspace/context/overview' && req.method==='POST') {
+    let source='';
+    for await (const chunk of req) source+=chunk;
+    const {email_id,thread_anchor,folder_path}=JSON.parse(source);
+    assert([1,2].includes(email_id) && thread_anchor===2 && folder_path==='INBOX');
+    const fresh=visits++ ? [] : [{id:1,quote:textOf(1),date:receivedAt,sender:'Author 1'}];
+    return json({previous:fresh.length ? null : receivedAt,visited:receivedAt,total:2,fresh,partial:true});
+  }
+  if (pathname==='/api/workspace/context/glossary') {
+    if (req.method==='PUT') {
+      let source='';
+      for await (const chunk of req) source+=chunk;
+      terms=JSON.parse(source).items;
+    }
+    return json({revision:'test',items:terms});
   }
   const compose = '/api/workspace/compose/';
   if (pathname.startsWith(compose)) {
@@ -170,16 +229,60 @@ const server = createServer(async (req, res) => {
     if (action === 'release-copy') { assert.equal(draft.status, 'copy_pending'); draft.detached = true; draft.version++; }
     return json(draft);
   }
+  if (req.method === 'POST' && [historyPath,historyPath+'/clear'].includes(pathname)) {
+    let source = '';
+    for await (const chunk of req) source += chunk;
+    const body = JSON.parse(source), key = historyKey(body);
+    assert(!body.instruction && !body.selection && !body.note);
+    if (historyOffline) return json({},503);
+    const entries = history.get(key) || [];
+    if (pathname.endsWith('/clear')) {
+      if (historyConflict) return json({},409);
+      clearRequests.push(key);
+      history.delete(key);
+      return json({deleted:entries.length});
+    }
+    const end = body.before ?? entries.length;
+    const start = Math.max(0,end-24);
+    const snapshot = {items:entries.slice(start,end),before:start || null};
+    if (holdHistory === key) {
+      holdHistory = null;
+      await new Promise(resolve=>{ releaseHistory=resolve; });
+    }
+    return json(snapshot);
+  }
+  if (req.method === 'POST' && pathname.startsWith('/api/workspace/mail-chat/feedback/')) {
+    let source='';
+    for await (const chunk of req) source+=chunk;
+    const body=JSON.parse(source);
+    feedbackCalls.push(body);
+    if (pathname.endsWith('/suggest')) {
+      if (slowFeedback) await new Promise(resolve=>{finishFeedback=resolve;});
+      return json({text:'В начале ответа указывай ближайший срок.'});
+    }
+    if (feedbackConflict) return json({},409);
+    assert(pathname.endsWith('/save'));
+    return json({id:crypto.randomUUID(),scope:'chat'});
+  }
   if (req.method === 'POST' && pathname === jobPath) {
     let source = '';
     for await (const chunk of req) source += chunk;
-    const body = JSON.parse(source), id = 'job-' + (calls.length+1);
+    const body = JSON.parse(source), id = crypto.randomUUID();
     const job = {id, context:body, progress:'Обрабатываем запрос', status:'running'};
     jobs.set(id,job);
     calls.push({id:body.email_id, job, body, respond(data,status=200,kind='chat') {
       if (job.status === 'cancelled') return;
       if (status !== 200) Object.assign(job,{status:'error',error:data.detail});
-      else Object.assign(job,{status:'done',result:{...data,kind}});
+      else {
+        Object.assign(job,{status:'done',result:{...data,kind}});
+        if (!body.preset || ['summary','translate','draft'].includes(body.preset)) {
+          job.saved=true;
+          const key=historyKey(body);
+          if (!history.has(key)) history.set(key,[]);
+          const {history:ignored,...context}=body;
+          history.get(key).push({...job,context});
+        }
+      }
     }});
     return json(job);
   }
@@ -256,6 +359,7 @@ try {
     await evaluate('(() => {const e=' + q('#assistantInstruction') + ';e.value=' + JSON.stringify(instruction) +
       ';e.dispatchEvent(new Event("input",{bubbles:true}));e.focus()})()');
     const before = calls.length;
+    await until('Ready for query',()=>visible('#assistantRun:enabled'));
     if (byKeyboard) await key('Enter', 'Enter', 13); else await click('#assistantRun');
     await until('request for ' + action, () => calls.length === before + 1);
     const call = calls.at(-1);
@@ -292,7 +396,7 @@ try {
   assert(await evaluate(q('#assistantRun')+'.disabled'));
   await choose('translate');
   assert.match(await evaluate(q('#assistantInstruction')+'.placeholder'), /на русский.*язык/);
-  assert(!await evaluate(q('#assistantRun')+'.disabled'));
+  await until('Preset ready after history load',()=>visible('#assistantRun:enabled'));
   await evaluate(q('#assistantInstruction')+'.value="English";'+q('#assistantInstruction')+'.dispatchEvent(new Event("input"))');
   await choose('draft');
   assert.equal(await selection(),'draft');
@@ -338,6 +442,10 @@ try {
   summary.respond(answer('Confirmed [#1] [#987].', true));
   await until('summary details', async () => (await text(turns)).includes('Confirmed'));
   assert(await visible('.assistant-partial'));
+  await click('[data-feedback]');
+  assert.match(await text('.assistant-feedback strong'),/сводок/);
+  await click('[data-feedback-cancel]');
+  assert.equal(feedbackCalls.length,0);
   assert(await evaluate(q(turns + ' a[href="/mail/thread/1"]') + ' !== null'));
   assert(!await evaluate(q(turns + ' a[href="/mail/thread/987"]') + ' !== null'));
   await shot('desktop');
@@ -471,6 +579,9 @@ try {
   assert.equal(draft.id, 1);
   draft.respond(answer('Proposed fixture reply.'),200,'draft');
   await until('draft offer', () => visible('[data-assistant-apply]'));
+  await click('.assistant-turn:last-child [data-feedback]');
+  assert.match(await text('.assistant-feedback strong'),/черновиков/);
+  await click('[data-feedback-cancel]');
   assert(!await visible('.hermes-draft'));
   await click('[data-assistant-apply]');
   const editor = '.hermes-draft[data-anchor="1"] .compose-editor';
@@ -585,7 +696,7 @@ try {
   await click('#reader details.message:not([open]) > summary');
   await until('server draft restored after reload', async () => await visible(editor) && await evaluate(q(editor) + '.innerText') === 'Owner edit');
   await click(launcher);
-  await until('answers recovered from server jobs after reload',async () => (await text(turns)).includes('Mobile answer.'));
+  await until('answers recovered from history after reload',async () => (await text(turns)).includes('Mobile answer.'));
   assert.equal(await text('.assistant-turn:last-child .assistant-question strong'),'Сводка ветки');
   await changeScope('mailbox');
   await until('pending operation recovered', () => visible('#assistantStop'));
@@ -797,6 +908,305 @@ try {
     assert.equal(sendCalls.length, before + (mobile ? 2 : 1));
     assert(deliveryScenario.polls > 0);
     deliveryScenario = undefined;
+  }
+  // C1 uses the actual reader, job API, navigation, responsive chat and session
+  // storage. No external model or messages participate in this exercise.
+  for (const width of [1440,390]) {
+    visits=0;
+    terms=[];
+    const mobile=width<700;
+    await page.command('Emulation.setDeviceMetricsOverride',{width,height:844,mobile,deviceScaleFactor:1});
+    await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
+    await page.navigate('http://127.0.0.1:'+port+'/');
+    await openThread(2);
+    const desk='#mailContextPage';
+    const action=name=>'[data-hd="'+name+'"]';
+    async function section(name) {
+      await click('#mailContextMenu');
+      await click(action(name));
+    }
+    const before=calls.length;
+    await click(launcher);
+    assert.equal(visits,0);
+    await section('overview');
+    await until('First explicit visit',()=>visits===1 && calls.length===before+1);
+    assert.equal(calls.at(-1).body.preset,'overview');
+    assert.match(await text(desk),/Первый обзор/);
+    const sources=[1,2].map(id=>({id,sender:'Author '+id,date:receivedAt,quote:textOf(id)}));
+    calls.at(-1).respond({agreements:[{text:'Доставка во вторник',sources:[sources[0]]}],
+      questions:[{text:'Нужен ли пропуск?',sources:[sources[1]]}],
+      conflicts:[{text:'Время разгрузки различается',sources}],total:2,analysed:2,partial:true},200,'overview');
+    const source=desk+' article [data-context-source="1"]';
+    await until('Overview with original',()=>visible(source));
+    assert.match(await text(desk),/Требует уточнения/);
+    await shot('context-'+width);
+    await click(source);
+    await until('Source card',async()=> (await text('#reader details[open][data-active-mail] .letter')).includes(textOf(1)));
+    if (mobile) await click(launcher);
+    await until('Overview remains available',()=>visible(source));
+    assert.equal(visits,1);
+    await section('chat');
+    await click('#assistantClose');
+    await evaluate(`(() => {
+      const body=document.querySelector('#reader details[open][data-active-mail] .letter-body');
+      body.scrollIntoView({block:'center'});
+      const range=document.createRange();
+      range.selectNodeContents(body);
+      const selection=getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    })()`);
+    await until('Selection in reader',()=>visible('#fragmentHermes'));
+    await shot('fragment-'+width);
+    await click('#fragmentHermes');
+    await until('Only the selected text',async()=>await text(desk+' blockquote')===textOf(1));
+    assert.equal(calls.length,before+1);
+    await click(action('explain'));
+    await until('Explanation',()=>calls.length===before+2);
+    assert.deepEqual(calls.at(-1).body,{scope:'thread',thread_anchor:2,folder_path:'INBOX',
+      email_id:1,preset:'explain_selection',selection:textOf(1)});
+    calls.at(-1).respond({text:'Подтверждена приёмка'},200,'explain_selection');
+    await until('Explanation result',async()=>(await text(desk)).includes('Подтверждена приёмка'));
+    await click(action('translate'));
+    await until('Selection translation',()=>calls.length===before+3);
+    await click(action('stop'));
+    await until('Context job cancelled',()=>calls.at(-1).job.status==='cancelled');
+    await click(action('addTerm'));
+    await until('Term',()=>visible(desk+' [name=meaning]'));
+    assert.equal(terms.length,0);
+    assert.equal(await evaluate(q(desk+' [name=term]')+'.value'),textOf(1));
+    await evaluate(q(desk+' [name=meaning]')+'.value="Согласование"');
+    await click(action('saveTerm'));
+    await until('Term confirmed',()=>terms.length===1 && visible(action('editTerm')));
+    assert.deepEqual(terms,[{term:textOf(1),meaning:'Согласование'}]);
+    assert(!await evaluate('JSON.stringify(sessionStorage).includes("Подтверждена приёмка")'));
+    await section('overview');
+    await until('Repeated visit',()=>visits===2 && calls.length===before+4);
+    assert.match(await text(desk),/После последнего визита/);
+    await click('#assistantClose');
+    await until('Close cancels analysis',()=>calls.at(-1).job.status==='cancelled');
+    const previous=digests;
+    await click(launcher);
+    await section('today');
+    await until('Today counts',()=>visible('[data-today=summary]'));
+    assert.equal(digests,previous);
+    for (const group of ['tasks','late','wait','mail']) {
+      await click('[data-today='+group+']');
+      await until('Today opens group',()=>visible('[data-today=source]'));
+      assert((await text(desk)).includes(threadName(4)));
+      await click('[data-today=back]');
+    }
+    await click('[data-today=summary]');
+    await until('Daily facts and assumptions',async()=>(await text(desk)).includes('Может понадобиться пропуск'));
+    assert.equal(digests,previous+1);
+    assert.match(await text(desk),/Факты и изменения/);
+    await shot('today-'+width);
+    await click('[data-today=source]');
+    await until('Daily source opens correct letter',async()=>!await visible(root) && (await text(reader)).includes(textOf(4)));
+    await click(launcher);
+    await section('review');
+    await until('Draft list',async()=>await visible('[data-review=draft]') || (await text(desk)).includes('Сохранённых черновиков пока нет'));
+    await section('search');
+    async function enter(name,value) {
+      const field=q(desk+' [name='+name+']');
+      await evaluate(field+'.value='+JSON.stringify(value)+';'+field+'.dispatchEvent(new Event("input",{bubbles:true}))');
+    }
+    const query='Найди TEST-7 от склада с вложениями за неделю';
+    const count=searches.length;
+    const parsed=interpretations.length;
+    await enter('phrase',query);
+    await click(action('parse'));
+    await until('Editable filters',async()=>await evaluate(q(desk+' [name=words]')+'.value')==='TEST-7');
+    assert.equal(interpretations.length,parsed+1);
+    assert.deepEqual(Object.keys(interpretations.at(-1)).sort(),['phrase','timezone']);
+    assert.equal(interpretations.at(-1).phrase,query);
+    assert.equal(searches.length,count);
+    await enter('sender','Анна');
+    await enter('words','');
+    await shot('query-'+width);
+    await click(action('results'));
+    await until('Filtered archive results',async()=>await visible('#hermesSearchFilters') && (await text('#rows')).includes('Поиск TEST-7'));
+    assert.equal(searches.at(-1).q,'');
+    assert.equal(searches.at(-1).scope,'archive');
+    assert.deepEqual(searches.at(-1).conditions,{sender:'Анна',period:'week',clip:true,timezone:interpretations.at(-1).timezone});
+    await shot('results-'+width);
+    await click('#hermesSearchFilters');
+    await until('Reopen last criteria',()=>visible(action('results')));
+    assert.equal(await evaluate(q(desk+' [name=sender]')+'.value'),'Анна');
+    await enter('words','TEST-7');
+    await enter('mark','favorite');
+    await click(action('results'));
+    await until('Refine without second interpretation',async()=>searches.length===count+2 && (await text('#rows')).includes('Поиск TEST-7'));
+    assert.equal(searches.at(-1).q,'TEST-7');
+    assert.equal(searches.at(-1).filter,'favorite');
+    assert.match(await text('#hermesSearchFilters'),/Избранное/);
+    assert.equal(interpretations.length,parsed+1);
+    await click('#rows [data-thread]');
+    await until('Search opens original',async()=>(await text(reader)).includes(textOf(6)));
+    console.log('C2 '+width+'px dashboard, sources, drafts, interpretation, editable criteria and results OK');
+    console.log('C1 '+width+'px actual reader, visits, source, selection, stop, dictionary OK');
+  }
+  // H2. A restarted server has no live jobs and a new browser has no
+  // session storage. The mailbox, a thread and its neighbour stay distinct.
+  for (const width of [1440,390,320]) {
+    const mobile=width<700;
+    await page.command('Emulation.setDeviceMetricsOverride',{width,height:844,mobile,deviceScaleFactor:1});
+    await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
+    await page.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    const saved = (scope,n) => ({
+      id:crypto.randomUUID(),status:'done',saved:true,created_at:receivedAt,
+      context:scope==='mailbox' ? {scope,instruction:'All mail'} :
+        {scope:'thread',thread_anchor:1,folder_path:'Filed',email_id:1,instruction:'Prior question '+n},
+      result:answer(scope==='mailbox' ? 'Mailbox only' : 'Prior reply '+n),
+    });
+    jobs.clear();
+    history.clear();
+    history.set(2,Array.from({length:26},(_,i)=>saved('thread',i+1)));
+    history.set('mailbox',[saved('mailbox',1)]);
+    const fresh = async()=>{
+      await evaluate('sessionStorage.clear()');
+      await page.navigate('http://127.0.0.1:'+port+'/');
+      await openThread(2);
+      await click(launcher);
+    };
+    await fresh();
+    await until('Latest page of history',()=>visible('[data-history-older]:enabled'));
+    assert.equal(await evaluate(q(turns)+'.children.length'),24);
+    assert(!(await text(turns)).includes('Mailbox only'));
+    await click('[data-history-older]');
+    await until('Older exchanges',()=>evaluate(q(turns)+'.children.length===26'));
+    assert.equal(await text('.assistant-turn:first-child .assistant-answer-text'),'Prior reply 1');
+    const target = '.assistant-turn:last-child [data-feedback]';
+    const job_id = history.get(2).at(-1).id;
+    const field = '.assistant-feedback textarea';
+    async function rule(value) {
+      await evaluate(`(() => {const e=${q(field)};e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    }
+    const count = feedbackCalls.length;
+    await click(target);
+    assert.match(await text('.assistant-feedback strong'),/чате/);
+    assert(await visible('[data-feedback-save]:disabled'));
+    assert(await visible('[data-feedback-suggest]:disabled'));
+    await rule('Сначала срок');
+    await click('[data-feedback-suggest]');
+    await until('Editable suggestion',()=>visible('[data-feedback-undo]:enabled'));
+    assert.equal(await evaluate(q(field)+'.value'),'В начале ответа указывай ближайший срок.');
+    assert.deepEqual(feedbackCalls.at(-1),{kind:'correction',job_id,comment:'Сначала срок'});
+    assert.equal(feedbackCalls.length,count+1);
+    await shot('feedback-'+width);
+    assert(await evaluate(q('.assistant-feedback')+'.scrollWidth <= '+q('.assistant-feedback')+'.clientWidth + 1'));
+    await click('[data-feedback-undo]');
+    assert.equal(await evaluate(q(field)+'.value'),'Сначала срок');
+    await rule('Сначала срок, затем ответственный');
+    feedbackConflict=true;
+    await click('[data-feedback-save]');
+    await until('Conflict with existing rule',async()=>(await text('.feedback-status')).includes('уже есть'));
+    assert.equal(await evaluate(q(field)+'.value'),'Сначала срок, затем ответственный');
+    feedbackConflict=false;
+    await rule('Сначала сроки по каждому проекту');
+    await click('[data-feedback-save]');
+    await until('Explicit save',()=>visible('.feedback-receipt'));
+    assert.deepEqual(feedbackCalls.at(-1),{job_id,kind:'correction',text:'Сначала сроки по каждому проекту'});
+    await click(target);
+    await click('[data-feedback-success]');
+    assert(await visible('[data-feedback-suggest]:enabled'));
+    await rule('Показывай результат списком');
+    await click('[data-feedback-save]');
+    await until('Manual success',async()=>!await visible(field));
+    assert.deepEqual(feedbackCalls.at(-1),{job_id,kind:'success',text:'Показывай результат списком'});
+    await click(target);
+    await click('[data-feedback-success]');
+    slowFeedback=true; finishFeedback=undefined;
+    await click('[data-feedback-suggest]');
+    await until('Delayed suggestion',()=>Boolean(finishFeedback));
+    await changeScope('mailbox');
+    slowFeedback=false; finishFeedback();
+    await until('Feedback isolated by chat',async()=>await text('.assistant-answer-text')==='Mailbox only');
+    assert(!await visible(field));
+    await changeScope('thread');
+    await until('Conversation still available',()=>visible('[data-history-older]:enabled'));
+    assert(!await visible(field));
+    assert.equal(feedbackCalls.length,count+5);
+    console.log('H5 '+width+'px correction, suggestion, conflict, manual success and scope change OK');
+    const continuation=await submit('chat','Repeat last item');
+    assert.equal(continuation.body.history.length,12);
+    assert.deepEqual(continuation.body.history.slice(-2),[
+      {role:'user',content:'Prior question 26'},{role:'assistant',content:'Prior reply 26'}]);
+    await changeScope('mailbox');
+    await until('Mailbox separated from thread',async()=>await text('.assistant-answer-text')==='Mailbox only');
+    holdHistory=2;
+    await changeScope('thread');
+    await until('Delayed history snapshot',()=>Boolean(releaseHistory));
+    continuation.respond(answer('Newest reply'));
+    await until('New answer before old snapshot',async()=>(await text(turns)).includes('Newest reply'));
+    releaseHistory();
+    releaseHistory=null;
+    await until('History response received',()=>visible('[data-history-clear]:enabled'));
+    assert.equal(await text('.assistant-turn:last-child .assistant-answer-text'),'Newest reply');
+    await click('#assistantClose');
+    historyOffline=true;
+    await click(launcher);
+    await until('Offline recovery',()=>visible('[data-history-retry]:enabled'));
+    assert((await text(turns)).includes('Newest reply'));
+    const isolated=await submit('chat','During sync failure');
+    assert.deepEqual(isolated.body.history,[],'An unverified old answer must not be sent after an offline clear');
+    isolated.respond(answer('Independent reply'));
+    await until('Offline fresh answer',async()=>(await text(turns)).includes('Independent reply'));
+    historyOffline=false;
+    await click('[data-history-retry]');
+    await until('Reconnected',()=>visible('[data-history-clear]:enabled'));
+    assert.equal(await evaluate(q(turns)+'.children.length'),24);
+    assert.equal((await text(turns)).split('Newest reply').length,2);
+    const cleared=clearRequests.length;
+    await click('[data-history-clear]');
+    await click('[data-history-cancel]');
+    assert.equal(clearRequests.length,cleared);
+    historyConflict=true;
+    await click('[data-history-clear]');
+    await click('[data-history-confirm]');
+    await until('Busy history',async()=>(await text('.assistant-history')).includes('Дождитесь ответа'));
+    assert((await text(turns)).includes('Newest reply'));
+    historyConflict=false;
+    await click(target);
+    await click('[data-feedback-success]');
+    await click('[data-feedback-suggest]');
+    await until('Proposal before clearing history',()=>visible('[data-feedback-save]:enabled'));
+    const beforeClear=feedbackCalls.length;
+    await evaluate("window.detachedSave=document.querySelector('[data-feedback-save]')");
+    await click('[data-history-clear]');
+    await click('[data-history-confirm]');
+    await until('Clear only the thread',()=>evaluate(q(turns)+'.children.length===0'));
+    assert(!await visible(field));
+    await evaluate("window.detachedSave.click();delete window.detachedSave");
+    assert.equal(feedbackCalls.length,beforeClear);
+    assert.deepEqual(clearRequests.slice(cleared),[2]);
+    await fresh();
+    await until('No history after reload',()=>visible('.assistant-intro'));
+    await changeScope('mailbox');
+    await until('Mailbox unaffected by clear',async()=>await text('.assistant-answer-text')==='Mailbox only');
+    await click('#assistantClose');
+    const translation=saved('thread',27);
+    translation.result.kind='translate';
+    history.set(2,[translation]);
+    await fresh();
+    await click('[data-feedback]');
+    assert.match(await text('.assistant-feedback strong'),/переводов/);
+    await key('Escape','Escape',27);
+    assert(!await visible(field));
+    await click('[data-assistant-translation]');
+    await until('Restored translation placed on original letter',()=>visible('.hermes-translation[data-anchor="1"]'));
+    history.delete(2);
+    await evaluate(`(() => {
+      const updates=new BroadcastChannel('mail-panel-session');
+      updates.postMessage({scope:document.querySelector('meta[name=mail-draft-scope]').content,
+        action:'chat-cleared',jobs:[${JSON.stringify(translation.id)}]});
+      updates.close();
+    })()`);
+    await until('A clear in a sibling tab removes the translation',()=>evaluate('!document.querySelector(".hermes-translation")'));
+    await click(launcher);
+    await until('Empty thread restored',()=>evaluate('!document.querySelector("#assistantMessages .assistant-turn")'));
+    await click('#assistantClose');
+    console.log('H2 '+width+'px persisted history, paging, follow-up, late result, reconnect, scoped clear OK');
   }
   assert.deepEqual(writes, [], 'The browser must only use the expected synthetic operations');
   assert.equal(page.counts.runtimeExceptions, 0);

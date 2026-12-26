@@ -158,6 +158,7 @@ const server = createServer(async (req, res) => {
     return json(messages.slice(2).reverse().map(({archive_id,...message}) => ({...message,thread_subject:subject})));
   }
   if (pathname.endsWith('/compose/lookup')) return json({drafts:[]});
+  if (req.method === 'POST' && pathname.endsWith('/mail-chat/history')) return json({items:[],before:null});
   if (req.method !== 'GET') state.unexpected.push(req.method+' '+pathname);
   return json({},404);
 });

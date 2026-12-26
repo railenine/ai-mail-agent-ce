@@ -5,7 +5,7 @@ window.createSavedSearches = function (host) {
   const endpoint = '/api/workspace/settings/saved-searches';
   const tree = document.getElementById('savedSearchTree');
   const tools = document.getElementById('savedSearchTools');
-  const fields = ['q','scope','filter','source','path','agent_folder_id','collection'];
+  const fields = ['q','scope','filter','source','path','agent_folder_id','collection','conditions'];
   const paramsOf = params => Object.fromEntries(fields.filter(key=>params[key] != null).map(key=>[key,params[key]]));
   let owner, store, current, active, read, write, opening, loadError;
   const items = () => store?.items || [];
@@ -32,7 +32,10 @@ window.createSavedSearches = function (host) {
     const location = (path === 'INBOX' ? 'Входящие' : path) || (id && (host.folderNameById?.(id) || 'Папка по фильтру №' + id)) ||
       {active:'Входящие', archived:'Архив', favorites:'Избранное', important:'Важно'}[collection];
     const mark = {important:'Важно', favorite:'Избранное', unread:'Непрочитанные'}[filter];
-    return [origin, location, mark, '«' + q + '»'].filter(Boolean).join(' · ');
+    const c=params.conditions;
+    return [origin, location, mark, c?.sender && 'От: '+c.sender,
+      c?.clip && 'С вложениями', {week:'За неделю',today:'Сегодня'}[c?.period], c?.period && c.timezone,
+      q && '«' + q + '»'].filter(Boolean).join(' · ');
   }
   const details = node('details', '', 'server-folders');
   const rows = node('ul','','server-folder-list');
@@ -88,7 +91,7 @@ window.createSavedSearches = function (host) {
     }
   }
   function sync(params) {
-    current = params?.q ? paramsOf(params) : undefined;
+    current = params?.q || params?.conditions ? paramsOf(params) : undefined;
     if (!current) active = undefined;
     update();
   }
@@ -247,7 +250,7 @@ window.createSavedSearches = function (host) {
     input.autocomplete = 'off';
     input.maxLength = 100;
     input.required = true;
-    input.value = row?.name ?? params.q.slice(0,100);
+    input.value = row?.name ?? (params.q || describe(params)).slice(0,100);
     input.addEventListener('input',()=>{ p.status.textContent = ''; });
     label.append(input);
     p.content.append(node('p',describe(params)),label);

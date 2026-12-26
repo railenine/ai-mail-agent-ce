@@ -1,12 +1,26 @@
 import asyncio
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.requests import Request
 
 from src.api import mail_chat_jobs as jobs
 from src.api.panel_login import COOKIE
 from src.config import settings
+from src.db import get_engine, init_db
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_jobs(monkeypatch):
+    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    await init_db(engine)
+    monkeypatch.setattr(jobs, "AsyncSessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    try:
+        yield
+    finally:
+        await engine.dispose()
 
 
 def browser(token):
@@ -47,6 +61,7 @@ async def test_job_outlives_request_and_is_private_to_browser_session(monkeypatc
         release.set()
         await jobs._jobs[key].task
         assert (await jobs.status(key, owner))["result"]["text"] == "Test answer"
+        assert (await jobs.status(key, owner))["saved"] is True
         assert (await jobs.cancel(key, owner))["status"] == "done"
         unauthenticated = browser("a")
         unauthenticated.state.panel_cookie_authenticated = False
