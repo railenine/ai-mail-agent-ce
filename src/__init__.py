@@ -1,3 +1,3 @@
 """Community release identifier shared by the API and distribution tooling."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

@@ -44,6 +44,7 @@ jobs:
           python -c "import importlib.util; assert importlib.util.find_spec('mcp') is None"
           python -m pytest tests
           python -m pytest -q scripts/test_installers.py
+          python -m pytest -q scripts/test_community_updater.py
           python -m pytest -q scripts/test_release.py
       - name: Verify login and authenticator steps in desktop and mobile Chromium
         run: node scripts/smoke_panel_login.mjs /usr/bin/google-chrome
@@ -73,7 +74,9 @@ jobs:
           node scripts/smoke_workspace_search.mjs /usr/bin/google-chrome
           node scripts/smoke_workspace_search_opening.mjs /usr/bin/google-chrome
       - name: Verify the settings center in desktop and mobile Chromium
-        run: node scripts/smoke_workspace_settings.mjs /usr/bin/google-chrome
+        run: |
+          node scripts/smoke_workspace_settings.mjs /usr/bin/google-chrome
+          node scripts/smoke_updates.mjs /usr/bin/google-chrome
       - name: Verify inbox filing rules in desktop and mobile settings
         run: node scripts/smoke_filing_filters.mjs /usr/bin/google-chrome
       - name: Verify related-thread preview and confirmation in desktop and mobile Chromium

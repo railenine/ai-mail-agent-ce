@@ -1,0 +1,249 @@
+'use strict';
+
+// The browser reads the local service only. Release checks, verification and
+// installation belong to the server. A lost POST receipt is never resubmitted.
+(() => {
+  const ui = name => document.getElementById('updates'+name);
+  const settings = document.getElementById('mailSettingsDialog');
+  const launcher = document.getElementById('mailSettingsButton');
+  const tab = document.querySelector('[data-settings-nav=updates]');
+  const fields = [ui('Channel'),ui('Background'),ui('Notify')];
+  const phases = {
+    queued:'В очереди', download:'Загрузка выпуска', verify:'Проверка подписи и файлов',
+    build:'Подготовка приложения', backup:'Резервная копия', switch:'Переключение версии',
+    health:'Проверка работоспособности', restore:'Восстановление',
+    completed:'Завершено', failed:'Не удалось завершить', recovered:'Рабочая версия восстановлена'
+  };
+  const running = job => job && !['completed','failed','recovered'].includes(job.phase);
+  const title = job => (job.action==='rollback'?'Откат':'Установка')+' · '+job.version;
+  const stamp = new Intl.DateTimeFormat('ru-RU',{dateStyle:'medium',timeStyle:'short'});
+  const date = value => Number.isFinite(Date.parse(value)) ? stamp.format(new Date(value)) : '';
+  let state, confirmation, request, timer, error='', denied=false, reconnecting=false;
+  let dismissed, lastHistory;
+  const onScreen = () => settings.open && settings.dataset.list!=='true' && !document.getElementById('settingsPanel-updates').hidden;
+  const target = action => action==='install' ? state?.available?.version : state?.rollback;
+  const postponed = () => Date.parse(state?.deferred_until)>Date.now();
+  const expired = () => !(Date.now()-Date.parse(state?.checked_at)<86400000);
+  function notify() {
+    const version = state?.notify && !running(state.job) && !postponed() && !error && !state.error
+      ? state.available?.version : null;
+    launcher.toggleAttribute('data-update',Boolean(version));
+    launcher.title = version ? 'Настройки · доступна версия '+version : 'Настройки';
+    launcher.setAttribute('aria-label',launcher.title);
+    ui('Notice').hidden = !version || version===dismissed;
+    ui('NoticeTitle').textContent = version ? 'Доступна версия '+version : '';
+    window.mailSettingsWorkspace.syncNotifications();
+  }
+
+  function history(items) {
+    const value = JSON.stringify(items);
+    if (value===lastHistory) return;
+    lastHistory = value;
+    const entries = items.map(job => {
+      const row = document.createElement('li');
+      const heading = document.createElement('strong');
+      const detail = document.createElement('span');
+      heading.textContent = title(job)+' · '+phases[job.phase];
+      detail.textContent = [date(job.updated_at),job.message].filter(Boolean).join(' · ');
+      row.dataset.phase = job.phase;
+      row.append(heading,detail);
+      return row;
+    });
+    if (!entries.length) {
+      const empty = document.createElement('li');
+      empty.textContent = 'Установок и откатов пока не было.';
+      entries.push(empty);
+    }
+    ui('History').replaceChildren(...entries);
+  }
+
+  function render() {
+    const posting = Boolean(request?.action);
+    const busy = running(state?.job);
+    const blocked = posting || busy || confirmation || error || !state;
+    const available = state?.available;
+    const checking = request?.action==='check';
+    ui('Data').hidden = !state;
+    ui('Current').textContent = state ? 'Установлена версия '+state.current : denied ? 'Требуется вход' :
+      request ? 'Загружаем версию…' : 'Версия недоступна';
+    ui('Check').textContent = checking ? 'Проверяем…' : 'Проверить обновления';
+    ui('Check').disabled = !!blocked;
+    ui('Later').disabled = posting;
+    ui('Recovery').hidden = !error;
+    ui('Retry').disabled = !!request;
+    ui('Login').hidden = !denied;
+    const checked = date(state?.checked_at);
+    ui('Status').toggleAttribute('data-error',!reconnecting && Boolean(error || state?.error));
+    ui('Status').textContent = error || (checking ? 'Ищем выпуски в выбранном канале…' :
+      posting ? 'Сохраняем…' : state?.error || (!state ? '' :
+      available && !busy && expired() ? 'Прошло больше суток. Проверьте обновления перед установкой.' :
+      !checked ? 'Проверок пока не было.' : (available || busy ? '' : 'Обновлений нет. ')+'Последняя проверка · '+checked));
+    notify();
+    if (!state) return;
+    const {job} = state;
+    ui('Job').hidden = !job;
+    if (job) {
+      ui('Job').dataset.phase = job.phase;
+      ui('Phase').textContent = title(job)+' · '+phases[job.phase];
+      ui('Progress').hidden = !busy;
+      ui('Message').textContent = job.message;
+      ui('Reconnect').textContent = busy && !state.worker ? 'Последние данные · '+date(job.updated_at) :
+        busy ? 'Можно закрыть настройки. После перезапуска связь восстановится автоматически.' :
+        job.phase==='completed' ? 'Чтобы загрузить новую версию интерфейса, сохраните изменения и обновите страницу.' : '';
+    }
+    ui('Release').hidden = !available || !!busy || !!confirmation;
+    if (available) {
+      ui('Version').textContent = 'Доступна версия '+available.version;
+      ui('Published').textContent = date(available.published_at);
+      if (ui('Notes').textContent!==available.notes) ui('Notes').textContent = available.notes;
+      ui('Install').textContent = 'Установить '+available.version;
+      ui('Install').disabled = !!blocked || !state.worker || !!state.error || expired();
+      ui('Defer').hidden = !state.notify || postponed();
+      ui('Defer').disabled = !!blocked;
+      ui('Deferred').textContent = state.notify && postponed() ? 'Напомним '+date(state.deferred_until) : '';
+      ui('Deferred').hidden = !ui('Deferred').textContent;
+    }
+    ui('Worker').hidden = state.worker;
+    ui('WorkerTitle').textContent = busy ? 'Служба давно не отвечала' : 'Установка на сервере не подключена';
+    ui('WorkerHelp').textContent = busy ?
+      'Сборка может занять несколько минут. Проверьте процесс обновления на сервере. Только если он остановился, запустите его снова из прежнего каталога.' :
+      'Для стандартной установки с Docker запустите эту команду в каталоге приложения на сервере.';
+    ui('Previous').hidden = !state.rollback || !!busy || !!confirmation;
+    ui('Rollback').textContent = 'Вернуть '+(state.rollback || '');
+    ui('Rollback').disabled = !!blocked || !state.worker;
+    ui('Confirmation').hidden = !confirmation;
+    ui('Channel').value = state.channel;
+    ui('ChannelHelp').textContent = state.channel==='rc' ?
+      'Версии RC проходят тестирование и могут содержать ошибки.' : 'Только стабильные выпуски Community.';
+    ui('Background').checked = state.background;
+    ui('Notify').checked = state.notify;
+    for (const field of fields) field.disabled = !!blocked;
+    history(state.history);
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (denied || document.hidden || request || confirmation) return;
+    const active = running(state?.job) || reconnecting;
+    const delay = active ? 2000 : onScreen() ? 30000 : 300000;
+    timer = setTimeout(()=>refresh(),delay);
+  }
+  async function refresh(action='',payload={}) {
+    if (request?.action || (!action && (request || confirmation))) return;
+    if (action && (!state || error || running(state.job) || confirmation)) return;
+    clearTimeout(timer);
+    request?.controller.abort();
+    const pending = request = {action,controller:new AbortController()};
+    const write = action==='install' || action==='rollback';
+    if (action || !state) render();
+    try {
+      const response = await fetch('/api/workspace/updates'+(action?'/'+action:''),{
+        cache:'no-store',credentials:'same-origin',redirect:'error',
+        signal:AbortSignal.any([pending.controller.signal,AbortSignal.timeout(action==='check'?90000:15000)]),
+        ...(action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:{})
+      });
+      if (request!==pending) return;
+      if (response.status===401 || response.status===403) {
+        denied=true;
+        state=undefined;
+        error='Для управления обновлениями войдите как владелец, затем запросите состояние.';
+        return;
+      }
+      if (!response.ok) throw Object.assign(Error(),{status:response.status});
+      const data = await response.json();
+      if (request!==pending) return;
+      if (typeof data?.current!=='string' || !Array.isArray(data.history) || !['stable','rc'].includes(data.channel)) throw Error();
+      state=data;
+      error='';
+      denied=false;
+      reconnecting=false;
+    } catch (reason) {
+      if (pending.controller.signal.aborted) return;
+      const conflict = reason.status===409 || reason.status===422;
+      reconnecting = !conflict && (reconnecting || write || running(state?.job));
+      error = reconnecting ? 'Восстанавливаем связь с сервером… Статус обновится автоматически.' :
+        conflict ? 'Состояние изменилось. Запросите актуальные данные перед повторным подтверждением.' :
+        'Не удалось получить состояние обновлений. Проверьте соединение и повторите запрос.';
+      if (action==='defer' && !onScreen()) {
+        window.dispatchEvent(new CustomEvent('mail-outgoing-notice',{detail:{type:'error',message:'Не удалось отложить уведомление об обновлении.'}}));
+      }
+    } finally {
+      if (request===pending) {
+        request=undefined;
+        render();
+        schedule();
+      }
+    }
+  }
+
+  function begin(action) {
+    const version = target(action);
+    if (!version || !state.worker || request?.action || confirmation || error || running(state.job)) return;
+    clearTimeout(timer);
+    request?.controller.abort();
+    request=undefined;
+    confirmation={action,version};
+    const install=action==='install';
+    ui('Question').textContent = (install?'Установить версию ':'Вернуть версию ')+version+'?';
+    ui('Explanation').textContent = install ?
+      'Сервер проверит подпись, подготовит резервную копию и проверит запуск. При сбое он попробует восстановить рабочую версию.' :
+      'Сервер вернёт предыдущую совместимую версию приложения. Новые письма сохранятся. При сбое запуска сервер попробует восстановить рабочую версию.';
+    ui('Confirm').textContent = (install?'Установить ':'Вернуть ')+version;
+    render();
+    ui('Cancel').focus();
+    ui('Confirmation').scrollIntoView({block:'nearest'});
+  }
+  function cancel(focus=false) {
+    if (!confirmation) return;
+    const {action}=confirmation;
+    confirmation=undefined;
+    render();
+    schedule();
+    if (focus) ui(action==='install'?'Install':'Rollback').focus();
+  }
+  ui('Install').addEventListener('click',()=>begin('install'));
+  ui('Rollback').addEventListener('click',()=>begin('rollback'));
+  ui('Cancel').addEventListener('click',()=>cancel(true));
+  ui('Confirm').addEventListener('click',()=>{
+    if (!confirmation || !onScreen()) return;
+    const {action,version}=confirmation;
+    confirmation=undefined;
+    if (target(action)!==version || !state?.worker) return refresh();
+    void refresh(action,{version,confirm:true});
+    document.getElementById('settingsPanel-updates').scrollTop=0;
+  });
+  for (const field of fields) field.addEventListener('change',()=>{
+    void refresh('preferences',{channel:ui('Channel').value,background:ui('Background').checked,notify:ui('Notify').checked});
+  });
+  ui('Check').addEventListener('click',()=>refresh('check'));
+  ui('Retry').addEventListener('click',()=>refresh());
+  function defer() {
+    if (state?.available) void refresh('defer',{version:state.available.version});
+  }
+  ui('Later').addEventListener('click',defer);
+  ui('Defer').addEventListener('click',defer);
+  ui('Dismiss').addEventListener('click',()=>{
+    dismissed=state?.available?.version;
+    notify();
+  });
+  ui('Show').addEventListener('click',()=>{
+    dismissed=state?.available?.version;
+    notify();
+    launcher.click();
+    tab.click();
+  });
+  document.addEventListener('mail-settings-section',({detail})=>{
+    if (detail==='updates') refresh();
+    else cancel();
+  });
+  settings.addEventListener('close',()=>cancel());
+  document.getElementById('mailSettingsBack').addEventListener('click',()=>cancel());
+  const owner=document.querySelector('meta[name=mail-updates][content=enabled]');
+  if (owner) {
+    document.addEventListener('visibilitychange',()=>{
+      if (document.hidden) clearTimeout(timer);
+      else if (!denied) refresh();
+    });
+    void refresh();
+  }
+})();
