@@ -146,6 +146,37 @@ async def exercise_history(db):
     assert await replies("other", thread) == ["Ответ private"]
 
 
+async def exercise_catalog(db):
+    """Run the real dialect-specific catalog queries against the upgraded fixture."""
+    from unittest.mock import AsyncMock
+    from src.api import file_library, mail_contacts, mail_projects
+
+    try:
+        # Matching metadata on visible and trashed rows. Roll back this fixture
+        # so the downgrade must still reproduce the exact pre-upgrade snapshot.
+        for uid in (1, 120):
+            row = await db.get(Email, uid)
+            row.attachments_metadata = [{"filename": "quote.xlsx", "size": 7}]
+        await db.flush()
+        request = AsyncMock()
+        request.is_disconnected.return_value = False
+        files = await file_library.library(file_library.LibraryQuery(kind="spreadsheet"), request, db)
+        assert [(f["id"], f["part_id"]) for f in files["items"]] == [(1, 0)]
+        assert not files["more"]
+    finally:
+        await db.rollback()
+
+    contact = mail_contacts.Contact(email="sender@example.test")
+    card = await mail_contacts.detail(contact, db)
+    assert card["messages"] and all(m["id"] <= 115 for m in card["messages"])
+    saved = mail_contacts.Update(email=contact.email, version=card["version"], company="Demo", role="", timezone="")
+    await mail_contacts.save(saved, db)
+    assert (await mail_contacts.detail(contact, db))["company"] == "Demo"
+    project = await mail_projects.save(mail_projects.Save(name="Test project", add=1), db)
+    detail = await mail_projects.project_detail(db, project["id"])
+    assert 1 in detail["ids"] and not set(detail["ids"]).intersection(range(116, 121))
+
+
 async def probe(action, baseline):
     assert action in ("seed", "upgraded", "rolled-back", "restored")
     assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, CURRENT)
@@ -216,6 +247,8 @@ async def probe(action, baseline):
                 await exercise_planner(db)
             if revision != baseline:
                 await exercise_history(db)
+            if action == "upgraded":
+                await exercise_catalog(db)
         assert panel.get("/api/emails/").json()["total"] == 115
         assert panel.get("/api/emails/1").json()["is_favorite"]
         assert panel.get("/api/emails/120").status_code == 404

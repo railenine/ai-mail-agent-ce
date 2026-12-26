@@ -7,6 +7,12 @@ import {createServer} from 'node:http';
 import {startBrowser} from './bench_navigation_browser.mjs';
 import {browserFormControls} from './browser_form_controls.mjs';
 
+import {exerciseDirectory,routeDirectory} from './directory_checks.mjs';
+import {workbook} from './smoke_compare.mjs';
+const columns=['SKU','Цена USD','MOQ','Lead time','Комментарий'];
+const books=[10,12].map(value=>workbook([columns,['N-24',value,20,'14 дней','Секрет'],['N-'+value,8,1]],'Опт',
+  [columns,['N-24',15,20,'14 дней']]));
+const versions=books.map((book,i)=>({filename:i?'Прайс.xlsx':'Прайс 2026.xlsx',size:book.length,digest:String(i+1).repeat(64)}));
 const chrome=process.argv[2], screenshots=process.argv[3], api='/api/workspace';
 const streams=new Set();
 let state;
@@ -46,6 +52,7 @@ const server=createServer(async(req,res)=>{
     streams.add(res);res.on('close',()=>streams.delete(res));
     return res.write(': stream\n\n');
   }
+  if(await routeDirectory(req,p,json,state)) return;
   if(p===api+'/agent-folders') return json([]);
   if(p===api+'/personal') return json({revision:'1',items:[]});
   if(p===api+'/personal/resolve') return json({ids:[]});
@@ -70,7 +77,7 @@ const server=createServer(async(req,res)=>{
   if(p===api+'/folders/threads') return json({archived:true,uid_validity:41,total:1,scanned:1,threads:[
     {...messages[4],attachment_messages:messages,follow_up_counts:{done:1},...state.heading,archive_ids:messages.map(m=>m.id),archive_revision:'test',uids:messages.map(m=>m.uid),message_count:5}]});
   if(state.history && [api+'/archive/thread',api+'/folders/messages'].includes(p)) await state.history;
-  if([api+'/archive/thread',api+'/search/message',api+'/folders/messages'].includes(p))
+  if([api+'/archive/linked-thread',api+'/archive/thread',api+'/search/message',api+'/folders/messages'].includes(p))
     return json({messages:p.endsWith('message')?messages.filter(m=>m.id===+q.get('email_id')):messages.map(m=>
       state.live && m.id===703 ? {...m,archive_id:null,attachment_location:m.mailbox_locations[0],attachment_context:'imap'}:m),partial:false});
   if(p===api+'/folders/attachments/refresh' && state.live) {
@@ -78,6 +85,29 @@ const server=createServer(async(req,res)=>{
     return json({attachment_context:'imap',attachment_location:messages[3].mailbox_locations[0],
       attachments:['Договор.docx'],live_attachments:[{filename:'Договор.docx',display_index:0,part_id:0,
         original_sha256:'e'.repeat(64),binding:'synthetic'}]});
+  }
+  if(p===api+'/file-library' || p===api+'/file-library/explain') {
+    const chunks=[];
+    for await(const part of req) chunks.push(part);
+    const query=JSON.parse(Buffer.concat(chunks));
+    if(p.endsWith('/explain')) {
+      state.explained.push(query);
+      return json({text:'В позиции N-24 изменилась цена.'});
+    }
+    state.queries.push(query);
+    return json({items:versions.map((f,i)=>({...f,id:700+i,source_ref:String(i+2).repeat(64),part_id:0,subject:'Тема '+i,kind:'spreadsheet',
+      date:messages[i].received_at,sender:messages[i].sender,folder:'INBOX'}))
+      .filter(f=>!query.q || f.filename.includes(query.q)),more:false});
+  }
+  if(state.library && p===api+'/thread-files') return json({originals:Object.fromEntries(versions.map((f,i)=>[700+i,
+    {original_sha256:String(i).repeat(64),source_ref:state.replaced?'f'.repeat(64):String(i+2).repeat(64),
+      files:[{...f,part_id:0,filename:state.stale?'другой.xlsx':f.filename}]}]))});
+  if(state.library && /^\/api\/workspace\/archive\/70[01]\/attachments\/0$/.test(p)) {
+    const i=+p.split('/')[4]-700;
+    assert.equal(q.get('original_sha256'),String(i).repeat(64));
+    state.downloads.push(p);
+    res.writeHead(200,{'Content-Type':'application/octet-stream'});
+    return res.end(books[i]);
   }
   if(p===api+'/thread-files') {
     state.lookups++;
@@ -336,12 +366,93 @@ async function mobileHeading(page,port,width) {
   assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
   console.log('PASS '+width+'px mobile heading, 1–3 lines, clamping, long token, archive and IMAP history, sorting and panels');
 }
+async function libraryTest(page,port,width) {
+  state={library:true,queries:[],explained:[],downloads:[],unexpected:[]};
+  const mobile=width<=700;
+  await page.command('Emulation.setDeviceMetricsOverride',{width,height:844,mobile,deviceScaleFactor:1});
+  await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
+  const {until,visible,click,set}=browserFormControls(page,mobile);
+  const text=s=>page.inspect('document.querySelector('+JSON.stringify(s)+')?.textContent');
+  const shot=async label=>{
+    assert(await page.inspect('[...document.querySelectorAll("#mailLibrary,.lib-content,.lib-diff")].every(e=>e.scrollWidth<=e.clientWidth+1)'),label+' fits '+width);
+    if(screenshots) await writeFile(screenshots+'/library-'+width+'-'+label+'.png',
+      Buffer.from((await page.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  };
+  await page.navigate('http://127.0.0.1:'+port+'/');
+  await until('Thread visible',()=>visible('[data-thread="archive-704"]'));
+  if(width===390) await page.inspect('document.documentElement.dataset.theme="light"');
+  if(mobile) {
+    await click('[data-thread="archive-704"]');
+    await click('#files-counter');
+    await click('.tf-library');
+    await until('Thread scope',()=>state.queries[0]?.archive_ids?.includes(704));
+    await click('#mailLibrary section > .lib-link');
+  } else await click('#mailLibraryOpen');
+  await until('Global scope',()=>state.queries.some(q=>!q.archive_ids));
+  await set('.lib-tools [name=q]','2026');
+  await until('Single result',()=>page.inspect('document.querySelectorAll(".lib-list article").length===1'));
+  await click('.lib-list input');
+  await set('.lib-tools [name=q]','');
+  await until('Two results',()=>page.inspect('document.querySelectorAll(".lib-list article").length===2'));
+  assert(await page.inspect('document.querySelector(".lib-list input").checked'));
+  await click('.lib-list article:nth-child(2) input');
+  assert.equal(state.downloads.length,0);
+  await shot('list');
+  state.stale=true;
+  await click('.lib-compare');
+  await until('Stale rejected',async()=>/недоступен/.test(await text('.lib-content')));
+  assert.equal(state.downloads.length,0);
+  await click('.lib-summary button');
+  state.stale=false;
+  state.replaced=true;
+  await click('.lib-compare');
+  await until('Same name and size but replaced original rejected',async()=>/недоступен/.test(await text('.lib-content')));
+  assert.equal(state.downloads.length,0);
+  await click('.lib-summary button');
+  state.replaced=false;
+  await click('.lib-compare');
+  await until('Saved prices',async()=>/USD/.test(await text('.lib-diff')));
+  assert.equal(state.downloads.length,2);
+  assert.equal(state.explained.length,0);
+  await shot('diff');
+  await click('.lib-diff .lib-cell');
+  await until('Source',async()=>await text('.lib-active')==='10');
+  assert.match(await text('.lib-context'),/Опт · B2/);
+  await shot('cell');
+  await click('.lib-context button');
+  await click('.lib-help button');
+  await until('Explained',async()=>/изменилась/.test(await text('.lib-help')));
+  assert.equal(state.explained.length,1);
+  assert(!JSON.stringify(state.explained).includes('Секрет'));
+  await set('.lib-versions select','1');
+  await until('Second sheet',async()=>await text('.lib-diff .lib-cell')==='15B2 ↗');
+  await click('.lib-summary button:last-child');
+  await until('Swap keeps sheet',async()=>await text('.lib-diff tr td:nth-child(3) button')==='15B2 ↗');
+  assert.equal(state.downloads.length,2);
+  await click('.lib-version .lib-source');
+  await until('Open source',async()=>await visible('.lib-return') && (await text('#reader')).includes('Тест 1'));
+  await click('.lib-return');
+  await until('Preserved comparison',()=>visible('.lib-cell'));
+  await click('#mailLibrary .dialog-close');
+  assert(!await visible('#mailLibrary'));
+  assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
+  console.log('PASS '+width+'px library, scoped filters, verified sources, comparison, sheet swap, cell, Hermes and return');
+}
 let browser;
 try {
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   const {port}=server.address();
   browser=await startBrowser(chrome,port,{width:1440,height:844},7000);
+  for(const width of [1440,390,320]) {
+    const page=await browser.page();
+    state={};
+    try {await exerciseDirectory(page,port,width,state,screenshots);} finally {await page.close();}
+  }
+  for(const width of [1440,390,320]) {
+    const page=await browser.page();
+    try {await libraryTest(page,port,width);} finally {await page.close();}
+  }
   for(const width of [320,390,430]) {
     const page=await browser.page();
     try {await mobileHeading(page,port,width);} finally {await page.close();}

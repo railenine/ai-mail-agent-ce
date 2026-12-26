@@ -342,7 +342,9 @@
 <link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-assistant.css?v=ce-060">
 <link rel="stylesheet" href="/static/mail-settings.css?v=ce-060">
-<link rel="stylesheet" href="/static/mail-redesign.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-redesign.css?v=ce-070">
+<link rel="stylesheet" href="/static/mail-library.css?v=ce-070">
+<link rel="stylesheet" href="/static/mail-directory.css?v=ce-070">
 <link rel="stylesheet" href="/static/mail-composer-design.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-delivery.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-editor-tools.css?v=ce-050">
@@ -444,6 +446,15 @@
     <button id="flagTasksOpen" type="button" class="folder" aria-pressed="false" aria-controls="flagTasks" hidden>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l2 2 3-4 M11 5h10 M3 12l2 2 3-4 M11 12h10 M4 19h3 M11 19h10"/></svg>
       Задачи <span id="flagTasksCount" class="counter" aria-label="Активных задач" hidden></span>
+    </button>
+    <button id="mailLibraryOpen" type="button" class="folder" aria-haspopup="dialog" hidden>
+      <span data-icon="clip"></span>Библиотека вложений
+    </button>
+    <button id="mailContactsOpen" type="button" class="folder" aria-haspopup="dialog" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="3.5"/><path d="M3 20v-1a7 5 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5"/></svg>Контакты
+    </button>
+    <button id="mailProjectsOpen" type="button" class="folder" aria-haspopup="dialog" hidden>
+      <span data-icon="folder"></span>Проекты
     </button>
     <nav id="folders" aria-label="Папки"></nav>
     <details class="server-folders" id="serverFolders" open hidden>
@@ -1022,10 +1033,10 @@
 <script src="/static/mail-personal.js?v=a6-layout-1"></script>
 <script src="/static/mail-selection.js?v=ce-050"></script>
 <script src="/static/mail-selection-host.js?v=ce-050"></script>
-<script src="/static/mail-thread-files.js?v=a6-2"></script>
+<script src="/static/mail-thread-files.js?v=ce-070"></script>
 <script src="/static/mail-commands.js?v=ce-050"></script>
 <script src="/static/mail-saved-search.js?v=ce-060"></script>
-<script src="/static/mail-workspace.js?v=ce-060"></script>
+<script src="/static/mail-workspace.js?v=ce-070"></script>
 
 <script src="/static/mail-reading-layout.js?v=ce-050"></script>
 <script src="/static/mail-settings.js?v=a6-1"></script>

@@ -15,6 +15,7 @@ from src.api import workspace
 from src.api.compose import Input, require_owner_session
 from src.config import settings
 from src.db import Email, get_db
+from src.mail.message_marks import owner_key
 from src.mail.archive_attachments import (
     ArchiveLimitExceeded, ArchiveUnavailable, attachment_parts, payload_is_downloadable, read_verified_original,
 )
@@ -27,6 +28,11 @@ _SIGNATURE = re.compile(r"(?:logo|signature|подпись|логотип|facebo
 
 class FileQuery(Input):
     archive_ids: list[Annotated[int, Field(gt=0, le=2_147_483_647)]] = Field(min_length=1, max_length=8)
+
+
+def source_ref(email_id: int, path: str) -> str:
+    """Compare catalog and verified MIME revisions without exposing the storage path."""
+    return sha256(f"{owner_key()}:{email_id}:{path}".encode()).hexdigest()
 
 
 def _inspect_original(path: str) -> dict | None:
@@ -68,5 +74,5 @@ async def thread_files(query: FileQuery, request: Request, db: AsyncSession = De
         if path:
             meta = await to_thread.run_sync(_inspect_original, path, limiter=workspace._archive_reader_limit)
             if meta is not None:
-                result[email_id] = meta
+                result[email_id] = dict(meta, source_ref=source_ref(email_id, path))
     return {"originals": result}
