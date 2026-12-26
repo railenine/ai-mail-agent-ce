@@ -1,0 +1,56 @@
+/* Community updates share the settings palette in both workspace designs. */
+#mailSettingsButton[data-update] { position:relative; }
+#mailSettingsButton[data-update]::after {
+  content:""; position:absolute; inset:3px 4px auto auto; width:8px; height:8px;
+  background:var(--brand); border-radius:50%; box-shadow:0 0 0 2px var(--panel);
+}
+.updates-actions, .updates-line { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.updates-line { justify-content:space-between; }
+#updatesNotice .updates-actions { gap:0 16px; }
+#updatesNotice .updates-actions button {
+  background:none; padding:6px 0; border:0; color:var(--brand); font-weight:600; font-size:var(--font-xs);
+}
+#updatesNotice .updates-actions button:hover { text-decoration:underline; }
+#updatesNotice #updatesLater { color:var(--muted); font-weight:500; }
+#settingsPanel-updates {
+  --updates-muted:var(--canvas,var(--rail));
+  & .updates-brand { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+  & .updates-brand > div { flex:1 1 152px; }
+  & .updates-brand strong { font-size:1.0625rem; }
+  & .updates-brand strong span { color:var(--brand); font-weight:600; }
+  & :is(small,#updatesStatus,#updatesCurrent) { color:var(--muted); font-size:var(--font-xs); }
+  & #updatesStatus { margin:12px 0; }
+  & #updatesStatus[data-error], & [data-phase=failed] > strong { color:var(--danger,var(--brand)); }
+  & a { color:var(--brand); text-underline-offset:3px; }
+  & .updates-card {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:8px;
+    padding:14px 16px; margin-block:12px; border:1px solid var(--line); border-radius:10px;
+  }
+  & #updatesRelease, & #updatesConfirmation { background:color-mix(in srgb,var(--accent-bg) 55%,transparent); border-color:var(--accent-border); }
+  & #updatesVersion, & #updatesQuestion { font-size:1rem; }
+  & #updatesNotes {
+    white-space:pre-wrap; overflow:auto; max-height:min(28dvh,15rem);
+    font-size:var(--font-sm); line-height:1.55; user-select:text;
+  }
+  & #updatesWorker { background:var(--updates-muted); font-size:var(--font-xs); }
+  & #updatesWorker code { background:var(--panel); padding:7px 10px; border-radius:6px; user-select:all; }
+  & #updatesJob progress { height:7px; width:100%; min-width:0; accent-color:var(--primary); }
+  & [data-phase=completed] > strong { color:var(--success,var(--brand)); }
+  & [data-phase=recovered] > strong { color:var(--warning,var(--brand)); }
+  & #updatesPrevious button { flex:none; }
+  & .updates-actions:empty, & :is(#updatesReconnect,#updatesNotes,#updatesMessage):empty { display:none; }
+  & #updatesLog summary { padding:14px 0; cursor:pointer; font-weight:600; }
+  & #updatesLog summary::marker { color:var(--muted); }
+  & #updatesHistory { margin:0; padding:0; }
+  & #updatesHistory li { display:grid; gap:4px; padding:10px 0; border-top:1px solid var(--line); font-size:var(--font-xs); }
+  & #updatesHistory span { color:var(--muted); }
+}
+@media (max-width:700px) {
+  #updatesNotice .updates-actions button { min-height:40px; }
+  #settingsPanel-updates {
+    & .updates-card { padding:12px; }
+    & #updatesCheck, & #updatesChannel { width:100%; }
+    & .updates-actions .button { flex:1 1 auto; }
+    & #updatesConfirmation .button { flex-basis:100%; }
+  }
+}

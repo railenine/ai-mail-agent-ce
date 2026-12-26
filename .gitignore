@@ -40,6 +40,7 @@ htmlcov/
 
 # Local assistant configuration and private project notes
 /.opencode/
+/.community-updater/
 /AGENTS.md
 /opencode.jsonc
 /docs/ai-context/

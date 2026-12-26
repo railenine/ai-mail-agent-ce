@@ -16,6 +16,7 @@ from src import __version__
 from src.api.panel_login import COOKIE as PANEL_COOKIE
 from src.api.archive_assist import complete as hermes_complete
 from src.api.mail_chat_jobs import close_jobs
+from src.api.community_updates import background_checks
 from src.api.compose import close_deliveries
 from src.api.router import api_router
 from src.api.security import protect_panel, validate_panel_auth
@@ -80,7 +81,10 @@ async def lifespan(app: FastAPI):
     delivery_task = None
     delivery_stop = asyncio.Event()
     learning_task = None
+    update_task = None
     try:
+        if settings.app_auth_enabled:
+            update_task = asyncio.create_task(background_checks())
         if learning_enabled():
             learning_task = asyncio.create_task(learning_worker(AsyncSessionLocal, hermes_complete))
         if settings.imap_enabled:
@@ -123,7 +127,7 @@ async def lifespan(app: FastAPI):
                 delivery_stop.set()
                 app.state.delivery_wakeup.set()
                 await asyncio.wait([delivery_task], timeout=5)
-            tasks = [task for task in (archive_task, filing_task, learning_task, draft_task, delivery_task)
+            tasks = [task for task in (archive_task, filing_task, learning_task, draft_task, delivery_task, update_task)
                      if task is not None]
             for task in tasks:
                 task.cancel()
@@ -175,6 +179,7 @@ async def root(request: Request):
         scope = hmac.digest(request.cookies[PANEL_COOKIE].encode(), b"mail-draft-storage/v1", "sha256").hex()
         meta = f'<meta name="mail-draft-scope" content="{scope}">'
         meta += '<meta name="mail-personal" content="enabled"><meta name="mail-planner" content="enabled">'
+        meta += '<meta name="mail-updates" content="enabled">'
         meta += '<meta name="mail-delivery" content="enabled"><meta name="mail-saved-searches" content="enabled">'
         html = _workspace_html.replace("<!-- session-controls -->", logout)
         return HTMLResponse(html.replace("</head>", meta + "</head>", 1))

@@ -2284,7 +2284,7 @@
   const reducedNoticeMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
   function syncNotifications() {
-    notifications.hidden = !toastStack.childElementCount && byId('moveNotice').hidden;
+    notifications.hidden = !notifications.querySelector('.notification-card:not([hidden])');
   }
 
   function closeNotification(card, immediate = false) {
@@ -8028,6 +8028,7 @@
   const collapse = {quotes:true, signatures:true};
   let defaultSearchScope = 'folder';
   window.mailSettingsWorkspace = {
+    syncNotifications,
     loadJSON,
     setScope(value) {
       defaultSearchScope = value;

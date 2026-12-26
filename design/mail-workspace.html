@@ -342,6 +342,7 @@
 <link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-assistant.css?v=ce-060">
 <link rel="stylesheet" href="/static/mail-settings.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-updates.css?v=ce-090">
 <link rel="stylesheet" href="/static/mail-redesign.css?v=ce-070">
 <link rel="stylesheet" href="/static/mail-library.css?v=ce-080">
 <link rel="stylesheet" href="/static/mail-directory.css?v=ce-070">
@@ -540,6 +541,7 @@
       <button type="button" role="tab" data-settings-nav="hermes"><span data-icon="spark"></span>Hermes</button>
       <button type="button" role="tab" data-settings-nav="shortcuts"><span data-icon="keyboard"></span>Горячие клавиши</button>
       <button type="button" role="tab" data-settings-nav="sync"><span data-icon="refresh"></span>Синхронизация</button>
+      <button type="button" role="tab" data-settings-nav="updates"><span data-icon="info"></span>О приложении и обновления</button>
     </div>
     <section role="tabpanel" data-settings-section="appearance" hidden>
       <h3 id="appearanceSettingsTitle">Оформление</h3>
@@ -664,6 +666,67 @@
     <section role="tabpanel" data-settings-section="sync" hidden>
       <h3 id="syncSettingsTitle">Синхронизация</h3>
       <div id="settingsSync"></div>
+    </section>
+    <section role="tabpanel" data-settings-section="updates" hidden>
+      <h3>О приложении и обновления</h3>
+      <div class="updates-brand">
+        <img width="42" height="42" src="/static/mail-logo.svg?v=swallow-1" alt="">
+        <div><strong>Почта <span>Community</span></strong><div id="updatesCurrent">Загружаем версию…</div></div>
+        <button type="button" class="button" id="updatesCheck" disabled>Проверить обновления</button>
+      </div>
+      <div class="updates-status" id="updatesStatus" role="status" aria-atomic="true"></div>
+      <div class="updates-actions" id="updatesRecovery" hidden>
+        <a id="updatesLogin" target="_blank" rel="noopener noreferrer" href="/" hidden>Открыть вход</a>
+        <button type="button" class="button" id="updatesRetry">Запросить состояние</button>
+      </div>
+      <div id="updatesData" hidden>
+        <div class="updates-card" id="updatesJob" role="status" aria-atomic="true" hidden>
+          <strong id="updatesPhase"></strong>
+          <progress id="updatesProgress" aria-labelledby="updatesPhase"></progress>
+          <span id="updatesMessage"></span>
+          <small id="updatesReconnect"></small>
+        </div>
+        <div class="updates-card" id="updatesRelease" hidden>
+          <div class="updates-line"><strong id="updatesVersion"></strong><small id="updatesPublished"></small></div>
+          <div id="updatesNotes" dir="auto" tabindex="0" role="region" aria-label="Что нового"></div>
+          <div class="updates-actions">
+            <button type="button" class="button primary" id="updatesInstall">Установить</button>
+            <button type="button" class="button" id="updatesDefer">Напомнить завтра</button>
+            <small id="updatesDeferred"></small>
+          </div>
+        </div>
+        <div id="updatesWorker" class="updates-card" hidden>
+          <strong id="updatesWorkerTitle"></strong>
+          <span id="updatesWorkerHelp"></span>
+          <code>python -I -B scripts/community_updater.py</code>
+          <a target="_blank" rel="noopener noreferrer" href="https://github.com/railenine/ai-mail-agent-ce/blob/master/docs/operations.md#community-updater">Как подключить службу обновлений ↗</a>
+        </div>
+        <div class="updates-card" id="updatesConfirmation" role="group" aria-labelledby="updatesQuestion" hidden>
+          <strong id="updatesQuestion"></strong>
+          <span id="updatesExplanation"></span>
+          <span>Сохраните изменения. Во время перезапуска почта будет ненадолго недоступна.</span>
+          <div class="updates-actions">
+            <button type="button" class="button" id="updatesCancel">Отмена</button>
+            <button type="button" class="button primary" id="updatesConfirm">Подтвердить</button>
+          </div>
+        </div>
+        <div class="settings-row" id="updatesPrevious" hidden>
+          <span>Предыдущая версия<small class="settings-help">Откат приложения с сохранением новых писем.</small></span>
+          <button type="button" class="button" id="updatesRollback">Вернуть версию</button>
+        </div>
+        <label class="settings-row"><span>Канал обновлений<small class="settings-help" id="updatesChannelHelp"></small></span>
+          <select id="updatesChannel">
+            <option value="stable">Стабильный</option>
+            <option value="rc">Предварительный (RC)</option>
+          </select>
+        </label>
+        <label class="settings-row"><span>Проверять в фоне<small class="settings-help">Сервер раз в сутки проверяет выпуски на GitHub. Установка всегда требует подтверждения.</small></span><input id="updatesBackground" type="checkbox"></label>
+        <label class="settings-row"><span>Уведомлять о новой версии<small class="settings-help">Показывать уведомление в почте.</small></span><input id="updatesNotify" type="checkbox"></label>
+        <details id="updatesLog">
+          <summary>История обновлений</summary>
+          <ol id="updatesHistory"></ol>
+        </details>
+      </div>
     </section>
   </div>
 </dialog>
@@ -985,6 +1048,17 @@
 </dialog>
 <section class="notifications" aria-label="Уведомления" hidden>
   <div class="notification-stack" id="toast"></div>
+  <article class="notification-card" id="updatesNotice" data-type="info" hidden>
+    <span class="notification-icon" data-icon="info"></span>
+    <div class="notification-content">
+      <strong class="notification-title" role="status" id="updatesNoticeTitle"></strong>
+      <div class="updates-actions">
+        <button type="button" id="updatesShow">Подробнее</button>
+        <button type="button" id="updatesLater" aria-label="Напомнить об обновлении через сутки">Через сутки</button>
+      </div>
+    </div>
+    <button class="close notification-dismiss" type="button" id="updatesDismiss" title="Закрыть" aria-label="Закрыть уведомление об обновлении"><svg class="icon" aria-hidden="true"><use href="#i-dismiss"></use></svg></button>
+  </article>
   <article class="notification-card move-notice" id="moveNotice" hidden>
     <span class="notification-icon"></span>
     <div class="notification-content">
@@ -1036,12 +1110,13 @@
 <script src="/static/mail-thread-files.js?v=ce-070"></script>
 <script src="/static/mail-commands.js?v=ce-050"></script>
 <script src="/static/mail-saved-search.js?v=ce-060"></script>
-<script src="/static/mail-workspace.js?v=ce-080"></script>
+<script src="/static/mail-workspace.js?v=ce-090"></script>
 
 <script src="/static/mail-reading-layout.js?v=ce-050"></script>
 <script src="/static/mail-settings.js?v=a6-1"></script>
 <script src="/static/mail-settings-compose.js?v=ce-050"></script>
 <script src="/static/mail-settings-server.js?v=ce-060"></script>
+<script src="/static/mail-updates.js?v=ce-090"></script>
 <script src="/static/mail-panel-alignment.js?v=ce-050"></script>
 </body>
 </html>
