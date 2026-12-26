@@ -29,6 +29,7 @@
   let agentFolders = [], agentFolder = null;
   let catalogByPath = new Map();
   let provisionalCatalog = false;
+  let fileLibrary, directoryDesk;
   let readerAccountContext, representativeView, historyGeneration = 0;
   let explicitRead;
   let groupPageRequest;
@@ -130,6 +131,8 @@
         if (error.code === 'read_sync_busy') error.retryAfter = response.headers.get('Retry-After');
       }
       if (response.status === 401 || response.status === 403 && error.code !== 'move_disabled') {
+        directoryDesk?.reset();
+        fileLibrary?.reset();
         mailAssistant.clear();
         conversationTabs?.forgetReaders();
         flagDesk?.reset();
@@ -373,6 +376,7 @@
       const previouslyLive = serverFolder && folderReadLiveOnly(serverFolder.path);
       const previouslyReady = serverFolder && folderArchiveReady(serverFolder.path);
       archiveEnabled = Boolean(catalog.archive);
+      for (const id of ['mailLibraryOpen','mailContactsOpen','mailProjectsOpen']) byId(id).hidden=!archiveEnabled;
       updateArchiveBadge(catalog.archive);
       // During a restart a persisted archive can lack all server metadata.
       // Keep the last confirmed tree only on a same-account background refresh.
@@ -554,6 +558,8 @@
 
   let trashOwner = {};
   function resetReaderAccountView(resetMoveReads = true) {
+    directoryDesk?.reset();
+    fileLibrary?.reset();
     trashOwner = {};
     for (const card of toastStack.querySelectorAll('[data-trash-result]')) closeNotification(card, true);
     conversationTabs?.reset();
@@ -3622,7 +3628,7 @@
         }
         let content;
         if (workbook) {
-          const {renderWorkbookPreview} = await import('/static/mail-workbook.js?v=1');
+          const {renderWorkbookPreview} = await import('/static/mail-workbook.js?v=ce-070');
           content = await renderWorkbookPreview(bytes.buffer);
         } else content = plain ? previewText(bytes) : await previewRaster(bytes,name);
         if (!dialog.open) return;
@@ -4219,7 +4225,9 @@
     const folderLabel = m.folder || catalogByPath.get(m.reportedFolder)?.label || m.reportedFolder;
     const subject = typeof m.subject === 'string' && m.subject.trim() &&
       comparableSubject(m.subject) !== comparableSubject(threadSubject) ? m.subject : '';
-    return `<span class="avatar${m.own ? ' own' : ''}" aria-hidden="true">${text(m.initials)}</span><span class="msg-heading"><strong>${displayContact(m.sender)}</strong>${attachmentIndicator(m.hasAttachments)}
+    return `<span class="avatar${m.own ? ' own' : ''}" aria-hidden="true">${text(m.initials)}</span><span class="msg-heading"><strong>${archiveEnabled && !m.trashed && contactEmail(m.sender)
+        ? `<button type="button" aria-haspopup="dialog" class="sender-contact" title="Открыть карточку контакта">${displayContact(m.sender)}</button>`
+        : displayContact(m.sender)}</strong>${attachmentIndicator(m.hasAttachments)}
       ${subject ? `<span class="msg-subject"><span class="msg-subject-label">Тема: </span>${text(subject)}</span>` : ''}
        <small class="msg-preview">${text(messagePreview(m))}</small>
       <small class="msg-role">${folderLabel ? `Папка: ${text(folderLabel)}` : t.source ? 'Письмо' : (m.own ? 'Исходящее' : 'Входящее')}</small>
@@ -8372,6 +8380,13 @@
     if (link) openLiveAttachment(event, link);
   });
   byId('reader').addEventListener('click', async event => {
+    const profile=event.target.closest('summary[data-message-summary] .sender-contact');
+    if (profile) {
+      event.preventDefault();
+      const email=contactEmail(messageForCard(profile.closest('[data-mail-index]'))?.sender);
+      if (email) void openDirectory('contacts',email);
+      return;
+    }
     const fileTrigger = event.target.closest('[data-mail-letter-meta] .file-preview-tile > [data-preview-file]');
     if (fileTrigger) return showFilePreview(fileTrigger);
     const contact = event.target.closest('.message > .message-headers > dd > [data-contact]');
@@ -8773,7 +8788,7 @@
     }};
   }
 
-  async function openFlaggedMessage(item,notes,fullThread) {
+  async function openFlaggedMessage(item,notes,fullThread,routeKind='flag') {
     const owner=readerAccountContext;
     if (inArchiveTrash() || outgoingFolder()) await selectAgentFolder('inbox','tab');
     if (owner!==readerAccountContext || needsAccountCatalog || readerPageSuspended) return;
@@ -8782,13 +8797,13 @@
     const imap=!archive_id;
     const row=searchThread(hit,imap,{scope:imap?'imap':'archive'});
     row.id='flag-'+item.key;
-    row.taskEntry=true;
+    row.taskEntry=routeKind==='flag';
     // A list item keeps its single-letter reader. Only the board's explicit
     // conversation action or a saved note needs the entire thread up front.
     row.taskPreview=!fullThread && (!notes || !item.noteId);
     if (notes && item.canNote) row.taskNote={id:archive_id,note:item.noteId};
     if (!legacy_key) {
-      row.tabRoute={kind:'flag',source:imap?'imap':'archive',folder:folder||'',id:archive_id||uid,epoch:imap?uid_validity:undefined};
+      row.tabRoute={kind:routeKind,source:imap?'imap':'archive',folder:folder||'',id:archive_id||uid,epoch:imap?uid_validity:undefined};
       if (!row.taskPreview && conversationTabs?.open(row,{keep:true})) return;
     }
     conversationTabs?.detach();
@@ -9071,9 +9086,74 @@
     });
     byId('mailCommandsOpen').hidden=false;
   }
+  async function openArchiveSource({id,subject,sender,folder_path,agent_folder_id}) {
+    if (byId('flagTasksOpen')?.getAttribute('aria-pressed')==='true') byId('flagTasksOpen').click();
+    if (folder_path || agent_folder_id) {
+      const owner=readerAccountContext;
+      if (inArchiveTrash() || outgoingFolder()) await selectAgentFolder('inbox','tab');
+      if (owner!==readerAccountContext || needsAccountCatalog || readerPageSuspended) return;
+      const row=searchThread({archive_id:id,subject,sender,folder:folder_path||''},false,
+        {scope:'folder',path:folder_path,agent_folder_id});
+      row.id='project-entry-'+id;
+      row.tabRoute=agent_folder_id ? {kind:'agent',source:'archive',folder:'',id,agent:agent_folder_id} :
+        {kind:'folder',source:'archive',folder:folder_path,id};
+      if (!conversationTabs?.open(row,{keep:true})) {
+        conversationTabs?.detach();
+        void openWorkspaceRow(row);
+      }
+    } else void openFlaggedMessage({archive_id:id,key:'library-'+id,subject,sender},false,true,'linked');
+  }
+  async function openDirectory(page,email) {
+    const owner=readerAccountContext;
+    try {
+      const {createDirectory}=await import('/static/mail-directory.js?v=ce-070');
+      if (readerPageSuspended || owner!==readerAccountContext) return;
+      fileLibrary?.reset();
+      directoryDesk??=createDirectory({
+        icon,json:loadJSON,owner:()=>readerAccountContext,openMessage:openArchiveSource,openLibrary,
+        active() {
+          const t=current();
+          if (!t || (!t.archived && !t.agentSource) || inArchiveTrash() || outgoingFolder() || readerPageSuspended) return;
+          const id=t.agentSource?.anchorId ?? t.archiveAnchor;
+          if (!positiveMailId(id)) return;
+          return {id,subject:t.subject,folder_path:t.source?.path,agent_folder_id:t.agentSource?.folderId};
+        }
+      });
+      directoryDesk.open(page,email);
+    } catch {
+      showToast('Не удалось открыть раздел. Обновите страницу.','error');
+    }
+  }
+  function contactEmail(value) {
+    return typeof value==='string' && (/<([^<>\s]+@[^<>\s]+)>$/.exec(value.trim())?.[1] ||
+      (/^[^<>\s]+@[^<>\s]+$/.test(value.trim())?value.trim():null));
+  }
+  async function openLibrary(scope) {
+    const owner=readerAccountContext;
+    try {
+      const {createLibrary}=await import('/static/mail-library.js?v=ce-070');
+      if (readerPageSuspended || owner!==readerAccountContext) return;
+      fileLibrary??=createLibrary({
+        icon,json:loadJSON,previewBytes,owner:()=>readerAccountContext,
+        folders:()=>catalogItems.filter(f=>f.archive_ready).map(f=>f.path),
+        openMessage:openArchiveSource, contactEmail, contact:email=>openDirectory('contacts',email)
+      });
+      if (!scope?.returnTo) directoryDesk?.reset();
+      fileLibrary.open(scope);
+    } catch {
+      scope?.returnTo?.();
+      showToast('Не удалось открыть библиотеку вложений. Обновите страницу.','error');
+    }
+  }
+  {
+    byId('mailContactsOpen').addEventListener('click',()=>openDirectory('contacts'));
+    byId('mailProjectsOpen').addEventListener('click',()=>openDirectory('projects'));
+    const libraryButton=byId('mailLibraryOpen');
+    libraryButton.addEventListener('click',()=>openLibrary());
+  }
   if (window.createThreadFiles) {
     window.createThreadFiles({
-      icon, json:loadJSON, previewBytes, previewRaster, previewText,
+      icon, json:loadJSON, previewBytes, previewRaster, previewText, openLibrary,
       current:()=>!inArchiveTrash() && !readerPageSuspended ? current() : undefined,
       owner:()=>readerAccountContext, message:messageForCard, selectMailCard,
       liveAttachmentBindings, attachmentLocationKey, validAttachmentBinding,

@@ -54,7 +54,8 @@ async def _headers(db, columns):
     return headers, unknown, uncertain_refs
 
 
-def _group(headers, unknown, uncertain_refs, anchor, cargo):
+def archive_groups(headers, unknown, uncertain_refs, cargo):
+    """Yield groups once for multiple anchors with the same grouping mode."""
     uncertain = set(unknown)
     no_topic = set(unknown)
     if uncertain_refs:
@@ -70,8 +71,12 @@ def _group(headers, unknown, uncertain_refs, anchor, cargo):
         headers = verified
     groups = group_headers(headers, by_cargo=cargo, no_topic_match=no_topic)
     for members in groups:
+        yield members, any(h.uid in uncertain for h in members)
+
+
+def _group(headers, unknown, uncertain_refs, anchor, cargo):
+    for members, partial in archive_groups(headers, unknown, uncertain_refs, cargo):
         if any(h.uid == anchor for h in members):
-            partial = any(h.uid in uncertain for h in members)
             members.sort(key=lambda h: (h.received_at, h.uid))
             digest = hashlib.blake2b(digest_size=12)
             digest.update(anchor.to_bytes(4, "big"))
@@ -98,13 +103,17 @@ def _html_text(markup):
     return parser.text(), "html_text"
 
 
-async def resolve_archive_group(db, anchor_id, paths, columns):
-    """Identify an archived conversation from the selected message and its folder paths."""
+def cargo_mode(paths):
     # An anchor whose only locations are in the movement subtree uses the same
     # cargo rules as that workspace; a detached or multi-context anchor uses
     # the standard References/subject-sender rules.
-    cargo = bool(paths) and all(any(part.strip().casefold() == "перемещения"
+    return bool(paths) and all(any(part.strip().casefold() == "перемещения"
                                     for part in re.split(r"[./]", path)) for path in paths)
+
+
+async def resolve_archive_group(db, anchor_id, paths, columns):
+    """Identify an archived conversation from the selected message and its folder paths."""
+    cargo = cargo_mode(paths)
     headers, unknown, uncertain_refs = await _headers(db, columns)
     return await asyncio.to_thread(
         _group, headers, unknown, uncertain_refs, anchor_id, cargo)

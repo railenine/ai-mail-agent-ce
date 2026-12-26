@@ -38,6 +38,14 @@ window.createThreadFiles = function(host) {
   const find=s=>panel.querySelector(s), dismiss=find('.dialog-close'), scroll=find('.tf-scroll');
   const filters=find('.tf-filters'), query=find('input'), filter=find('select'), hideSigns=find('[type=checkbox]');
   const results=find('.tf-results'), bar=find('footer'), status=find('.tf-status');
+  const library=button('Библиотека вложений ↗',()=>{
+    const t=currentThread;
+    const ids=[...new Set(t.messages.filter(m=>!m.snapshotOnly).map(m=>m.attachmentEmailId).filter(number))];
+    const partial=!!(host.historyState(t) || t.partial || t.groupPage?.cursor || t.messages.some(m=>!m.attachmentEmailId));
+    close();
+    host.openLibrary({ids,partial});
+  },'tf-library');
+  if (host.openLibrary) find('h3').after(library);
   const count=node('span');
   const counter=button('',()=>panel.open?close():open(),'personal-icon');
   counter.id='files-counter';

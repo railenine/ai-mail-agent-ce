@@ -6,7 +6,7 @@ function requirePart(ok) {
   if (!ok) throw Error('Таблица не поддерживается для предварительного просмотра.');
 }
 
-function parts(buffer) {
+export function parts(buffer) {
   const zip = new DataView(buffer);
   const u32 = offset => zip.getUint32(offset, true);
   const u16 = offset => zip.getUint16(offset, true);

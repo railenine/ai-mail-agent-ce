@@ -1120,7 +1120,7 @@ html[data-design="next"] {
 html[data-design="next"][data-density="compact"] .message > summary { padding-block: 8px; }
 
 /* Action dialogs. The reader, settings, composer and assistant own their panels. */
-html[data-design="next"] dialog:not(#mailSettingsDialog, #newMailDialog, #mailAssistant, #mediaDialog, #filePreviewDialog) {
+html[data-design="next"] dialog:not(#mailSettingsDialog, #newMailDialog, #mailAssistant, #mediaDialog, #filePreviewDialog, #mailLibrary, #mailDirectory) {
   --pad: 20px;
   --dialog-width: 520px;
   width: min(var(--dialog-width), calc(100vw - 32px));
