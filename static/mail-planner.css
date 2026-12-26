@@ -1,0 +1,80 @@
+/* Same compact surface and controls as the task date editor. */
+#mailReminders { display:flex; align-items:center; gap:8px; width:100%; min-width:0; }
+#mailReminders[hidden] {display:none}
+#mailReminders .counter {margin-inline-start:auto}
+html body dialog#plannerDialog[open] {
+  width:min(440px,calc(100vw - 24px)); max-height:85dvh;
+  background:var(--surface,var(--panel)); color:var(--text,var(--ink)); border:1px solid var(--divider);
+  border-radius:12px; padding:0; --dialog-width:440px; font-size:var(--ui,14px);
+}
+.planner-modal :is(header,footer) {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.planner-modal footer {justify-content:flex-end;flex-wrap:wrap}
+.planner-modal h2 {margin:0;font-size:18px}
+.planner-modal p,.planner-modal label {margin:0;line-height:1.55}
+.planner-modal input {display:block;width:100%;min-width:0;margin-top:8px;color:inherit;background:var(--panel);border:1px solid var(--divider);border-radius:7px;padding:8px}
+.planner-modal::backdrop {background:rgb(0 0 0 / 40%)}
+.planner-items {min-width:0;display:grid;max-height:60dvh;overflow:auto;overscroll-behavior:contain}
+.planner-error {color:var(--danger);overflow-wrap:anywhere}
+.planner-error:empty {display:none}
+.planner-items :is(article,.planner-row) {text-align:left;overflow-wrap:anywhere;border:0;border-bottom:1px solid var(--divider);padding:10px 4px;line-height:1.65;color:inherit;background:none}
+.msg-heading .planner-wait {
+  border:0;
+  min-width:0;
+  max-width:100%;
+  flex:none;
+}
+.msg-heading .planner-wait[data-planner-wait=waiting] { --mark-ink:var(--accentText,var(--brand)); }
+.msg-heading .planner-wait[data-planner-wait=closed] { --mark-ink:var(--muted); }
+.msg-heading .planner-wait .icon { flex:none; }
+.msg-heading .planner-wait span { overflow:hidden; text-overflow:ellipsis; }
+.msg-heading .planner-wait:hover { box-shadow:inset 0 0 0 1px currentColor; }
+html[data-design="next"] .message-tool[data-planner-action][aria-pressed=true] {
+  color:var(--accentText); background:var(--accent-bg);
+}
+/* Keep message marks, reminder actions and filing together inside narrow letters. */
+@container letter (max-width:760px) {
+  html[data-design="next"] .message-actions:has([data-planner-action]) [data-compose-mode] {
+    display:inline-grid; width:34px; padding:0;
+  }
+  html[data-design="next"] .message-actions:has([data-planner-action]) .compose-action-label {display:none}
+}
+@container letter (max-width:570px) {
+  html[data-design="next"] .message[open] > .message-actions:has([data-planner-action]) {
+    display:grid;
+    grid-template-columns:repeat(8,minmax(0,1fr));
+    gap:0;
+    padding-inline:0;
+    & .message-tool {min-width:0;width:100%;max-width:44px;margin-inline:0;justify-self:center}
+    & :is([data-compose-mode],.compose-more) {grid-column:span 2}
+    & [data-assistant-archive] {grid-column:1/-1}
+    & [data-action=important] {grid-column-start:1}
+    & [data-action=archive-trash] {grid-column-end:-1}
+  }
+}
+.planner-link {display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;padding:5px 0;color:var(--muted);background:none;border:0;overflow-wrap:anywhere}
+.planner-link + .planner-link {margin-inline-end:6px}
+.planner-link:hover,.planner-row:hover {color:var(--brand);background:none}
+@media (max-width:640px) {.planner-link {min-height:34px}}
+
+#plannerDialog .planner-items article {display:flex;flex-direction:column;align-items:flex-start;gap:4px;line-height:1.45}
+#plannerDialog .planner-items article:last-child {border:0}
+#plannerDialog .planner-items :is(strong,div,button) {max-width:100%;text-align:left}
+#plannerDialog .planner-items .planner-link {color:var(--accentText,var(--brand));font-size:var(--ui,14px)}
+#plannerDialog .planner-items .planner-link:hover {text-decoration:underline}
+#plannerDialog .form:not(:has(footer)) {padding-bottom:12px}
+#plannerDialog .form .planner-items {align-content:start}
+#plannerDialog .form input {min-height:36px}
+@media (max-width:700px) {
+  #plannerDialog .form .planner-items {max-height:none; flex:1; min-height:0}
+  #plannerDialog .form .planner-items button {min-height:42px}
+  #plannerDialog .form input {font-size:16px;min-height:44px}
+}
+
+@media (max-width:700px) {
+  html body dialog#plannerDialog[open] {
+    inset:auto 0 0; margin:0; width:100%; max-height:90dvh; height:auto;
+    border-radius:16px 16px 0 0; padding-bottom:env(safe-area-inset-bottom);
+  }
+  html body #plannerDialog .form {min-height:0}
+  html body #plannerDialog .form .planner-items {max-height:70dvh;flex:auto}
+}

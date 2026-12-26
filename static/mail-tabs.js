@@ -311,6 +311,7 @@ window.createMailTabs = function (host) {
       add('keep','Открыть в постоянной вкладке',item=>open(item,{keep:true}));
       add('background','Открыть в фоновой вкладке',item=>open(item,{background:true}));
     }
+    if (host.peek) add('peek','Быстрый просмотр',host.peek);
     if (host.move?.(row)) add('move','Переместить…',item=>host.move(item,true));
     if (route.kind==='folder' || route.kind==='agent') {
       function change(dest) {
@@ -328,6 +329,7 @@ window.createMailTabs = function (host) {
         if (pos+1<same.length) add('down','Опустить ниже',()=>change(same[pos+1]));
       }
     }
+    host.planner?.options(row,add);
     if (host.rename) add('rename','Личное название',host.rename);
     // Capture the exact letter before a new reply can replace the row's anchor.
     const unread = host.unread?.(row);

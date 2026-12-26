@@ -14,6 +14,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from src.api import compose, compose_attachments, compose_signature, recipient_suggestions
 from src.config import settings
 from src.db import Email, get_db, get_engine, init_db
+from src.db.followup import ReplyWait
 
 
 async def run(temp, chrome, node):
@@ -80,9 +82,15 @@ async def run(temp, chrome, node):
                 if await proc.wait():
                     raise RuntimeError("New-mail browser scenario failed")
                 assert sink.await_count == 2
+                async with sessions() as db:
+                    waits = {wait.message_id: wait for wait in await db.scalars(select(ReplyWait))}
+                assert len(waits) == 2
                 for args in sink.await_args_list:
                     raw, recipients = args.args
                     mime = BytesParser(policy=policy.default).parsebytes(raw)
+                    wait = waits[str(mime["Message-ID"])]
+                    assert wait.recipient == "chris@example.test" and wait.remind_on.isoformat() == "2040-02-29"
+                    assert wait.timezone and b"2040-02-29" not in raw
                     assert recipients == ["charles@example.test", "chris@example.test"]
                     assert str(mime["Cc"]) == "chris@example.test"
                     assert mime.get_body(preferencelist=("plain",)).get_content().count("Fixture contact") == 1

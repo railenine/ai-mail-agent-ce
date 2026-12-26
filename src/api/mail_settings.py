@@ -1,22 +1,27 @@
 """Private, owner-only settings for the single mailbox served by this panel."""
 import asyncio
 import hashlib
+import json
+from pathlib import Path
 import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.compose import Input, require_owner_session
+from src.api.mail_search import Search
 from src.api.workspace import MoveRoute
 from src.config import settings
 from src.db import Email, get_db
 from src.mail import hermes_learning as learning
 from src.mail.archive import archive_status
 from src.mail.message_marks import owner_key
-from src.mail.owner_work_profile import OwnerWorkProfile, read_owner_work_profile, save_owner_work_profile
+from src.mail.owner_work_profile import (
+    OwnerWorkProfile, read_owner_work_profile, read_private, save_owner_work_profile, write_private,
+)
 from src.mail.sync_preferences import SyncPreferences, read_sync, save_sync
 
 
@@ -38,7 +43,93 @@ class SyncUpdate(SyncPreferences):
     revision: Revision
 
 
+class SavedQuery(Search):
+    scope: Literal["folder", "archive", "imap", "personal"]
+
+    @model_validator(mode="after")
+    def reusable(self):
+        if self.model_fields_set & {"limit", "cursor"} or len(self.q) > 200:
+            raise ValueError("Only search criteria can be saved")
+        if self.path and any(ord(c) < 32 or ord(c) == 127 for c in self.path):
+            raise ValueError("Invalid folder")
+        return self
+
+
+class SavedSearch(Input):
+    id: str = Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+    name: str = Field(min_length=1, max_length=100)
+    params: SavedQuery
+
+    @model_validator(mode="after")
+    def clean_name(self):
+        if not self.name.strip() or any(ord(c) < 32 or ord(c) == 127 for c in self.name):
+            raise ValueError("Invalid search name")
+        self.name = self.name.strip()
+        return self
+
+
+class SavedSearches(Input):
+    items: list[SavedSearch] = Field(max_length=1024)
+
+    @model_validator(mode="after")
+    def unique(self):
+        if (len({item.id for item in self.items}) != len(self.items)
+                or len({item.name.casefold() for item in self.items}) != len(self.items)):
+            raise ValueError("Duplicate search")
+        return self
+
+    def serialized(self):
+        return self.model_dump_json(exclude_none=True, exclude={
+            "revision": True, "items": {"__all__": {"params": {"cursor", "limit"}}}
+        }).encode()
+
+
+class SearchesUpdate(SavedSearches):
+    revision: Revision
+
+
+def _searches(update):
+    # Store criteria only. Bind even the revision of an empty list to this mailbox.
+    key = owner_key()
+    path = Path(settings.mail_storage_path) / f".saved-searches-{key}.json"
+    max_bytes = 1024 * 1024
+
+    def response(value):
+        raw = value.serialized()
+        return dict(json.loads(raw), revision=hashlib.sha256(key.encode() + raw).hexdigest())
+
+    try:
+        raw = read_private(path, max_bytes=max_bytes)
+        if len(raw) > max_bytes:
+            raise ValueError("Invalid saved search file")
+        current = SavedSearches.model_validate_json(raw)
+    except FileNotFoundError:
+        current = SavedSearches(items=[])
+    original = response(current)
+    if update is None:
+        return original
+    if update.revision != original["revision"]:
+        raise HTTPException(409, "Запросы изменились в другом окне.")
+    raw = update.serialized()
+    if len(raw) > max_bytes:
+        raise HTTPException(422, "Список запросов слишком большой.")
+    write_private(path, raw)
+    return response(update)
+
+
+@router.get("/saved-searches")
+async def get_searches():
+    return await _settings("searches")
+
+
+@router.put("/saved-searches")
+async def set_searches(value: SearchesUpdate):
+    return await _settings("searches", value)
+
+
 def _exchange(kind, update):
+    if kind == "searches":
+        return _searches(update)
     root = settings.mail_storage_path
     if kind == "profile":
         model = OwnerWorkProfile

@@ -7,6 +7,8 @@ window.createFlagTasks = function createFlagTasks(host) {
   const states = Object.keys(labels);
   const sorts = {new:'Сначала новые', old:'Сначала старые', sender:'По отправителю', activity:'По активности переписки'};
   const paths = {
+    bell:'M4 17c2-2 2-4 2-7a6 6 0 0 1 12 0c0 3 0 5 2 7H4z M10 20a2 2 0 0 0 4 0',
+    calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M7 3v4M17 3v4M3 10h18M8 15h3',
     back:'M10 5 3 12l7 7M3 12h18',
     list:'M3 5l2 2 3-4 M11 5h10 M3 12l2 2 3-4 M11 12h10 M4 19h3 M11 19h10',
     board:'M3 4h18v16H3z M9 4v16 M15 4v16',
@@ -128,19 +130,21 @@ window.createFlagTasks = function createFlagTasks(host) {
   const idFor = r => r.thread_key || r.key;
   const activeCount = () => rows.filter(r=>r.follow_up!=='done').length;
 
+  const schedule=window.createTaskDates({make,button,icon,host,save:saveSchedule,remount});
+
   function filtered() {
     const c=criteria, q=query.value.trim().toLocaleLowerCase();
     const matches=rows.filter(r=>{
       if (c.folder && !folders(r).includes(c.folder) || c.source && !hasSource(r,c.source) ||
           c.sender && r.sender!==c.sender || c.fav && !r.is_favorite || c.unread && !r.unread && !(mode==='board' && expanded.has(r.key)) ||
-          c.notes && !r.notes || c.clip && !r.has_attachments) return false;
+          c.notes && !r.notes || c.clip && !r.has_attachments || !schedule.matches(r,c)) return false;
       if (c.from || c.to) {
         const time=Date.parse(r.received_at);
         if (!Number.isFinite(time)) return false;
         const day=dates.format(time);
         if (c.from && day<c.from || c.to && day>c.to) return false;
       }
-      return !q || [r.title,r.subject,r.preview,r.sender,...notes(r)].some(s=>s?.toLocaleLowerCase().includes(q));
+      return !q || [r.title,r.subject,r.preview,r.sender,r.wait?.recipient,...notes(r)].some(s=>s?.toLocaleLowerCase().includes(q));
     });
     const date=r=>Date.parse(r.received_at)||0;
     const activity=r=>Date.parse(r.activity_at)||date(r);
@@ -171,13 +175,14 @@ window.createFlagTasks = function createFlagTasks(host) {
     field('sender','Отправитель',select('Отправитель',choices('sender',rows.map(r=>r.sender)),criteria.sender||''));
     field('folder','Папка',select('Папка',choices('folder',rows.flatMap(folders)),criteria.folder||''));
     field('source','Источник',select('Источник',[['','Все'],['archive','Архив'],['server','IMAP']],criteria.source||''));
+    field('due','Срок',select('Срок',[['','Все'],['today','Сегодня'],['late','Просрочено'],['week','На неделю']],criteria.due||''));
     for (const [key,label] of [['from','Получено с'],['to','Получено по']]) {
       const date=make('input');
       date.type='date';
       date.value=criteria[key]||'';
       field(key,label,date);
     }
-    for (const [key,label] of [['clip','С вложениями'],['notes','С заметками'],['fav','Избранные'],['unread','Непрочитанные']]) {
+    for (const [key,label] of [['waiting','Ожидаю ответа'],['clip','С вложениями'],['notes','С заметками'],['fav','Избранные'],['unread','Непрочитанные']]) {
       const check=make('input');
       check.type='checkbox';
       check.checked=!!criteria[key];
@@ -330,6 +335,7 @@ window.createFlagTasks = function createFlagTasks(host) {
     if (total>1) footer.append(mark('group','Писем в переписке · '+total,String(total)));
     if (row.has_attachments) footer.append(mark('clip','Есть вложения'));
     if (row.is_favorite) footer.append(mark('star','В избранном'));
+    schedule.append(item,footer,row,pending.has(row.key));
     if (canNote(row)) {
       const note=button('notes',row.notes ? 'Открыть заметки' : 'Добавить заметку','notes',true);
       note.append(row.notes ? String(row.notes) : '+');
@@ -492,6 +498,23 @@ window.createFlagTasks = function createFlagTasks(host) {
       }
     }
   }
+  async function saveSchedule(row,command,payload) {
+    const key=row.key, account=owner;
+    if (!section.open || pending.has(key) || !byKey(key)) throw Error('Task unavailable');
+    version++;
+    if (loading) queued=true;
+    pending.set(key,row);
+    try {
+      const updated=await host[command](row,payload);
+      if (account===owner) rows=rows.map(r=>r.key===key ? {...r,...updated} : r);
+    } finally {
+      if (account===owner) {
+        pending.delete(key);
+        if (!drag) render(); else queued=true;
+        drain();
+      }
+    }
+  }
   async function change(row,next) {
     if (!row || next===row.follow_up || pending.has(row.key) || next!==null && !Object.hasOwn(labels,next)) return;
     const account=owner, previous=row.follow_up, key=row.key, original=rows.indexOf(row);
@@ -559,7 +582,8 @@ window.createFlagTasks = function createFlagTasks(host) {
     if (item) {
       if (drag || event.target.closest('label,select,a,summary,.mail-photo')) return;
       const row=byKey(item.dataset.key);
-      if (mode==='list' || action==='notes' || action==='thread') void enter(row,action);
+      if (action==='deadline' || action==='wait') schedule.edit(row,action);
+      else if (mode==='list' || action==='notes' || action==='thread') void enter(row,action);
       else if (action==='retryLetter') void toggleLetter(item,row,true);
       else if (!event.target.closest('.td-letter') || (window.getSelection()?.isCollapsed && !event.target.closest('button,.td-letter details'))) {
         void toggleLetter(item,row);
@@ -624,7 +648,7 @@ window.createFlagTasks = function createFlagTasks(host) {
   }
   results.addEventListener('dragstart',event=>{
     const card=event.target.closest('[data-key]');
-    if (!card || !card.draggable || event.target.closest('label,select,.td-letter')) {event.preventDefault(); return;}
+    if (!card || !card.draggable || event.target.closest('label,select,.td-letter,[data-td=deadline],[data-td=wait]')) {event.preventDefault(); return;}
     drag=card.dataset.key;
     event.dataTransfer.effectAllowed='move';
     event.dataTransfer.setData('application/x-mail-task','move');
@@ -658,17 +682,29 @@ window.createFlagTasks = function createFlagTasks(host) {
     if (desktop.matches) section.show();
     else section.showModal();
   }
-  desktop.addEventListener('change',()=>{
+  desktop.addEventListener('change',remount);
+  function remount() {
     if (!section.open) return;
+    if (schedule.isOpen() || desktop.matches!==section.matches(':modal')) return;
     remember();
     section.close();
     mount();
     render();
-  });
+  }
+  let calendarTimer,calendarDay;
+  function refreshCalendar() {
+    if (section.open && !document.hidden && !drag && schedule.dayKey()!==calendarDay) {
+      calendarDay=schedule.dayKey();
+      render();
+    }
+  }
+  document.addEventListener('visibilitychange',refreshCalendar);
   function open() {
     if (!section.open) {
       mount();
       render();
+      calendarDay=schedule.dayKey();
+      calendarTimer=setInterval(refreshCalendar,30000);
       focusCard(activeKey,'.td-title');
     }
     return refresh();
@@ -677,6 +713,8 @@ window.createFlagTasks = function createFlagTasks(host) {
     if (!section.open) return;
     remember();
     if (popup.matches(':popover-open')) popup.hidePopover();
+    clearInterval(calendarTimer);
+    schedule.close();
     for (const key of expanded.keys()) collapseLetter(key);
     section.close();
     release();

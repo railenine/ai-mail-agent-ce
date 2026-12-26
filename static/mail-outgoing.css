@@ -1,0 +1,62 @@
+html[data-design="next"] {
+  & #newMailDialog[open]:not(:modal) {
+    position: fixed;
+    inset: auto 16px 12px auto;
+    margin: 0;
+    width: min(660px, max(52vw, 480px), calc(100vw - 32px));
+    max-height: min(84dvh, var(--ce-screen, 84dvh));
+    z-index: 65;
+    box-shadow: 0 12px 48px #0004, 0 2px 6px #0002;
+  }
+  & #newMailDialog #newMailMinimize {
+    width: 32px; height: 32px; padding: 0;
+    display: inline-grid; place-items: center;
+    color: var(--muted); border: 0;
+  }
+  & #newMailDialog #newMailMinimize:hover { color: var(--accentText); }
+  & #draftDock:not([hidden]) {
+    position: fixed; bottom: max(10px, env(safe-area-inset-bottom)); right: 12px;
+    z-index: 61; display: flex; gap: 6px; overflow-x: auto;
+    max-width: calc(100vw - 24px);
+    box-shadow: 0 4px 20px #0002;
+  }
+  & body:has(#newMailDialog[open]) #draftDock { visibility:hidden; }
+  & body:has(.dl-delivery:not([hidden])) #draftDock { left:12px; right:auto; }
+  & body:has(#newMailDialog[open]:not(:modal)) .dl-delivery {
+    left:12px; right:auto; max-width:min(420px, calc(100vw - max(52vw,480px) - 48px)); z-index:67;
+  }
+  & body:has(#newMailDialog[open]:not(:modal), #draftDock:not([hidden]), .dl-delivery:not([hidden])) .notifications {
+    top:max(64px, env(safe-area-inset-top)); bottom:auto; left:var(--notice-left); right:auto;
+    z-index:70; max-height:48dvh;
+  }
+  @media (max-width:980px) {
+    & body:has(.dl-delivery:not([hidden])) #draftDock { bottom:calc(35dvh + 22px); }
+  }
+  & .draft-chip {
+    background: var(--surface);
+    display: flex; flex: none; align-items: center;
+    border: 1px solid var(--divider); border-radius: var(--r);
+    border-top: 2px solid var(--accentText);
+  }
+  & .draft-chip button {
+    background: transparent; padding: 8px; border: 0;
+    display: flex; align-items: center; gap: 8px;
+  }
+  & .draft-chip button span:last-child {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(230px,60vw);
+  }
+  & .draft-chip button:hover { color: var(--accentText); }
+  & #rows .outgoing-row { width:100%; text-align:left; }
+  & .outgoing-preview { padding: clamp(12px,2vw,24px); overflow-wrap:anywhere; }
+  & .outgoing-preview h1 { font-size:1.15rem; margin:0 0 16px; }
+  & .outgoing-letter {
+    background:var(--surface); border:1px solid var(--divider); border-radius:var(--r);
+    padding:clamp(12px,2vw,20px); display:grid; gap:12px; grid-template-columns:minmax(0,1fr);
+    color:var(--muted); font-size:.875rem;
+  }
+  & .outgoing-letter .button { justify-self:start; color:var(--accentText); }
+  & .outgoing-letter .dl-actions { display:flex; flex-wrap:wrap; gap:8px; }
+  & .outgoing-letter small { flex-basis:100%; }
+  & .outgoing-body { line-height:1.55; white-space:pre-wrap; font-size:1rem;
+    color:var(--text); border-top:1px solid var(--divider); padding-top:14px; }
+}

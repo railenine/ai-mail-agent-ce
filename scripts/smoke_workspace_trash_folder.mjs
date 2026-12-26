@@ -136,6 +136,7 @@ const server = createServer(async (req,res) => {
     const chunks=[]; for await (const chunk of req) chunks.push(chunk);
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
     state.purges.push(body);
+    if (state.pausePurge) await new Promise(resolve=>{state.resumePurge=resolve;});
     if (!Array.isArray(body.items) || !body.items.length) return json({},422);
     if (body.items.some(item=>!state.ids.includes(item.id) || item.trashed_at!==detailTimestamp(item.id))) {
       return json({},409);
@@ -309,7 +310,11 @@ try {
       assert(await includes('#reader',message(213).body_text));
       await confirmDialog('#trashPurgeMessage',1);
       assert.deepEqual(state.purges,[]);
+      state.pausePurge=true;
       await click('#trashPurgeApply');
+      await until('Purge does not block the reader',async()=>state.resumePurge && !await visible(purgeDialog));
+      state.pausePurge=false;
+      state.resumePurge();
       await until('Only the open message disappears',async()=>await visible(row(212)) && !await visible(row(213)) && !await visible(purgeDialog));
       assert.deepEqual(state.purges,[requestFor(213)]);
       assert.deepEqual(state.ids,[212,211,210,209]);
@@ -333,8 +338,8 @@ try {
       await confirmDialog('#trashPurgeSelected',2);
       state.ids=[209];
       await click('#trashPurgeApply');
-      await until('Conflict explained to the user',()=>includes('#trashPurgeStatus','изменил'));
-      await closeDialog();
+      await until('Conflict explained to the user',()=>includes('#toast','изменил'));
+      assert(!await visible(purgeDialog));
       await until('Refresh preserves the remaining message',async()=>await visible(row(209)) && !await visible(row(210)));
       await click(row(209));
       await until('Surviving neighbour can still be read',()=>includes('#reader',message(209).body_text));

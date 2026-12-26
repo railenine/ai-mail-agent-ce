@@ -2,8 +2,13 @@
   const text = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
   const byId = id => document.getElementById(id);
   const linkedId = Number(/^\/mail\/thread\/(\d+)$/.exec(location.pathname)?.[1]);
+  const outgoing = typeof mailCompose !== 'undefined' && mailCompose.outgoing;
+  const isOutgoing = id => Boolean(outgoing && (id === 'archive-drafts' || id === 'outbox'));
   const folderList = [
-    ['inbox', 'Входящие', 'inbox'], ['favorites', 'Избранное', 'star'], ['important', 'Важно', 'important'], ['archive-trash', 'Корзина архива', 'trash'],
+    ['inbox', 'Входящие', 'inbox'], ['favorites', 'Избранное', 'star'], ['important', 'Важно', 'important'],
+    ...(outgoing ? [['archive-drafts','Черновики архива','draft']] : []),
+    ...(outgoing && mailCompose.queued ? [['outbox','Отложенные','outgoing']] : []),
+    ['archive-trash', 'Корзина архива', 'trash'],
   ];
   let threads = [];
   let folder = linkedId ? 'linked' : 'inbox', filter = 'all', selected;
@@ -30,7 +35,9 @@
   let mailSearch;
   let trashFolder;
   const trashPurgeDialog = byId('trashPurgeDialog');
+  const outgoingFolder = () => isOutgoing(folder) && !serverFolder && !agentFolder && !mailSearch;
   const inArchiveTrash = () => folder === 'archive-trash' && !serverFolder && !agentFolder && !mailSearch;
+  let savedSearches, mailCommands;
   const pendingReads = new Map();
   const failedReads = new Map();
   let refreshLiveReadList = false;
@@ -87,7 +94,7 @@
   const folderReadLiveOnly = path => !catalogByPath.get(path)?.archive_only &&
     (liveFolders.has(path) || preferImap || (moveEnabled && !folderArchiveReady(path)));
   const serverInbox = () => !offlineInbox && catalogItems.find(item => item.selectable && isInbox(item));
-  let conversationTabs, tabReader, tabPosition, heldReader, personal, flagDesk, selection, importantBadge;
+  let conversationTabs, tabReader, tabPosition, heldReader, personal, flagDesk, planner, selection, importantBadge;
   // A list selection is scoped to its folder. A displayed conversation may
   // outlive that list, even if the new folder happens to use the same UID.
   const browsingFolder = () => heldReader && selected === 'tab-reader';
@@ -126,6 +133,7 @@
         mailAssistant.clear();
         conversationTabs?.forgetReaders();
         flagDesk?.reset();
+        planner?.reset();
         personal?.reset();
         evictReaderHistory();
       }
@@ -184,10 +192,10 @@
     const labels = {ready: 'Архив синхронизирован', starting: 'Архив синхронизируется',
       error: 'Сбой синхронизации', disabled: 'Архив отключён'};
     const label = unavailable ? 'Статус архива недоступен' : labels[state];
-    const count = archive?.folders_total ? ` · ${archive.folders_archived}/${archive.folders_total} папок` : '';
+    const count = archive?.folders_total ? `${archive.folders_archived}/${archive.folders_total} папок` : '';
     badge.dataset.state = state;
-    if (badge.textContent !== label + count) badge.textContent = label + count;
-    badge.title = archive ? [
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.title = archive ? [count,
       `${archive.messages_archived.toLocaleString('ru-RU')} писем в архиве`,
       archive.last_scan_at && `Последний проход ${new Date(archive.last_scan_at).toLocaleString('ru-RU')}`,
       archive.errors && `Ошибок за проход: ${archive.errors}`,
@@ -358,6 +366,9 @@
       readerAccountContext = nextReaderAccount;
       conversationTabs?.account(readerAccountContext);
       personal?.account(readerAccountContext);
+      planner?.account(readerAccountContext);
+      savedSearches?.account(readerAccountContext);
+      if (typeof mailCompose !== "undefined") mailCompose.account?.(readerAccountContext);
       const previouslyEnabled = moveEnabled;
       const previouslyLive = serverFolder && folderReadLiveOnly(serverFolder.path);
       const previouslyReady = serverFolder && folderArchiveReady(serverFolder.path);
@@ -544,8 +555,10 @@
   let trashOwner = {};
   function resetReaderAccountView(resetMoveReads = true) {
     trashOwner = {};
+    for (const card of toastStack.querySelectorAll('[data-trash-result]')) closeNotification(card, true);
     conversationTabs?.reset();
     flagDesk?.reset();
+    planner?.reset();
     personal?.reset();
     heldReader = tabReader = tabPosition = undefined;
     folderSettings.reset();
@@ -559,6 +572,9 @@
       folder = linkedId ? 'linked' : 'inbox';
     }
     explicitRead = undefined;
+    savedSearches?.reset();
+    mailCommands?.clear();
+    byId('unreadFromDialog').close();
     pendingReads.clear();
     failedReads.clear();
     refreshLiveReadList = false;
@@ -568,6 +584,7 @@
     heldUnreadCounts.clear();
     mailAssistant.clear(resetMoveReads);
     pendingMarkWrites.clear();
+    outgoing?.reset?.();
     leaveArchiveTrash();
     if (byId('messageTrashDialog').open) byId('messageTrashDialog').close();
     if (byId('archiveMoveDialog').open) byId('archiveMoveDialog').close();
@@ -1195,6 +1212,7 @@
       heldReader = tabReader = tabPosition = mailViewing = undefined;
       selected = undefined;
     }
+    outgoing?.leave?.();
     leaveArchiveTrash();
     if (folder !== 'linked') return;
     if (!keep) thread?.detailRequest?.controller.abort();
@@ -1220,6 +1238,24 @@
 
   async function loadThreads(append = false, quiet = false, options) {
     if (mailSearch) return quiet ? undefined : fetchSearchPage(append);
+    if (outgoingFolder()) {
+      if (!outgoing.is(folder)) {
+        listRequest?.abort();
+        stopRepresentative();
+        threads.forEach(thread=>thread.detailRequest?.controller.abort());
+        threads = [];
+        serverPage = selected = explicitRead = undefined;
+        hasMore = false;
+        listStatus = '';
+        byId('folderWindow').hidden = true;
+        cancelFolderCounts();
+        byId('rows').scrollTop = 0;
+        outgoing.load(folder);
+        renderList();
+        renderReader();
+      } else if (!quiet) outgoing.edited();
+      return;
+    }
     if (inArchiveTrash()) return loadTrashFolder(append, quiet);
     if (folder === 'linked') {
       // A mailbox event does not identify this archive conversation. The link opens a
@@ -1500,6 +1536,7 @@
       reportedFolder: item.folder,
       detachedFolder: item.archive_folder_detached === true || Boolean(item.archive_id && item.folder && !imapMailNumber(item.uid)),
       // Grouped detail must identify an archived original explicitly; live image aliases are not download IDs.
+      hasArchiveSource: item.has_archive_source ?? Boolean(item.archive_id),
       attachmentEmailId: item.archive_id ?? (!grouped ? item.id : undefined),
       followUp: item.follow_up, isImportant: item.is_important, isFavorite: item.is_favorite,
       bodyBinding, bodyContext: typeof item.body_context === 'string' && item.body_context || undefined,
@@ -2267,7 +2304,7 @@
   function syncNotificationTimer(card) {
     const lifetime = notificationLifetimes.get(card);
     if (!lifetime || lifetime.leaving) return;
-    const paused = card.matches(':hover, :focus-within') || Boolean(card.querySelector('details[open]:not([hidden])'));
+    const paused = document.hidden || document.querySelector('dialog:modal') || card.matches(':hover, :focus-within') || Boolean(card.querySelector('details[open]:not([hidden])'));
     if (paused && lifetime.timer !== undefined) {
       clearTimeout(lifetime.timer);
       lifetime.timer = undefined;
@@ -2335,6 +2372,13 @@
   }
 
   bindNotification(byId('moveNotice'));
+  function updateNoticeTimers() {
+    for (const card of notifications.querySelectorAll('.notification-card:not([hidden])')) syncNotificationTimer(card);
+  }
+  document.addEventListener('visibilitychange', updateNoticeTimers);
+  document.addEventListener('toggle', event=>{
+    if (event.target instanceof HTMLDialogElement) updateNoticeTimers();
+  },true);
 
   function leaveSearch(keepReader=false) {
     if (!mailSearch) return;
@@ -2370,7 +2414,14 @@
     void loadThreads(false, false, {returnTo: origin});
   }
 
-  function startSearch(immediate = false) {
+  function focusMailSearch() {
+    if (byId('flagTasksOpen')?.getAttribute('aria-pressed')==='true') byId('flagTasksOpen').click();
+    if (!document.querySelector('.mast.is-searching') && byId('toggleFolderSearch').getClientRects().length)
+      byId('toggleFolderSearch').click();
+    byId('search').focus();
+    byId('search').select();
+  }
+  function startSearch(immediate = false, preset) {
     clearTimeout(searchTimer);
     const q = byId('search').value.trim();
     if (!q) { closeSearch(); return; }
@@ -2379,6 +2430,7 @@
       const scroll = byId('rows').scrollTop;
       mailSearch = {origin: {folder, serverFolder, agentFolder, filter, selected, scroll, listOffset, name: folderName(),
         source: currentReadSource() === 'server' ? 'imap' : 'archive'}};
+      outgoing?.leave?.();
       leaveArchiveTrash();
       stopRepresentative();
       listRequest?.abort();
@@ -2392,10 +2444,16 @@
       renderServerFolders();
       renderAgentFolders();
     }
-    const {origin} = mailSearch;
+    if (preset) {
+      filter = preset.filter;
+      mailSearch.savedTarget = preset.scope === 'folder' ? preset : null;
+    }
+    const {origin, savedTarget} = mailSearch;
     const scope = byId('searchScope').value;
     const params = {q, scope, filter, limit: 30};
-    if (scope === 'folder') {
+    if (scope === 'folder' && savedTarget) {
+      Object.assign(params, savedTarget, {q,filter});
+    } else if (scope === 'folder') {
       params.source = origin.source;
       if (origin.agentFolder) params.agent_folder_id = origin.agentFolder.id;
       else if (origin.serverFolder) params.path = origin.serverFolder.path;
@@ -2596,7 +2654,8 @@
     byId('threadTotal').hidden = !matches.length;
     setListTotal(matches.length);
     byId('threadTotal').title = 'Писем в загруженных результатах';
-    const scopeLabel = {folder: origin.name, archive: 'Весь архив', imap: 'Сервер (IMAP)', personal:'Заметки и названия'}[params.scope];
+    const scopeLabel = {folder: mailSearch.savedTarget ? ((params.path==="INBOX" ? "Входящие" : params.path) || agentFolders.find(f=>f.id===params.agent_folder_id)?.name ||
+      ({favorites:'Избранное',important:'Важно',archived:'Архив',active:'Входящие'})[params.collection] || 'Папка') : origin.name, archive: 'Весь архив', imap: 'Сервер (IMAP)', personal:'Заметки и названия'}[params.scope];
     const error = ['error', 'offline', 'expired', 'signed-out'].includes(status);
     const statusText = status === 'loading' || (!error && cursor && !matches.length) ? 'Идёт поиск…' :
       status === 'offline' ? 'Сервер поиска недоступен. Повтори попытку.' :
@@ -2619,23 +2678,23 @@
     const results = threads.filter(t => !items.has(t.id)).map(t => {
       const hit = t.searchHit;
       const recipients = [hit.to?.length && `Кому: ${hit.to.join(', ')}`, hit.cc?.length && `Копия: ${hit.cc.join(', ')}`].filter(Boolean).join(' · ');
-      return `<button type="button" class="thread search-hit${t.unread ? ' unread' : ''}" data-thread="${text(t.id)}" data-search-hit="${text(t.id)}" aria-pressed="${t.id === selected}">
+      return `<div class="search-hit-wrap"><button type="button" class="thread search-hit${t.unread ? ' unread' : ''}" data-thread="${text(t.id)}" data-search-hit="${text(t.id)}" aria-pressed="${t.id === selected}">
         <span class="row-top">${t.unread ? '<span class="dot" aria-label="Непрочитанное"></span>' : ''}<span class="person">${text(hit.sender)}</span><time>${text(t.time)}</time>${attachmentIndicator(hit.has_attachments)}</span>
         <span class="subject">${text(hit.subject || 'Без темы')}</span>
         ${recipients ? `<span class="snippet" title="${text(recipients)}">${text(recipients)}</span>` : ''}
         ${hit.preview ? `<span class="snippet">${text(hit.preview)}</span>` : ''}
-        <span class="search-location">${icon('folder')}${text(hit.folder || 'Архив')}</span>
-      </button>`;
+        <span class="search-location">${icon('folder')}${text(hit.folder==='INBOX' ? 'Входящие' : hit.folder || 'Архив')}</span>
+      </button>${mailCommands ? '<button type="button" data-quick-preview aria-label="Быстрый просмотр" title="Быстрый просмотр · Пробел"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>' : ''}</div>`;
     }).join('');
     if (results) {
       const last = list.lastElementChild;
       list.insertAdjacentHTML('beforeend', results);
-      for (let node = last ? last.nextElementSibling : list.firstElementChild; node; node = node.nextElementSibling) items.set(node.dataset.thread, node);
+      for (let node = last ? last.nextElementSibling : list.firstElementChild; node; node = node.nextElementSibling) items.set(node.firstElementChild.dataset.thread, node.firstElementChild);
     }
     const shown = new Set(matches.map(t => t.id));
     for (const t of threads) {
       const node = items.get(t.id);
-      node.hidden = !shown.has(t.id);
+      node.parentElement.hidden = node.hidden = !shown.has(t.id);
       node.classList.toggle('unread', t.unread);
       node.setAttribute('aria-pressed', String(t.id === selected));
       syncReadDot(node, t);
@@ -2651,15 +2710,19 @@
 
   function visibleThreads() {
     const rows = filter === 'unread' ? threads.filter(t => t.unread || readFeedback(t)) : threads;
-    return conversationTabs?.sort(rows) ?? rows;
+    const awake=planner && serverFolder && !mailSearch && !globalFavorites() ? planner.visible(rows,filter) : rows;
+    return conversationTabs?.sort(awake) ?? awake;
   }
 
   function renderFolders() {
-    byId('folders').innerHTML = folderList.map(([id, label, glyph]) => {
+    byId('folders').innerHTML = folderList.map(([id, label, glyph], index) => {
       if (id === 'inbox' && serverInbox()) return '';
-      const trash = id === 'archive-trash' ? ` id="archiveTrashOpen"${currentReadSource() === 'server' ? ' hidden' : ''}` : '';
-      return `<button class="folder"${trash} data-folder="${id}" aria-pressed="${!serverFolder && !agentFolder && folder === id}">${icon(glyph)} ${text(label)}</button>`;
+      const special = id === 'archive-drafts' ? ' data-new-mail-drafts' :
+        id === 'outbox' ? ' id="mailDeliveryOpen" data-delivery="queue"' :
+        id === 'archive-trash' ? ` id="archiveTrashOpen"${currentReadSource() === 'server' ? ' hidden' : ''}` : '';
+      return `${index === 3 ? '<hr>' : ''}<button class="folder"${special} data-folder="${id}" aria-pressed="${!serverFolder && !agentFolder && folder === id}">${icon(glyph)} ${text(label)}</button>`;
     }).join('');
+    outgoing?.badges?.();
     refreshImportant();
   }
 
@@ -2670,7 +2733,8 @@
     const folderScope = byId('searchScope').querySelector('[value="folder"]');
     const wasDisabled = folderScope.disabled;
     folderScope.disabled = folder === 'linked' || origin?.folder === 'linked' ||
-      inArchiveTrash() || (origin?.folder === 'archive-trash' && !origin.serverFolder && !origin.agentFolder);
+      outgoingFolder() || inArchiveTrash() || ((origin?.folder === 'archive-trash' || isOutgoing(origin?.folder)) && !origin.serverFolder && !origin.agentFolder);
+    if (mailSearch?.savedTarget) folderScope.disabled = false;
     if (byId('searchScope').selectedOptions[0]?.disabled) byId('searchScope').value = 'archive';
     if (wasDisabled && !folderScope.disabled && !mailSearch) byId('searchScope').value = defaultSearchScope;
     document.querySelector('.list .tabs').hidden = folder === 'linked';
@@ -2680,7 +2744,7 @@
     const trashLink = byId('archiveTrashOpen');
     if (trashLink) trashLink.hidden = activeSource === 'server';
     document.querySelector('.trash-selection-actions').hidden = !inArchiveTrash();
-    document.querySelector('.list-menu').hidden = inArchiveTrash();
+    document.querySelector('.list-menu').hidden = inArchiveTrash() || outgoingFolder();
     const switchable = Boolean((globalFavorites() ? serverInbox() || preferImap : path && !serverFolder.archive_only ?
       folderArchiveReady(path) && !liveFolders.has(path) : serverInbox() && !serverInbox().archive_only));
     byId('workspaceSource').hidden = Boolean(mailSearch);
@@ -2703,7 +2767,8 @@
       serverPage.archived === false && serverPage.groupingApplied === false);
     byId('groupingNotice').hidden = !showArchiveRules;
     byId('openGroupedArchive').hidden = !showArchiveRules || !folderArchiveReady(serverFolder.path) || liveFolders.has(serverFolder.path);
-    const label = folderName();
+    savedSearches?.sync(mailSearch?.params);
+    const label = mailSearch && savedSearches?.title() || folderName();
     if (title.firstChild?.nodeType !== Node.TEXT_NODE || title.firstChild.data !== label) title.textContent = label;
   }
 
@@ -2798,6 +2863,7 @@
 
   function renderList(append = false) {
     if (mailSearch) { renderSearchResults(); personal?.list(); selection?.render([]); return; }
+    if (outgoingFolder()) { selection?.render([]); renderFolderTitle(); return outgoing.renderList(); }
     if (inArchiveTrash()) { selection?.render([]); return renderTrashList(); }
     // A folder refresh can still observe the unread flag during a scan. Keep
     // only the explicitly opened message optimistic until its write settles.
@@ -4052,7 +4118,7 @@
     const canCompose = Boolean(composeSource(message));
     const canTrash = Boolean(messageTrashSource(message));
     slot.toggleAttribute('data-compose-enabled', canCompose);
-    slot.hidden = !archived && !canCompose && !canTrash;
+    slot.hidden = !archived && !canCompose && !canTrash && !planner?.messageTarget(current(), message);
     for (const control of slot.querySelectorAll('[data-compose-mode]')) control.hidden = !canCompose;
     slot.querySelector('[data-action="archive-trash"]').hidden = !canTrash;
     slot.querySelector('[data-action="archive-move"]').hidden = !archived;
@@ -4268,7 +4334,6 @@
 
   function paintReadProgress(card, message) {
     const operation = pendingReads.get(operationKey(current(), message));
-    card.querySelector('[data-read-status]').hidden = Boolean(operation) || !message.readSyncPending;
     if (operation) card.classList.remove('unread');
   }
 
@@ -4391,7 +4456,7 @@
     }
     const previouslyUnread = message.unread === true;
     updateReadAppearance(thread, message, false);
-    saveOpenedMessage(payload, active).then(result => {
+    operation.promise=saveOpenedMessage(payload, active).then(result => {
       if (!active()) return;
       if (result?.is_read !== true) throw Error('Read was not saved');
       if (thread.searchHit && message.folderAnchor) thread.searchReceipt = requestKey;
@@ -4457,12 +4522,11 @@
     return `<details class="message${unread ? ' unread' : ''}" data-mail-index="${i}"${representative ? ' data-reader-selected' : ''} ${initiallyOpen ? 'open' : ''}>
        <summary data-message-summary>${summary}</summary>
        <dl class="message-headers" data-message-headers>${headers}</dl>
-       <p class="thread-meta" data-read-status${m.readSyncPending ? '' : ' hidden'}>Прочитано в архиве. Синхронизация с IMAP ожидает повтора.
-         <button type="button" class="tab" data-action="read-retry">Повторить</button></p>
        ${representative ? '' : moveHint}
        <div class="letter"${pending ? ' data-pending' : ''}>${pending ? '' : renderLetter(m)}</div>
        <div class="message-actions" data-message-actions role="group" aria-label="Действия с письмом" hidden>
          ${Object.entries(mailCompose.modes).map(([mode, label]) => `<button class="message-tool" type="button" data-compose-mode="${mode}" aria-label="${label}" title="${label}">${icon(mode)}<span class="compose-action-label">${text(label)}</span></button>`).join('')}
+         ${mailCommands ? '<button class="message-tool" type="button" data-mail-commands title="Команды письма" aria-label="Команды письма" aria-haspopup="dialog">'+byId('mailCommandsOpen').innerHTML+'</button>' : ''}
          <button class="message-tool compose-more" type="button" data-compose-more aria-label="Другие действия письма" aria-expanded="false">${icon('more')}</button>
          <a class="button" data-assistant-archive hidden>Открыть архивную ветку для AI</a>
          <button class="message-tool" type="button" data-action="important" aria-pressed="false" aria-label="Важно" hidden>${icon('important')}</button>
@@ -5383,8 +5447,9 @@
       autoImageObserver.disconnect();
       renderedMail = undefined;
     }
-    if (inArchiveTrash()) {
-      renderTrashReader();
+    if (inArchiveTrash() || outgoingFolder()) {
+      if (outgoingFolder()) outgoing.renderReader();
+      else renderTrashReader();
       personal?.render();
       mailCompose.sync(null, [], readerOrder);
       return;
@@ -5524,7 +5589,7 @@
         paintActiveMail(card, ordered[index] === activeMessage);
         if (ordered[index] === initialMessage && ((explicitRead?.thread === t && !explicitRead.message) || t.focusSearchHit)) {
           card.open = true;
-          if (t.searchHit && t.focusSearchHit) {
+          if ((t.searchHit && t.focusSearchHit) || (t.linked && requested)) {
             t.focusSearchHit = false;
             requestAnimationFrame(() => {
               if (!card.isConnected || current() !== t || !canViewMail()) return;
@@ -5570,6 +5635,7 @@
       })) : []);
     personal?.render();
     flagDesk?.render(t);
+    planner?.render(t);
     const orderSelect = reader.querySelector('.reader-order');
     if (orderSelect) orderSelect.value = readerOrder;
     if (focusedCardControl?.isConnected && document.activeElement === document.body) {
@@ -5622,7 +5688,7 @@
   }
 
   function selectAgentFolder(id, navigation) {
-    leaveLinkedThread(id === 'archive-trash' ? undefined : navigation);
+    leaveLinkedThread(id === 'archive-trash' || isOutgoing(id) ? undefined : navigation);
     serverFolder = null;
     agentFolder = null;
     renderAgentFolders();
@@ -6845,7 +6911,7 @@
   const purgeStatus = byId('trashPurgeStatus');
   function confirmTrashPurge(single) {
     const state = trashFolder;
-    if (!inArchiveTrash() || !state || state.saving || trashPurgeDialog.open) return;
+    if (!inArchiveTrash() || !state || state.saving || trashPurgeDialog.open || !trashAvailable()) return;
     // Keep the exact deletion timestamps shown to the user, including fractions.
     const items = single
       ? [{id: state.message?.archiveId, trashed_at: state.message?.trashedAt}]
@@ -6875,39 +6941,37 @@
     const state = trashFolder;
     const items = state?.purge;
     if (!inArchiveTrash() || !trashPurgeDialog.open || !items || state.saving || purgeApply.disabled) return;
-    state.saving = purgeApply.disabled = purgeClose.disabled = true;
-    purgeStatus.textContent = 'Удаляем из архива…';
+    if (!trashAvailable()) return;
+    const owner = trashOwner;
+    state.saving = owner.busy = true;
+    trashPurgeDialog.close();
     renderTrashList();
     try {
       const result = await loadJSON('/api/workspace/archive/trash/purge', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({items}),
       });
-      if (state !== trashFolder) return;
+      if (owner !== trashOwner || readerPageSuspended || needsAccountCatalog) return;
       if (result?.deleted !== items.length) throw Error('Unconfirmed deletion');
-      trashPurgeDialog.close();
       evictReaderHistory();
       evictReaderText();
-      removeTrashRows(state, items.map(item => item.id));
+      if (state === trashFolder) removeTrashRows(state, items.map(item => item.id));
       if (result.cleanup_pending) {
         showToast('Письма удалены из архива. Очистка файлов продолжится при синхронизации.', 'warning');
       } else {
         showToast(`Удалено навсегда: ${plural(items.length)}.`, 'success');
       }
     } catch (error) {
-      if (state !== trashFolder) return;
+      if (owner !== trashOwner || readerPageSuspended || needsAccountCatalog) return;
       if ([401, 403].includes(error.status)) {
         invalidateCatalogAccount('Нет доступа к письмам.');
         return;
       }
-      purgeStatus.textContent = error.status === 409
+      showToast(error.status === 409
         ? 'Состав корзины изменился. Проверьте выбор перед повторным удалением.'
-        : 'Не удалось подтвердить удаление. Проверьте содержимое корзины.';
-      purgeApply.hidden = true;
-      purgeClose.textContent = 'Закрыть';
-      purgeClose.disabled = false;
-      purgeClose.focus();
+        : 'Не удалось подтвердить удаление. Проверьте содержимое корзины.', 'warning');
     } finally {
-      if (state === trashFolder) {
+      owner.busy = false;
+      if (owner === trashOwner && state === trashFolder) {
         state.saving = false;
         state.purge = undefined;
         void loadTrashFolder(false);
@@ -7288,6 +7352,16 @@
     return true;
   }
 
+  function deleteMessages(items, scope) {
+    if (!items.every(item => item.context && item.context === selectionContext())) return false;
+    const pending = [];
+    for (let i = 0; i < items.length; i += 100) {
+      pending.push({choices: items.slice(i, i + 100).map(item => ({target: item.target,
+        label: [item.subject || 'Без темы', item.sender, item.date].filter(Boolean).join(' · ')}))});
+    }
+    return startTrash(scope, pending);
+  }
+
   byId('messageTrashForm').addEventListener('submit', event => {
     event.preventDefault();
     const session = messageTrash;
@@ -7417,7 +7491,8 @@
     document.body.dataset.pane = name;
     if (narrowWorkspace.matches && previous === 'reader' && name === 'list' && listReturn?.scope === listScope()) {
       rows.scrollTop = listReturn.scroll;
-      const row = inArchiveTrash() ? rows.querySelector('[data-trash-message][aria-pressed=true]') :
+      const row = outgoingFolder() ? rows.querySelector('.outgoing-row[aria-pressed=true]') :
+        inArchiveTrash() ? rows.querySelector('[data-trash-message][aria-pressed=true]') :
         [...rows.querySelectorAll('[data-thread]')].find(row => row.dataset.thread === listReturn.thread);
       row?.focus({preventScroll: true});
     }
@@ -7434,6 +7509,16 @@
     const pane = button.dataset.paneTarget;
     showPane(pane);
   }));
+  if (outgoing) outgoing.bind({
+    active:()=>outgoingFolder() ? folder : null, showPane,
+    open:id=>{ showPane('list'); selectAgentFolder(id); },
+    total:(count,more)=>{
+      const total = byId('threadTotal');
+      total.hidden = !count;
+      total.title = more ? 'Загружено писем' : 'Писем в папке';
+      setListTotal(more ? count + '+' : count, '');
+    },
+  });
   byId('folders').addEventListener('click', event => {
     const target = event.target.closest('[data-folder]');
     if (target) { showPane('list'); selectAgentFolder(target.dataset.folder,'browse'); }
@@ -8269,13 +8354,6 @@
       explicitRead = {thread: current(), message};
       readOpenedMessage(current(), message, card);
     }
-    if (event.target.closest('[data-action="read-retry"]')) {
-      const card = event.target.closest('[data-mail-index]');
-      const message = messageForCard(card);
-      explicitRead = {thread: current(), message};
-      readOpenedMessage(current(), message, card);
-      return;
-    }
     if (summary && !summary.parentElement.open && !event.defaultPrevented) {
       explicitRead = {thread: current(), message: messageForCard(summary.parentElement)};
     } else if (summary?.parentElement.open) explicitRead = undefined;
@@ -8495,7 +8573,7 @@
         if (!next) { clearTabReader(); return false; }
         await selectFolderOfAgent(next,'tab');
         if (!valid()) return false;
-      } else if (inArchiveTrash()) {
+      } else if (inArchiveTrash() || outgoingFolder()) {
         await selectAgentFolder('inbox','tab');
         if (!valid()) return false;
       }
@@ -8585,7 +8663,7 @@
   }
   // A task is an exact message address. Always pass the original subject and
   // a narrow set of fields; personal previews must not enter tabs or replies.
-  async function loadTaskLetter(item,signal) {
+  async function readExactLetter(item,signal) {
     const owner=readerAccountContext, live=!item.archive_id;
     const {archive_id,folder,uid_validity,uid}=item;
     const thread=searchThread({archive_id,folder,uid_validity,uid},live,{scope:live?'imap':'archive'});
@@ -8597,7 +8675,12 @@
           location.uid!==uid || message.uid!==uid || message.folder!==folder : message.archive_id!==archive_id)) {
       throw Error('Task source changed');
     }
-    const m=detailMessage(message,thread.source,true);
+    return detailMessage(message,thread.source,true);
+  }
+  async function loadTaskLetter(item,signal) {
+    const owner=readerAccountContext, {archive_id}=item, live=!archive_id;
+    const thread=searchThread(item,live,{scope:live?'imap':'archive'});
+    const m=await readExactLetter(item,signal);
     const body=document.createElement('div');
     body.className='letter';
     const recipients=[m.to?.length && 'Кому: '+m.to.join(', '),m.cc?.length && 'Копия: '+m.cc.join(', ')].filter(Boolean);
@@ -8642,7 +8725,7 @@
 
   async function openFlaggedMessage(item,notes,fullThread) {
     const owner=readerAccountContext;
-    if (inArchiveTrash()) await selectAgentFolder('inbox','tab');
+    if (inArchiveTrash() || outgoingFolder()) await selectAgentFolder('inbox','tab');
     if (owner!==readerAccountContext || needsAccountCatalog || readerPageSuspended) return;
     const {folder,uid,uid_validity,archive_id,legacy_key,legacy_archived,subject,sender,received_at,unread,is_favorite}=item;
     const hit={folder,uid,uid_validity,archive_id,legacy_key,legacy_archived,subject,sender,received_at,unread,is_favorite};
@@ -8738,7 +8821,7 @@
   }
   if (window.connectMailSelection && window.setupMailSelection) {
     selection=window.connectMailSelection({
-      json:loadJSON,context:selectionContext,movePost,trashPost,changed:selectionChanged,
+      json:loadJSON,context:selectionContext,movePost,deleteMessages,changed:selectionChanged,
       catalog:()=>catalogItems,date:when=>dateFormat.format(localDate(when)),
       rejected:error=>movePreflightRejections.has(error.status+':'+error.code),
       dropPath:index=>catalogItems[index]?.path,
@@ -8760,6 +8843,182 @@
         if (selectionContext()===origin) await loadThreads(false,true,{moveRefresh:true,notifyOrder:false});
       }
     });
+  }
+  if (document.querySelector('meta[name="mail-saved-searches"]')) {
+    savedSearches = window.createSavedSearches?.({
+      loadJSON, icon, text, notify:showToast, refreshTitle:renderFolderTitle,
+      folderNameById:id=>agentFolders.find(f=>f.id===id)?.name,
+      open:(params,edit)=>{
+        if (!readerAccountContext || ![...byId('searchScope').options].some(o=>o.value===params.scope)) return false;
+        if (byId('flagTasksOpen')?.getAttribute('aria-pressed')==='true') byId('flagTasksOpen').click();
+        byId('search').value = params.q;
+        byId('searchScope').value = params.scope;
+        startSearch(true,params);
+        if (edit) focusMailSearch();
+        return true;
+      }
+    });
+  }
+  async function unreadFromHere(ctx,item) {
+    const dialog=byId('unreadFromDialog'), apply=byId('unreadFromApply'), status=byId('unreadFromSummary');
+    const valid=()=>ctx.owner===readerAccountContext && !readerPageSuspended && !needsAccountCatalog;
+    if (!valid() || dialog.open || current()!==ctx.thread) return;
+    let scope;
+    if (ctx.imap) {
+      const rows=ctx.messages.map(m=>m.raw).sort((a,b)=>localDate(a.sortDate)-localDate(b.sortDate) || a.bodyUid-b.bodyUid);
+      const tail=rows.slice(rows.indexOf(item.raw));
+      if (tail.length>512 || tail.some(m=>!m.readBinding)) {
+        showToast('Не удалось подтвердить диапазон IMAP. Откройте ветку в архиве.','warning');
+        return;
+      }
+      scope={read_bindings:tail.map(m=>m.readBinding)};
+    } else scope={archive_id:item.raw.attachmentEmailId,...assistantGroup(ctx.thread)};
+    const request=new AbortController();
+    const post=(path,body,signal)=>loadJSON('/api/workspace/unread-from/'+path,{
+      method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal,body:JSON.stringify(body)
+    });
+    apply.disabled=true;
+    status.textContent='Проверяем состав переписки…';
+    dialog.returnValue='';
+    dialog.showModal();
+    const closed=new Promise(resolve=>dialog.addEventListener('close',()=>{
+      request.abort();
+      resolve(dialog.returnValue==='apply');
+    },{once:true}));
+    try {
+      await Promise.all([...pendingReads.values()].map(op=>op.promise));
+      if (!valid() || !dialog.open || request.signal.aborted) return;
+      const preview=await post('preview',scope,request.signal);
+      if (!valid() || !dialog.open || request.signal.aborted) return;
+      status.textContent='Писем: '+preview.count+'. Выбранное письмо и все более новые в этой переписке станут непрочитанными.'+
+        (preview.partial || ctx.imap && ctx.partial ? ' История может быть неполной. Учитываются только найденные письма.' : '');
+      apply.disabled=!preview.count;
+      if (!await closed || !valid()) return;
+      const result=await post('apply',{...scope,token:preview.token});
+      if (valid()) showUnreadResult(ctx,result);
+    } catch (error) {
+      if (!valid() || error.name==='AbortError') return;
+      const message=error.status===409 ? 'Переписка изменилась. Откройте её заново.' : 'Не удалось изменить отметки. Повторите попытку.';
+      if (!request.signal.aborted && dialog.open) status.textContent=message;
+      else showToast(message,'warning');
+    }
+  }
+
+  // A peek reads just the row's anchor, without opening a tab, scheduling
+  // a read receipt or touching the reader's active selection.
+  async function peekRow(row, signal) {
+    const thread = threads.find(t=>t.id===row.dataset.thread);
+    if (!thread || inArchiveTrash() || outgoingFolder()) return;
+    const owner = readerAccountContext;
+    const {source,searchHit:hit} = thread;
+    const liveUid = thread.archived===false && source;
+    const id = thread.agentSource?.anchorId ?? thread.archiveAnchor;
+    let message;
+    if (liveUid || positiveMailId(id)) {
+      const uid = hit?.uid || thread.representative?.uid || thread.unreadUid || thread.shownUid || Number(source?.uids.split(',').at(-1));
+      message = await readExactLetter(liveUid ?
+        {folder:source.path, uid_validity:source.uid_validity, uid} : {archive_id:id}, signal);
+    } else {
+      const rows = await loadJSON('/api/workspace/threads/'+encodeURIComponent(thread.legacyKey ?? thread.id)+
+        '?archived='+thread.archived,{signal,cache:'no-store'});
+      const item = thread.legacyAnchor ? rows.find(row => row.id === thread.legacyAnchor) : rows[0];
+      if (!item) return;
+      message = detailMessage(item,null,false);
+    }
+    if (owner!==readerAccountContext || signal.aborted) return;
+    return {...commandContext(thread,[message],message),peek:true,owner};
+  }
+
+  function commandContext(thread, rows, selected) {
+    const imap = thread.archived===false && !!thread.source;
+    const waiting = Boolean(thread.loadingHistory || thread.groupPage?.cursor ||
+      (representativeView?.thread===thread && (!representativeView.history || representativeView.historyVerificationFailed)));
+    const messages = rows.map(m=>{
+      // Large threads can have thousands of closed cards. Build sanitized
+      // markup only for the chosen letter or when printing that card.
+      let content;
+      return {raw:m, sender:m.sender, date:m.date, to:m.to?.join(', '), cc:m.cc?.join(', '),
+        linkable:m.hasArchiveSource && positiveMailId(m.attachmentEmailId),
+        canUnread:imap ? !!m.readBinding && !waiting && !singleSearchResult(thread) : m.hasArchiveSource && positiveMailId(m.attachmentEmailId),
+        get body() {
+          if (m.bodyBinding) return null;
+          if (!content) {
+            content=document.createElement('div');
+            content.className='letter';
+            if (m.formatted) {
+              content.innerHTML='<div class="mail-content" data-mail-content></div>';
+              hydrateLetterBody(content,m);
+            } else content.innerHTML=renderPlainHistory(splitReply(m.body || ''));
+          }
+          return content;
+        }};
+    });
+    return {thread,owner:readerAccountContext,subject:thread.subject || selected.subject || 'Без темы',messages,
+      selected:messages.find(m=>m.raw===selected) || messages[0],
+      partial:Boolean(waiting || thread.partial || rows.some(m=>m.truncated)),waiting,imap};
+  }
+
+  function commandCurrent(card) {
+    const t=current();
+    if (!canViewMail() || !t?.messages?.length || inArchiveTrash() || outgoingFolder()) return;
+    const rows=orderedMessages(t);
+    const m=card && messageForCard(card) || rows.find(m=>mailSelectionKey(m)===mailViewing?.activeKey) || rows[0];
+    return commandContext(t,rows,m);
+  }
+
+  function openCommandLetter(ctx, item) {
+    if (ctx.owner!==readerAccountContext) return;
+    if (ctx.peek) {
+      const row=byId('rows').querySelector('[data-thread="'+CSS.escape(ctx.thread.id)+'"]');
+      if (row && threads.some(t=>t.id===ctx.thread.id)) { row.click(); return; }
+    } else if (current()===ctx.thread) {
+      const card=[...byId('reader').querySelectorAll('[data-mail-index]')].find(el=>messageForCard(el)===item.raw);
+      if (card) {
+        showPane('reader');
+        card.open=true;
+        selectMailCard(card);
+        explicitRead={thread:ctx.thread,message:item.raw};
+        readOpenedMessage(ctx.thread,item.raw,card);
+        card.scrollIntoView({block:'nearest'});
+        return;
+      }
+    }
+    showToast('Список обновился. Выберите письмо ещё раз.','warning');
+  }
+
+  async function printable(ctx, item, signal) {
+    const thread=ctx.thread, owner=ctx.owner;
+    const valid=()=>!signal.aborted && owner===readerAccountContext && !readerPageSuspended;
+    // The reader is already paging through the group. Reuse those requests
+    // and offer an explicit partial export if history could not be verified.
+    if (!item && ctx.waiting) {
+      const deadline=Date.now()+15000;
+      while (valid() && thread===current() && Date.now()<deadline &&
+             (thread.detailRequest || groupPageRequest?.thread===thread || representativeView?.historyRequest)) {
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      if (thread.messages?.length) ctx=commandContext(thread,orderedMessages(thread),ctx.selected.raw);
+    }
+    const rows=(item ? [item] : ctx.messages).map(m=>m.raw);
+    for (const [i,m] of rows.entries()) {
+      if (!valid()) throw Error('Cancelled');
+      if (m.bodyBinding) rows[i]=await readExactLetter({folder:m.reportedFolder,uid_validity:m.bodyEpoch,uid:m.bodyUid},signal);
+    }
+    if (!valid()) throw Error('Cancelled');
+    return commandContext(thread,rows,rows[0]);
+  }
+
+  if (window.createMailCommands) {
+    mailCommands=window.createMailCommands({
+      current:commandCurrent, preview:peekRow, open:openCommandLetter, printable,
+      link:(_,m)=>new URL('/mail/thread/'+m.raw.attachmentEmailId,location.origin).href,
+      unread:unreadFromHere, toast:showToast, search:focusMailSearch,
+      canManage:()=>Boolean(savedSearches && readerAccountContext),
+      canSave:()=>Boolean(savedSearches && readerAccountContext && mailSearch?.params),
+      manage:()=>savedSearches?.manage(),save:()=>savedSearches?.save(),
+      items:()=>savedSearches?.items() || [], openSaved:id=>savedSearches?.open(id)
+    });
+    byId('mailCommandsOpen').hidden=false;
   }
   if (window.createThreadFiles) {
     window.createThreadFiles({
@@ -8784,7 +9043,10 @@
     });
   }
   if (personal && window.createFlagTasks && window.attachFlagTasks) {
-    flagDesk=window.attachFlagTasks({json:loadJSON,personal,loadLetter:loadTaskLetter,openMail:openFlaggedMessage,changed:applyTaskFlag});
+    planner=window.createMailPlanner?.({json:loadJSON,toast:showToast,renderList,current,messageForCard,
+      reload:()=>{if (serverFolder && !mailSearch && !inArchiveTrash()) void loadThreads(false,true);},
+      repeat:(...args)=>mailCompose.remind?.(...args),tasks:()=>flagDesk?.refresh(true)});
+    flagDesk=window.attachFlagTasks({planner,repeat:(...args)=>mailCompose.remind?.(...args),json:loadJSON,personal,loadLetter:loadTaskLetter,openMail:openFlaggedMessage,changed:applyTaskFlag});
   }
   const postUnread = (path, body, signal) => loadJSON('/api/workspace/unread-from/'+path,{
     method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',signal,body:JSON.stringify(body)
@@ -8899,7 +9161,11 @@
         return Boolean(anchor);
       },
       icon, current, held:(...args)=>selection?.held(...args), deepLink:!!linkedId, capture:captureTab, open:activateTab,
-      rename:personal?.rename, personalTitle:personal?.tabTitle,
+      peek:mailCommands && (t=>{
+        const row=byId('rows').querySelector('[data-thread="'+CSS.escape(t.id)+'"]');
+        if (row) mailCommands.peek(row);
+      }),
+      planner,rename:personal?.rename, personalTitle:personal?.tabTitle,
       unread:rowUnreadAction, trash:rowTrashAction,
       find:id=>id && threads.find(t=>t.id===id), list:()=>renderList(), empty:clearTabReader,
       compose:()=>document.querySelector('[data-new-mail]')?.click(),
@@ -8916,6 +9182,7 @@
     byId('menuRefresh').hidden = false;
     byId('newFolder').hidden = false;
     byId('refreshCatalog').hidden = false;
+    byId('refreshCatalog').append(byId('modeBadge'));
     byId('serverFolders').hidden = false;
     byId('agentFolders').hidden = false;
     loadAgentFolders();
@@ -9020,6 +9287,9 @@
     window.addEventListener('online', checkRevision);
     document.addEventListener('visibilitychange', checkRevision);
     window.addEventListener('pagehide', () => {
+      mailCommands?.clear();
+      byId('unreadFromDialog').close();
+      savedSearches?.reset();
       clearTimeout(settling);
       revisionRequest?.abort();
       revisionRequest = undefined;
@@ -9027,7 +9297,7 @@
       events = undefined;
     });
     window.addEventListener('pageshow', event => {
-      if (event.persisted) connectEvents();
+      if (event.persisted) { savedSearches?.account(readerAccountContext); connectEvents(); }
     });
   }
   startWorkspace();

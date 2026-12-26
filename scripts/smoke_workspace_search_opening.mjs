@@ -220,7 +220,7 @@ async function exercise(page,port,width) {
     await click('#mailSettingsClose');
     await until('Settings close',async()=>!await visible(dialog));
   }
-  const row=id=>'#rows .search-items > [data-search-hit]:nth-child('+(id-699)+')';
+  const row=id=>'#rows .search-items > .search-hit-wrap:nth-child('+(id-699)+') [data-search-hit]';
   async function search(scope) {
     if (await visible('#searchClose')) await click('#searchClose');
     if (mobile && !await visible('#search')) await click('#toggleFolderSearch');

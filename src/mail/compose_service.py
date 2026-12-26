@@ -376,14 +376,21 @@ def _build_mime(draft, message, message_id, *, draft_copy=False):
         raise ComposeError(422, "Некорректный Message-ID.")
     mime["Message-ID"] = message_id
     mime["Date"] = formatdate(localtime=False, usegmt=True)
+    options = getattr(draft, "source", None) or {}
     parent = _MSG_ID.search(str(message.get("Message-ID", ""))) if message is not None else None
     if parent:
         ancestors = _MSG_ID.findall(str(message.get("References") or message.get("In-Reply-To") or ""))
         mime["In-Reply-To"] = parent[0]
         mime["References"] = " ".join(dict.fromkeys([ref for ref in ancestors[-40:] if ref != parent[0]] + [parent[0]]))
+    elif draft.mode == "new" and options.get("reminder_for"):
+        # Server-verified wait link, also used for the owner's IMAP draft.
+        reminder = options["reminder_for"]
+        if not _MSG_ID.fullmatch(reminder):
+            raise ComposeError(422, "Некорректная ссылка на письмо.")
+        mime["In-Reply-To"] = reminder
+        mime["References"] = reminder
     plain_body = draft.body
     stored_html = getattr(draft, "body_html", None)
-    options = getattr(draft, "source", None) or {}
     rich_body = None
     if not options.get("plain_text"):
         rich_body = _delivery_html(stored_html) if stored_html is not None else _rich_body(plain_body)

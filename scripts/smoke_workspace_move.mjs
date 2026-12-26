@@ -35,6 +35,14 @@ for (const [route, file, type] of [
   ['/static/hermes-core.svg', 'static/hermes-core.svg', 'image/svg+xml'],
   ['/static/mail-reading.css', 'static/mail-reading.css', 'text/css; charset=utf-8'],
   ['/static/mail-assistant.js', 'static/mail-assistant.js', 'text/javascript'],
+  ['/static/mail-outgoing.js', 'static/mail-outgoing.js', 'text/javascript'],
+  ['/static/mail-outgoing.css', 'static/mail-outgoing.css', 'text/css'],
+  ['/static/mail-panel-alignment.js', 'static/mail-panel-alignment.js', 'text/javascript'],
+  ['/static/mail-panel-alignment.css', 'static/mail-panel-alignment.css', 'text/css'],
+  ['/static/mail-commands.js', 'static/mail-commands.js', 'text/javascript'],
+  ['/static/mail-commands.css', 'static/mail-commands.css', 'text/css'],
+  ['/static/mail-saved-search.js', 'static/mail-saved-search.js', 'text/javascript'],
+  ['/static/mail-saved-search.css', 'static/mail-saved-search.css', 'text/css'],
   ['/static/mail-compose.js', 'static/mail-compose.js', 'text/javascript'],
   ['/static/mail-folder-settings.js', 'static/mail-folder-settings.js', 'text/javascript'],
   ['/static/mail-filing-filters.js', 'static/mail-filing-filters.js', 'text/javascript'],
@@ -632,6 +640,22 @@ try {
       if (event.target.matches('.notification-card')) window.fixtureToastMotion.push(event.animationName);
     });
   })()`);
+  async function snapshotNotice(selector, name) {
+    if (!process.env.MAIL_NOTICE_SHOTS) return;
+    const {writeFile}=await import('node:fs/promises');
+    const before=await evaluate('document.documentElement.dataset.theme');
+    try {
+      for (const theme of ['light','dark']) {
+        await evaluate(`document.documentElement.dataset.theme="${theme}"`);
+        await delay(190);
+        const box=await toastBox(selector);
+        const x=Math.floor(Math.max(0,box.left-14)),y=Math.floor(Math.max(0,box.top-14));
+        const clip={x,y,width:Math.floor(box.vw-x),height:Math.ceil(Math.min(box.vh,box.bottom+16)-y),scale:1};
+        const shot=await client.send('Page.captureScreenshot',{format:'png',clip});
+        await writeFile(join(process.env.MAIL_NOTICE_SHOTS,name+'-'+theme+'.png'),Buffer.from(shot.data,'base64'));
+      }
+    } finally { await evaluate('document.documentElement.dataset.theme='+JSON.stringify(before)); }
+  }
   const toastMotion = () => evaluate('window.fixtureToastMotion.slice()');
   async function toastStyle(selector, severity) {
     const style = await until(`${severity} notification with icon and text`, () => evaluate(`(() => {
@@ -642,7 +666,7 @@ try {
       return {title: title?.getClientRects().length ? title.textContent.trim() : '',
         icon: icon?.getAttribute('href'),
         colors: {title: getComputedStyle(title).color, glyph: getComputedStyle(icon).stroke,
-          accent: getComputedStyle(card).borderInlineStartColor}};
+          accent: getComputedStyle(card.querySelector('.notification-icon')).color}};
     })()`));
     assert(style.title && style.icon, `${severity} has visible text and an icon, not just a color`);
     return style;
@@ -768,8 +792,11 @@ try {
   await until('read target', () => readWrites.length === 1);
   assert.deepEqual(busyReadAttempts.map(attempt => attempt.selection), [readWrites[0], readWrites[0]]);
   assert(busyReadAttempts[1].at - busyReadAttempts[0].at >= 1900, 'Read retry respects Retry-After');
-  await until('archive read completes even while IMAP needs a retry', () =>
-    visible('#reader details[open] [data-read-status]:not([hidden]) [data-action="read-retry"]'));
+  await until('archive read completes even while IMAP needs a retry', async () =>
+    !await visible('#rows .thread[data-read-state="pending"] .dot'));
+  const silentRetry = async () => assert(await evaluate(`!document.querySelector('[data-read-status], [data-action="read-retry"]') &&
+    !document.body.innerText.includes('Синхронизация с IMAP ожидает повтора')`), 'No pending sync notice or retry prompt');
+  await silentRetry();
   assert(!await visible('#rows .thread[data-read-state="pending"] .dot'));
   assert.deepEqual(readWrites, [{archive_id: 2, folder: inbox}]);
   assert(unreadArchive.has(1), 'Opening a row does not mark its other letters');
@@ -788,12 +815,18 @@ try {
   assert.deepEqual(await cardColors(), ['rgb(53, 77, 118)', 'rgb(48, 48, 48)']);
   await switchDesign('next');
   await evaluate("[...document.querySelectorAll('#reader details[open] > summary')].find(s=>s.textContent.includes('Move this receipt')).click()");
-  const retryRead = '#reader details[open] [data-read-status]:not([hidden]) [data-action="read-retry"]';
-  await present(retryRead);
-  await click(retryRead);
+  await silentRetry();
+  const reopenPending = () => evaluate("[...document.querySelectorAll('#reader .message > summary')].find(s=>s.textContent.includes('Keep this receipt')).click()");
+  await reopenPending();
+  await until('closed pending message',async()=>!await visiblePending());
+  function visiblePending() {
+    return evaluate("[...document.querySelectorAll('#reader .message[open] > summary')].some(s=>s.textContent.includes('Keep this receipt'))");
+  }
+  await reopenPending();
   await until('archive synchronization retried', () => readWrites.length === 3);
   assert.deepEqual(readWrites[2], readWrites[0]);
-  await until('archive synchronized', async () => !await visible(retryRead));
+  await until('archive synchronized', async () => !await visible('#rows .thread[data-read-state="pending"] .dot'));
+  await silentRetry();
   const detailReads = () => journal.filter(r => r.pathname.endsWith('/folders/messages')).length;
   const archiveOrder = () => evaluate(`[...document.querySelectorAll('#reader details > summary')]
     .map(summary => ${JSON.stringify(fixtures.map(row => row[3]))}.find(sender => summary.textContent.includes(sender)))`);
@@ -833,7 +866,8 @@ try {
     return {value:select.value, sort:sort.toJSON(), boxes:boxes.map(box=>box.toJSON()), width:innerWidth};
   })()`);
   assert(await visible('#reader details[open] [data-action="important"]'));
-  assert(actionLayout.value === 'newest' && actionLayout.boxes.length === 5 &&
+  assert(await visible('#reader details[open] [data-mail-commands]'));
+  assert(actionLayout.value === 'newest' && actionLayout.boxes.length === 6 &&
     actionLayout.boxes.every(box => box.height >= 44 && box.width >= 44 && box.top >= actionLayout.sort.bottom) &&
     [actionLayout.sort, ...actionLayout.boxes].every(box => box.left >= 0 && box.right <= actionLayout.width),
     `At 320px every action fits in the reader with a full touch target: ${JSON.stringify(actionLayout)}`);
@@ -1947,6 +1981,7 @@ try {
       const box = await toastBox(movePanel);
       assertBottomRight(box);
       assert.deepEqual(await layout(), baseline, 'Desktop notice must not shift the header or content');
+      await snapshotNotice(movePanel,severity);
 
       if (scenario === 'success') {
         await click('[data-server-folder][title="Reviewed"]');
@@ -2015,6 +2050,7 @@ try {
   assertBottomRight(mobileBox);
   assert.deepEqual(mobileBox.shape, outcomes.error.box.shape, 'Move and unrelated events share the same card shape');
   assert.deepEqual(await layout(), mobileBaseline, 'Mobile notice must not shift the header or content');
+  await snapshotNotice(toastStackCard,'phone');
   const mobileDismiss = `${toastStackCard} .notification-dismiss`;
   await evaluate(`${element(mobileDismiss)}.focus({preventScroll: true})`);
   assert(await evaluate(`document.activeElement === ${element(mobileDismiss)}`), 'Dismiss can receive focus');

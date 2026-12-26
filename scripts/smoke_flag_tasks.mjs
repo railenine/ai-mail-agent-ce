@@ -36,7 +36,7 @@ const server=createServer(async(req,res)=>{
     const raw=await readFile(new URL('..'+file,import.meta.url));
     res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});
     return res.end(p==='/' ? raw.toString().replace('</head>',
-      '<meta name="mail-personal" content="enabled"><meta name="mail-draft-scope" content="'+'a'.repeat(64)+'"></head>') : raw);
+      '<meta name="mail-personal" content="enabled"><meta name="mail-planner" content="enabled"><meta name="mail-draft-scope" content="'+'a'.repeat(64)+'"></head>') : raw);
   }
   if (p===api+'/events/revision') return json({revision:'initial'});
   if (p===api+'/events') {
@@ -80,6 +80,41 @@ const server=createServer(async(req,res)=>{
     state.tasks[1].is_important=is_important;
     return json({id:701,is_important});
   }
+  if (p===api+'/followup/choices') return json({items:state.tasks.slice(0,2)});
+  if (p===api+'/followup' && req.method==='GET') {
+    const items=state.tasks.filter(r=>r.archive_id===701 || state.plans[r.key]).map(r=>({
+      archive_id:r.archive_id,live_keys:r.live_keys,subject:r.subject,follow_up:r.follow_up,
+      wait:r.archive_id===701 ? state.wait : null,...state.plans[r.key]}));
+    return json({items,pending:[]});
+  }
+  if (p===api+'/followup' && req.method==='PATCH') {
+    const chunks=[];
+    for await(const part of req) chunks.push(part);
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    state.saves.push(data);
+    if (state.rejectDate) {state.rejectDate=false;return json({},409);}
+    if (['quiet','mute','snooze'].includes(data.action)) {
+      const row=state.plans[key(data.target.archive_id)]??={};
+      if (data.action==='snooze') {
+        row.until=data.until;
+        if (!row.until && state.shortWake) state.plans[key(700)].until=new Date(Date.now()+3000).toISOString();
+      }
+      else row[data.action==='quiet'?'quiet_thread':'muted']=data.muted;
+      return json({});
+    }
+    if (data.action==='date') {
+      const {target,due_date,remind_at,timezone}=data;
+      const item=target.archive_id ? key(target.archive_id) : live;
+      state.plans[item]={due_date,remind_at,timezone};
+      return json(state.plans[item]);
+    }
+    if (data.action==='wait' && data.message_id===state.wait.message_id) {
+      if (data.end) state.wait.ended_at=new Date().toISOString();
+      else Object.assign(state.wait,{remind_on:data.remind_on,timezone:data.timezone});
+      return json({wait:state.wait});
+    }
+    return json({},400);
+  }
   if (p===api+'/flag-tasks/count') return json({active:state.tasks.filter(t=>t.follow_up && t.follow_up!=='done').length});
   if (p===api+'/flag-tasks' && req.method==='GET') return json({items:state.tasks.filter(t=>t.follow_up),thread_members:{shared:[700,701]}});
   if (req.method==='PATCH' && (p===api+'/flag-tasks' || /^\/api\/emails\/\d+\/follow-up$/.test(p))) {
@@ -118,6 +153,10 @@ const server=createServer(async(req,res)=>{
 
 async function exercise(page,port,width) {
   state={tasks:[0,1,2,3].map(task),unexpected:[],writes:[],details:[],reads:[]};
+  state.plans={};
+  state.saves=[];
+  state.wait={recipient:'buyer@example.test',remind_on:'2099-01-03',timezone:'Europe/Paris',
+    message_id:'<waiting@example.test>',archive_id:701,ended_at:null,reply_id:null};
   const mobile=width<=700;
   await page.command('Emulation.setDeviceMetricsOverride',{width,height:844,mobile,deviceScaleFactor:1});
   await page.command('Emulation.setTouchEmulationEnabled',{enabled:mobile});
@@ -144,7 +183,94 @@ async function exercise(page,port,width) {
     await click('#flagTasksOpen');
     await until('Load all tasks',async()=>await count('.td-card')===4);
   };
+  await page.navigate('http://127.0.0.1:'+port+'/');
+  const rowMenu='#rows [data-bulk=menu]';
+  const action=name=>'.thread-tab-menu [data-thread-command="'+name+'"]';
+  const modal='.planner-modal[open]';
+  await until('Thread actions',()=>visible(rowMenu));
+  const openAction=async name=>{
+    await click(rowMenu);
+    await until('Planner action '+name,()=>visible(action(name)));
+    await click(action(name));
+  };
+  await openAction('quiet');
+  await until('Quiet thread',()=>Object.values(state.plans).some(p=>p.quiet_thread));
+  await until('Mute applied',async()=>(await text('#notificationLive'))?.includes('Уведомления ветки отключены'));
+  await click(rowMenu);
+  await until('Resume notifications',async()=>(await text(action('quiet')))?.includes('Включить'));
+  await click(action('quiet'));
+  await until('Unmute',()=>Object.values(state.plans).every(p=>!p.quiet_thread));
+  for (const id of [700,701]) {
+    await openAction('snooze');
+    await until('Choice of individual messages',async()=>await count(modal+' .planner-row')===2);
+    await click(modal+' .planner-row:nth-child('+(id-699)+')');
+    const input=modal+' input[name=until]';
+    await until('Wake-up field',()=>visible(input));
+    await set(input,'2099-12-01T10:00');
+    if (id===700) await shot('snooze');
+    await click(modal+' .primary');
+    await until('Snooze saved',async()=>!await visible(modal) && !!state.plans[key(id)]?.until);
+    if (id===700) assert(await visible(rowMenu),'Sibling in the same folder remains visible');
+  }
+  await until('Entire group asleep',async()=>await count('#rows [data-thread]')===0);
+  if (!await visible('#mailReminders')) await click('[data-pane-target="folders"]');
+  await click('#mailReminders');
+  await until('Return early',()=>visible(modal+' .planner-link'));
+  await shot('reminders');
+  await click(modal+' article:last-child .planner-link:last-child');
+  state.shortWake=width===1440;
+  await click(modal+' footer button:not(.primary)');
+  await until('Restored',async()=>!await visible(modal) && await count('#rows [data-thread]')===1);
+  assert(state.saves.every(s=>['mute','quiet','snooze'].includes(s.action)));
+  if (width===1440) {
+    // The test server shortened the remaining snooze. Exercise the normal timer.
+    assert.equal(await text('#mailReminders .counter'),'2');
+    await until('Automatic wake',async()=>await text('#mailReminders .counter')==='1');
+    assert.deepEqual(state.saves.map(s=>s.action),['quiet','quiet','snooze','snooze','snooze']);
+  }
+  state.plans={};state.saves=[];
   await go();
+  const date=first+' [data-td=deadline]';
+  const wait=second+' [data-td=wait]';
+  const command=k=>'#taskDates [data-td='+k+']';
+  const day=await page.inspect("new Intl.DateTimeFormat('sv-SE').format(new Date())");
+  const timezone=await page.inspect("Intl.DateTimeFormat().resolvedOptions().timeZone");
+  const expected=await page.inspect("new Date('2099-02-20T14:35').toISOString()");
+  await click(date);
+  await set('#taskDates [name=due_date]',day);
+  if (width===1440) {
+    await set('#taskDates [name=remind_at]','2020-02-20T14:35');
+    await click(command('saveDate'));
+    assert.equal(state.saves.length,0,'A past alert must not be submitted');
+  }
+  await set('#taskDates [name=remind_at]','2099-02-20T14:35');
+  await shot('deadline');
+  if (width===1440) {
+    state.rejectDate=true;
+    await click(command('saveDate'));
+    await until('Date failure visible',()=>visible('#taskDates .td-date-error'));
+    assert.equal(await page.inspect(el('#taskDates [name=due_date]')+'.value'),day);
+  }
+  await click(command('saveDate'));
+  await until('Today badge',async()=>(await text(date))?.includes('Сегодня'));
+  assert.deepEqual(state.saves.at(-1),{action:'date',target:{archive_id:700},due_date:day,remind_at:expected,timezone});
+  await click(td('filters'));
+  for (const period of ['today','week','late']) {
+    await set('[data-td-filter=due]',period);
+    assert.equal(await count('.td-card'),period==='late'?0:1);
+  }
+  await set('[data-td-filter=due]','');
+  await click('[data-td-filter=waiting]');
+  assert.equal(await count('.td-card'),1);
+  assert(await count(wait));
+  await click(td('reset'));
+  await click(wait);
+  assert(await visible(command('repeat')));
+  await set('#taskDates [name=remind_on]','2099-02-20');
+  await shot('wait');
+  await click(command('saveWait'));
+  await until('Rescheduled',async()=>(await text(wait))?.includes('фев'));
+  assert.deepEqual(state.saves.at(-1),{action:'wait',message_id:state.wait.message_id,remind_on:'2099-02-20',timezone:'Europe/Paris'});
   await shot('list');
   await fit();
   assert.equal(await count('.td-title'),4);
@@ -223,7 +349,62 @@ async function exercise(page,port,width) {
       await until('Return control after resize',async()=>await visible(phoneBack)===(w===width) && await visible(listBack)===(w!==width));
     }
   }
+  const badge='#reader details[open][data-active-mail] > summary .msg-heading [data-planner-wait]';
+  const initialWait=state.wait;
+  if (width===320 || width===768) await page.inspect('document.documentElement.dataset.theme="light"');
+  for (const [status,label,ended_at,reply_id] of [
+    ['waiting','Ожидаю ответа',null,null],
+    ['received','Ответ получен','2024-01-03T10:00:00Z',705],
+    ['closed','Ожидание завершено','2024-01-04T10:00:00Z',null],
+    ['waiting','Ожидаю ответа',null,null],
+  ]) {
+    state.wait={...initialWait,ended_at,reply_id};
+    await page.inspect('document.dispatchEvent(new Event("visibilitychange"))');
+    await until(label,async()=>(await text(badge))===label);
+    assert.equal(await count('#reader [data-planner-wait]'),1);
+    assert(await page.inspect(`(() => {
+      const badge=${el(badge)}, heading=badge.closest('.msg-heading');
+      return badge.dataset.plannerWait==='${status}' && (badge.dataset.mark==='done')===${status==='received'} && badge.title.includes('buyer@example.test')
+        && heading.querySelector('.msg-role') && heading.querySelector('.mark-set')
+        && heading.scrollWidth<=heading.clientWidth+1 && badge.scrollWidth<=badge.clientWidth+1;
+    })()`),'Badge position and size '+width);
+    await shot('badge-'+status);
+    if (!mobile) {
+      await page.inspect(el(badge)+'.focus()');
+      for (const type of ['keyDown','keyUp']) await page.command('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:type==='keyDown'?'\r':''});
+    } else await click(badge);
+    await until('Wait details',async()=>await visible('#plannerDialog[open]') && (await text('#plannerDialog')).includes('buyer@example.test'));
+    assert.equal(await text('#planner-title'),label);
+    await click('#plannerDialog .dialog-close');
+    assert(await visible(badge),'Opening wait details cannot toggle or leave the active letter');
+  }
+  await page.inspect('document.documentElement.dataset.theme="dark"');
   await shot('letter');
+  const bar='#reader details[open][data-active-mail] [data-message-actions]';
+  const tools=bar+' > [data-planner-action=snooze]', mute=bar+' > [data-planner-action=mute]';
+  if (!await visible(tools)) await click(bar+' [data-compose-more]');
+  await until('Letter snooze',()=>visible(tools));
+  const buttonsFit=()=>page.inspect(`(() => {
+    const bar=${el(bar)};
+    const marks=[...bar.querySelectorAll('[data-action=important],[data-action=favorite],[data-mail-follow-up],[data-personal-message],[data-planner-action]')];
+    const rects=marks.map(b=>b.getBoundingClientRect());
+    return rects.length===6 && rects.every(r=>r.width>=30 && Math.abs((r.y+r.height/2)-(rects[0].y+rects[0].height/2))<1) &&
+      bar.scrollWidth<=bar.clientWidth+1 &&
+      [...bar.querySelectorAll('[data-planner-action]')].every(b=>b.title===b.getAttribute('aria-label') &&
+        b.title && !b.innerText.trim() && b.querySelector('svg.icon'));
+  })()`);
+  await until('Planner and marks share one row',buttonsFit);
+  await shot('message-tools');
+  await click(tools);
+  await until('Snooze an exact letter',()=>visible('.planner-modal[open] input[name=until]'));
+  await click('.planner-modal .dialog-close');
+  for (const muted of [true,false]) {
+    await click(mute);
+    await until('Mute button follows message',()=>visible(mute+'[aria-pressed="'+muted+'"]'));
+    assert.equal(await page.inspect(el(mute)+'.title'),muted?'Включить уведомления':'Отключить уведомления');
+    assert.deepEqual(state.saves.at(-1),{action:'mute',target:{archive_id:701},muted});
+    if (muted) await shot('message-muted');
+  }
   const priority='#reader [data-active-mail] [data-action=important]';
   for (const active of [true,false]) {
     if (!await visible(priority)) await click('#reader [data-active-mail] [data-compose-more]');
@@ -261,6 +442,32 @@ async function exercise(page,port,width) {
   await click(td('board'));
   await until('Three columns',async()=>await count('.td-col')===3);
   await shot('board');
+  if (mobile) await click('#flagTasks [data-status=done]');
+  await click(wait);
+  await click(command('endWait'));
+  await until('Finished waiting',async()=>(await text(wait))?.includes('завершено'));
+  assert.deepEqual(state.saves.at(-1),{action:'wait',message_id:state.wait.message_id,end:true});
+  if (mobile) await click('#flagTasks [data-status=todo]');
+  await click(date);
+  assert.equal(await page.inspect(el('#taskDates [name=remind_at]')+'.value'),'2099-02-20T14:35');
+  await click(command('clearReminder'));
+  assert.equal(await page.inspect(el('#taskDates [name=remind_at]')+'.value'),'');
+  await click(command('clearDate'));
+  await until('No badge',async()=>await visible(date)&&!(await text(date)).includes('Сегодня'));
+  assert.deepEqual(state.saves.at(-1),{action:'date',target:{archive_id:700},due_date:null,remind_at:null,timezone});
+  await click(card(live)+' [data-td=deadline]');
+  await set('#taskDates [name=due_date]','2020-03-05');
+  await click(command('saveDate'));
+  await until('Late IMAP task',async()=>(await text(card(live)))?.includes('Просрочено'));
+  assert.deepEqual(state.saves.at(-1).target,{folder:'INBOX',uid_validity:41,uid:103});
+  await click(td('filters'));
+  await set('[data-td-filter=due]','late');
+  assert.equal(await count('.td-card'),1);
+  await set('[data-td-filter=due]','');
+  await click('[data-td-filter=waiting]');
+  assert.equal(await count('.td-card'),0,'Closed waits must be excluded');
+  await click(td('reset'));
+  assert.equal(await count('.td-letter'),0,'Editing dates on board must not open the letter');
   await checkHover();
   const readerState=()=>page.inspect(`JSON.stringify([document.body.dataset.pane,document.querySelector('#reader h1')?.textContent,
     document.querySelector('#reader [data-active-mail] .letter')?.textContent,
@@ -363,6 +570,11 @@ async function exercise(page,port,width) {
   await click(td('board'));
   assert.equal(await count('#flagTasks .td-letter'),0,'Board previews are cleared when switching to list');
   await click(td('list'));
+  if (width>1000) {
+    await until('List retains space below its toolbar with open mail tabs',()=>page.inspect(
+      "document.querySelector('#flagTasks .td-stack').clientHeight>innerHeight/2"));
+    await shot('list-with-tabs');
+  }
   await single(card(live)+' [data-td=letter]',0,'103');
   await until('Live-only target',async()=>(await text('#reader details[open][data-active-mail] .letter'))?.includes('Содержимое 103'));
   if (width<=1000) await click(mobile?phoneBack:'[data-return-tasks]');
@@ -390,6 +602,7 @@ async function exercise(page,port,width) {
   }
   await until('Board restored',async()=>await count('.td-col')===3 && await count('.td-card')===3);
   assert.equal(await count('.td-preview'),0);
+  assert((await text(wait)).includes('завершено'),'A closed wait remains visible after reload');
   assert.equal(await page.inspect(el('[data-sort]')+'.value'),'old');
   assert.equal(await page.inspect('JSON.stringify([localStorage,sessionStorage]).includes("Проверить тираж")'),false);
   if (width===1440) {
@@ -404,7 +617,7 @@ async function exercise(page,port,width) {
   }
   assert.deepEqual(state.unexpected,[]);
   assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
-  console.log('PASS '+width+'px separate list reader, inline board, hover, late response, thread, notes, filters, status, rollback, retry and IMAP');
+  console.log('PASS '+width+'px separate list reader, inline board, hover, deadlines, waiting, late response, thread, notes, filters, status, rollback, retry and IMAP');
 }
 let browser;
 try {

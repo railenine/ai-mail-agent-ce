@@ -77,12 +77,13 @@
     }
     async function load() {
       const stamp=epoch;
+      await host.planner?.refresh();
       const [data]=await Promise.all([host.json(base,{cache:'no-store'}),host.personal.ensure()]);
       if (stamp!==epoch) return [];
       const groups=new Map();
       return data.items.map(({thread_ids,...item})=>{
         const members=data.thread_members?.[item.thread_key]||thread_ids||[];
-        return {...item,thread_count:members.length,...host.personal.taskInfo(item,groups,members)};
+        return {...item,...host.planner?.fields(item),thread_count:members.length,...host.personal.taskInfo(item,groups,members)};
       });
     }
     async function change(item,follow_up) {
@@ -118,6 +119,12 @@
     toList.after(phoneBack);
     const tasks=window.createFlagTasks({
       load,change,count,loadLetter:host.loadLetter,
+      saveDate:(row,changes)=>host.planner.date(row,changes),
+      saveWait:(row,changes)=>host.planner.wait(row.wait,changes),
+      async repeat(row) {
+        if (!await host.repeat(row.wait.message_id)) throw Error('Draft unavailable');
+        close();
+      },
       back(){
         close();
         if (phoneBack.getClientRects().length) toList.click();

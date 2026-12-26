@@ -40,7 +40,8 @@
   }
   toggle.addEventListener('click', () => setSearch(!mast.classList.contains('is-searching')));
   document.addEventListener('keydown', event => {
-    if (event.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+    if (event.isComposing || event.target.closest?.('.compose-card,[contenteditable=true],[role=textbox],textarea') ||
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
     // KeyF produces А on a Russian keyboard. Leave unshifted Find to the browser.
     const findKey = event.code === 'KeyF' || /^f$/i.test(event.key) || (!event.code && /^а$/i.test(event.key));
     if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey &&

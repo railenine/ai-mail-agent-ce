@@ -188,3 +188,39 @@ async def test_change_during_batch_preparation_discards_stale_dispatch(panel, mo
     assert await learning.learn_batch(sessions, provider) == (0, False)
     provider.assert_not_awaited()
     assert learning.learning_status()["successful_requests"] == 0
+
+
+@pytest.mark.asyncio
+async def test_saved_searches_keep_only_owner_criteria(panel, monkeypatch, tmp_path):
+    http, _ = panel
+    path = "settings/saved-searches"
+    response = await http.get(path)
+    assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
+    initial = response.json()
+    assert initial["items"] == []
+    params = dict(q="PRIVATE", scope="folder", filter="unread", source="imap", path="INBOX")
+    item = dict(id="d930ba96-a782-419a-bfe1-09a3e4561253", name="Orders", params=params)
+    update = dict(initial, items=[item])
+    result = await http.put(path, json=update)
+    assert result.status_code == 200 and result.json()["items"] == [item]
+    assert (await http.get(path)).json() == result.json()
+    assert (await http.put(path, json=initial)).status_code == 409
+    for extra in [dict(cursor="not-storable"), dict(limit=5), dict(scope="archive"), dict(q="  "),
+                  dict(q="PRIVATE\n"), dict(results=["mail"]), dict(path=None)]:
+        invalid = dict(result.json(), items=[dict(item, params=params | extra)])
+        error = await http.put(path, json=invalid)
+        assert error.status_code == 422 and "PRIVATE" not in error.text
+    for items in [[item, item], [dict(item, name=" ")]]:
+        assert (await http.put(path, json=dict(result.json(), items=items))).status_code == 422
+    with monkeypatch.context() as context:
+        context.setattr(settings, "imap_user", "other@example.test")
+        assert (await http.get(path)).json()["items"] == []
+        assert (await http.put(path, json=update)).status_code == 409
+    updated = dict(item, params=dict(scope="personal", q="note", filter="all"))
+    edited = await http.put(path, json=dict(result.json(), items=[updated]))
+    assert edited.json()["items"] == [updated]
+    assert (await http.put(path, json=dict(edited.json(), items=[]))).json() == initial
+    damaged = next(tmp_path.glob(".saved-searches-*.json"))
+    damaged.write_bytes(b"malformed")
+    assert (await http.put(path, json=update)).status_code == 503
+    assert damaged.read_bytes() == b"malformed"

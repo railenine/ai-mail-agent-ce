@@ -28,7 +28,7 @@ panel() {
 }
 probe() {
     local actual
-    actual=$(panel "$1" exec -T app python - "$2" "$importance_migration" < "$root/scripts/rehearsal_data.py" | tail -n 1)
+    actual=$(panel "$1" exec -T app python - "$2" "$baseline_revision" < "$root/scripts/rehearsal_data.py" | tail -n 1)
     [[ "$actual" =~ ^[a-f0-9]{64}$ ]]
     if [[ "$2" == seed ]]; then expected=$actual; fi
     [[ "$actual" == "$expected" ]] || { echo "Data fingerprint changed in $2"; exit 1; }
@@ -40,18 +40,33 @@ upgrade() {
     git merge-base --is-ancestor "$baseline" HEAD
     mkdir "$old"
     git archive "$baseline" | tar -xf - -C "$old"
-    # Only the reviewed, additive importance migration has a downgrade test here.
-    local importance_migration=no migration=alembic/versions/b560a3cd12ff_important_messages.py
-    local delta
+    # Match the entire diff, including the status. Never allow edits to old
+    # migrations, unrelated schema changes or a partial chain.
+    local importance=alembic/versions/b560a3cd12ff_important_messages.py
+    local planner=alembic/versions/c719e305f8bd_mail_planner.py
+    local queue=alembic/versions/d47c6849a209_delivery_queue.py
+    local library=alembic/versions/e813ac50fd67_compose_library.py
+    local delta additions baseline_revision=e813ac50fd67
     delta=$(git diff --name-status "$baseline" HEAD -- alembic/ alembic.ini)
+    additions=$(printf 'A\t%s\n' "$planner" "$queue" "$library")
     if [[ -n "$delta" ]]; then
-        [[ "$delta" == $'A\t'"$migration" && "$(git rev-parse "HEAD:$migration")" == 90d781d09c16edd071a79f9667c8c0b786ec42ca ]] || {
+        if [[ "$delta" == "$additions" ]]; then
+            baseline_revision=b560a3cd12ff
+        elif [[ "$delta" == $'A\t'"$importance"$'\n'"$additions" ]]; then
+            baseline_revision=a6c14239e8bd
+        else
             echo 'Unreviewed schema change. Add a dedicated migration rehearsal.'
             exit 1
+        fi
+        [[ "$(git rev-parse "HEAD:$importance")" == 90d781d09c16edd071a79f9667c8c0b786ec42ca &&
+           "$(git rev-parse "HEAD:$planner")" == cda892810d469bd7b305e6b8d93aede53e6d8936 &&
+           "$(git rev-parse "HEAD:$queue")" == 2847331d89cd7e763d7ed8ca313fa843377c3cf0 &&
+           "$(git rev-parse "HEAD:$library")" == defe6e9f9e0e205b4ec74f27012825ee7858966d ]] || {
+            echo 'Migration content differs from the reviewed version.'
+            exit 1
         }
-        importance_migration=yes
     fi
-    echo "Rehearsing update from $(git rev-parse --short "$baseline")"
+    echo "Rehearsing update from $(git rev-parse --short "$baseline") at revision $baseline_revision"
     panel "$old" up -d --wait --build
     probe "$old" seed
     panel "$old" stop app
@@ -62,9 +77,9 @@ upgrade() {
     for phase in upgraded rolled-back; do
         local dir=$root
         if [[ "$phase" == rolled-back ]]; then
-            if [[ "$importance_migration" == yes ]]; then
+            if [[ -n "$delta" ]]; then
                 panel "$root" stop app
-                panel "$root" run --rm --no-deps -T app python -m alembic downgrade a6c14239e8bd
+                panel "$root" run --rm --no-deps -T app python -m alembic downgrade "$baseline_revision"
             fi
             dir=$old
         fi

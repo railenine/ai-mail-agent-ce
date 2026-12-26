@@ -185,3 +185,28 @@ html body #flagTasks .td-card footer { padding:0; border:0; margin-top:4px; gap:
   html body dialog#flagTasks[open] { overflow:auto; }
   #flagTasks .td-results { min-height:210px; }
 }
+
+/* D4 · calendar and waiting conditions apply in both layouts. */
+#flagTasks .td-dates {
+  display:flex; flex-wrap:wrap; gap:4px 8px; margin-block:4px; min-width:0;
+}
+#flagTasks .td-card .td-dates button {
+  max-width:100%; min-width:0; min-height:26px; padding:4px 6px;
+  font-size:.75rem; line-height:1.35; color:var(--accentText); text-align:start;
+  border-color:var(--divider); justify-content:flex-start; flex-wrap:wrap;
+}
+#flagTasks .td-dates button .td-caption { overflow-wrap:anywhere; min-width:0; }
+#flagTasks .td-dates .td-reminder { display:inline-flex; align-items:center; gap:4px; }
+#flagTasks .td-dates svg { width:14px; height:14px; }
+#flagTasks .td-card .td-dates [data-late=true], #taskDates .td-late, #taskDates .td-date-error { color:var(--danger); }
+#flagTasks .td-card .td-dates button:is(:hover:enabled,:focus-visible) { color:var(--text); border-color:currentColor; }
+#flagTasks .td-card footer:has([data-td=deadline]) .td-folder { flex:0 1 auto; max-width:40%; }
+html body #taskDates { --dialog-width:416px; overflow-wrap:anywhere; }
+#taskDates input { min-width:0; inline-size:100%; }
+#taskDates .td-date-error:empty { display:none; }
+#taskDates .button { font:inherit; line-height:1.35; }
+#taskDates .button[data-td=repeat] { width:100%; }
+@media (pointer:coarse), (max-width:700px) {
+  #flagTasks .td-card .td-dates button, html body #taskDates :is(input,.button) { min-height:44px; }
+  html body #taskDates input { font-size:16px; }
+}

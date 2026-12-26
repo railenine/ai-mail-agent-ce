@@ -104,10 +104,27 @@ try {
       await until('Both files uploaded', () => page.inspect("document.querySelectorAll('[data-uploaded-file]').length===2"));
       await click(remove);
       await until('Omitted file removed', async () => !await visible(remove));
+      const waiting = card+' [data-wait-enabled]', person = card+' [data-wait-person]', day = card+' [data-wait-date]';
+      assert(!await visible(person));
+      const saved = () => until('Wait settings saved with draft', () => page.inspect("document.querySelector('.compose-status').textContent.includes('Сохранено')"));
+      await click(waiting);
+      await saved();
+      const choices = () => page.inspect("Array.from(document.querySelector('[data-wait-person]').options,o=>o.value)");
+      assert.deepEqual(await choices(), ['', 'charles@example.test', 'chris@example.test']);
+      await click('[data-compose-send]');
+      await until('Send blocked without selected person', () => page.inspect("document.querySelector('.compose-status').textContent.includes('от кого')"));
+      await set(person, 'chris@example.test');
+      await set(day, '2000-01-01');
+      await saved();
+      await click('[data-compose-send]');
+      await until('Past reminder blocked', () => page.inspect("document.querySelector('.compose-status').textContent.includes('сегодняшнего дня')"));
+      await set(day, '2040-02-29');
+      await saved();
+      const zone = await page.inspect('Intl.DateTimeFormat().resolvedOptions().timeZone');
       for (const w of (mobile ? [320,390] : [768,1440])) {
         await page.command('Emulation.setDeviceMetricsOverride', {width:w, height:850, deviceScaleFactor:1, mobile});
         await page.inspect("document.documentElement.dataset.theme=" + JSON.stringify([390,768].includes(w) ? 'light' : 'dark'));
-        await until('Editor fits ' + w, () => page.inspect("['#newMailDialog','#newMailContent','.compose-card','.compose-format','.compose-card footer'].every(sel=>{const el=document.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1})"));
+        await until('Editor fits ' + w, () => page.inspect("['#newMailDialog','#newMailContent','.compose-card','.compose-wait','.compose-format','.compose-card footer'].every(sel=>{const el=document.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1})"));
         await checkClose(page, '#newMailClose', true);
         if (process.env.MAIL_COMPOSE_SCREENSHOTS) {
           const {writeFile} = await import('node:fs/promises');
@@ -124,6 +141,7 @@ try {
       await click('#mailSettingsClose');
       // Page.navigate resolves before the new document and its mobile toolbar
       // are ready. The static menu summary is also visible before scripts run.
+      if (mobile) await page.command('Emulation.setTimezoneOverride', {timezoneId:zone === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo'});
       const previousLoad = await page.inspect('performance.timeOrigin');
       await page.navigate(url);
       await until('Draft navigation', async () =>
@@ -139,7 +157,15 @@ try {
         await click('.list-menu [data-new-mail-drafts]');
       }
       await click('[data-resume-draft]');
+      await until('Preview saved text', () => page.inspect("document.querySelector('#reader .outgoing-body')?.textContent.includes('Bold order')"));
+      assert(!await visible('#newMailDialog'));
+      await click('#reader [data-edit-draft]');
       await until('Stored file restored', () => visible(card+' [data-uploaded-file]'));
+      assert.equal(await page.inspect("document.querySelector('[data-wait-enabled]').checked"), true);
+      assert.equal(await page.inspect("document.querySelector('[data-wait-person]').value"), 'chris@example.test');
+      assert.equal(await page.inspect("document.querySelector('[data-wait-date]').value"), '2040-02-29');
+      assert.equal(await page.inspect("document.querySelector('.compose-wait small').textContent"), zone);
+      assert.equal(await visible(card+' .compose-wait small'), mobile);
       assert.equal(await page.inspect(`document.querySelector('${editor} b, ${editor} strong')?.textContent`), 'Bold order');
       assert.equal(await page.inspect(`document.querySelector('${editor} i, ${editor} em')?.textContent`), ' italic');
       assert(await page.inspect(`document.querySelector('${editor}').innerText.includes(' plain\\nLine two\\n\\nAfter blank')`));
@@ -147,8 +173,10 @@ try {
       assert.equal(await page.inspect("document.querySelectorAll('[data-uploaded-file]').length"), 1);
       assert(await page.inspect("document.querySelector('#newMailDialog').scrollWidth <= document.querySelector('#newMailDialog').clientWidth + 1"));
       await click('[data-compose-send]');
+      const sentId = await page.inspect("document.querySelector('#newMailContent .compose-card').dataset.draftId");
       await until('Sent receipt', () => page.inspect("document.querySelector('#newMailContent').innerText.includes('Письмо отправлено')"));
       await click('#newMailClose');
+      if (mobile) await until('Return to drafts after sending',()=>visible('.compose-list-launch'));
       await click(await visible('.compose-list-launch') ? '.compose-list-launch' : '.sidebar [data-new-mail]');
       await until('New draft in plain text', () => visible(editor + '[contenteditable="plaintext-only"]'));
       assert(await page.inspect("document.querySelector('#newMailContent .compose-plain').getAttribute('aria-pressed')==='true' && document.querySelector('#newMailContent [data-command=bold]').disabled"));
@@ -166,6 +194,23 @@ try {
       await set(card+' input[id$="-bcc"]', 'private@example.test');
       await click(card+' .compose-subject input');
       await until('Saved preferences per draft', () => page.inspect("document.querySelector('#newMailContent .compose-status').textContent.includes('Сохранено')"));
+      await click(waiting);
+      assert.deepEqual(await choices(), ['', 'private@example.test']);
+      await set(person, 'private@example.test');
+      await click(card+' [aria-label="Убрать private@example.test"]');
+      assert.equal(await page.inspect("document.querySelector('[data-wait-person]').value"), '');
+      await click(waiting);
+      assert(!await visible(person));
+      const sentMessageId = await page.inspect("fetch('/api/workspace/compose/"+sentId+"').then(r=>r.json()).then(r=>r.message_id)");
+      const remind = async () => {
+        const {result,exceptionDetails} = await page.command('Runtime.evaluate', {
+          expression:"mailCompose.remind("+JSON.stringify(sentMessageId)+")",
+          awaitPromise:true, returnByValue:true,
+        });
+        assert(!exceptionDetails);
+        return result.value;
+      };
+      assert.equal(await remind(), false);
       await click('#newMailDiscard');
       await until('Discard confirmation visible', () => visible('.compose-quick-dialog .dialog-close'));
       await checkClose(page, '.compose-quick-dialog .dialog-close');
@@ -176,9 +221,23 @@ try {
       await click('#composeIncludeQuote');
       await set('#composePlainText', 'rich');
       await click('#mailSettingsClose');
+      // Same entry point as the overdue reminder on the board. The mocked
+      // SMTP sink must still see only the two explicit sends across both runs.
+      await page.inspect("document.body.appendChild(document.createElement('dialog')).showModal()");
+      assert.equal(await remind(), true);
+      await page.inspect("document.querySelector('body > dialog:last-child').close()");
+      assert(await page.inspect("document.activeElement.closest('dialog')?.id === 'newMailDialog'"));
+      await until('Reminder ready', () => visible(editor));
+      assert.equal(await page.inspect("document.querySelector('.compose-subject input').value"), 'Re: Shipment '+width);
+      assert.equal(await page.inspect("document.querySelector('.compose-chip').firstChild.textContent"), 'chris@example.test');
+      assert.equal(await page.inspect("document.querySelectorAll('.compose-chip').length"), 1);
+      assert(await page.inspect("document.querySelector('.compose-editor').innerText.includes('Shipment "+width+"')"));
+      assert(await page.inspect("document.querySelector('.compose-editor').innerText.includes('Fixture contact')"));
+      await click('#newMailClose');
+      await until('Reminder saved, never sent', () => page.inspect("!document.querySelector('#newMailDialog').open"));
       assert.equal(page.counts.runtimeExceptions, 0);
       assert.equal(page.counts.blockedHttpDestinations, 0);
-      console.log(width+'px: signature, formatting, preferences, uploads, resume after reload and send.');
+      console.log(width+'px: signature, formatting, preferences, uploads, wait validation, resume, send and unsent reminder.');
     } finally { await page.close(); }
   }
 } finally { await browser.close(); }

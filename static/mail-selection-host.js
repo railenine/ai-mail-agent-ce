@@ -1,7 +1,7 @@
 // Display membership and mutation identity are separate. A selected item keeps
 // its exact archive ID or signed live binding across list refreshes.
 window.connectMailSelection = function(host) {
-  const {json, context, catalog, trashPost, movePost} = host;
+  const {json, context, catalog, movePost} = host;
   const archiveKey = id => 'a:' + id;
   const liveKey = (folder,epoch,uid) => JSON.stringify([folder,epoch,uid]);
   const keys = row => row.archived ? (row.localArchiveIds || []).map(archiveKey)
@@ -65,41 +65,9 @@ window.connectMailSelection = function(host) {
     if (!result || result.status==='unknown') throw uncertain();
     if (result.status!=='moved') throw new Error('Не перемещено');
   }
-  // A retry can only reuse the original token for explicitly failed sides.
-  // Never look up a fresh IMAP copy after an ambiguous acknowledgement.
-  const retries = new WeakMap();
-  async function remove(item,scope) {
-    let target = retries.get(item);
-    if (!target) {
-      const preview = await trashPost('preview',{messages:[item.target]});
-      const p = preview.items[0];
-      if (!p?.token || preview.items.length!==1 || !['archive','imap','both'].includes(scope) ||
-          (scope!=='archive' && preview.imap_available===false)) throw new Error('Источник недоступен');
-      target={token:p.token,archive:!!p.archive && scope!=='imap',imap:!!p.imap && scope!=='archive'};
-      if (scope==='both' && !(target.archive && target.imap)) throw new Error('Не подтверждены обе копии');
-      if (!target.archive && !target.imap) throw new Error('Нет копии в выбранном источнике');
-    }
-    assertCurrent(item);
-    retries.delete(item);
-    let response;
-    try { response=await trashPost('apply',{scope,items:[target]}); }
-    catch { throw uncertain(); }
-    const result=response.results?.find(r=>r.token===target.token);
-    const retry={...target};
-    for (const side of ['archive','imap']) {
-      if (!target[side]) continue;
-      if (result?.[side]==='done') retry[side]=false;
-      else if (result?.[side]!=='failed') throw uncertain();
-    }
-    if (retry.archive || retry.imap) {
-      retries.set(item,retry);
-      throw new Error('Остались неудалённые копии');
-    }
-  }
   async function apply(item,action,value,{includeSent=false}={}) {
     assertCurrent(item);
     if (action==='move') return move(item,value,includeSent);
-    if (action==='delete') return remove(item,value);
     const write = (endpoint,method,body) => json(endpoint,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     if (action==='read') {
       const result = await write('/api/workspace/message-read','POST',item.target);

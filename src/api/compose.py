@@ -5,14 +5,15 @@ import hashlib
 import json
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.utils import make_msgid
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,13 +21,15 @@ from sqlalchemy.orm import load_only, raiseload
 
 from src.api.workspace import MoveRoute
 from src.config import settings
-from src.db import ComposeDraft, Email, get_db
+from src.db import ComposeDraft, Email, ReplyWait, get_db
 from src.mail import compose_service as service
 from src.mail.compose_signature import signed_body
 from src.mail.archive_workspace import workspace_archive
 from src.mail.draft_attachments import check_total_size, clear_uploaded_files
+from src.mail.delivery_queue import GRACE_SECONDS, QUEUED, active_claims, identity, utc
 from src.mail.events import mail_events
 from src.mail.message_marks import owner_key
+from src.mail.wait_reply import prepare_wait, validate_wait
 
 
 def require_owner_session(request: Request):
@@ -67,6 +70,7 @@ class Open(Input):
 
 class NewDraft(Input):
     plain_text: bool = False
+    reminder_for: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
     request_id: str = Field(pattern=r"^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")
 
 
@@ -88,6 +92,18 @@ class Edit(Version):
     body: str = Field(max_length=200000)
     body_html: str | None = Field(default=None, max_length=600000)
     attachment_ids: list[PartId] = Field(default_factory=list, max_length=500)
+    wait_email: Address | None = None
+    wait_date: date | None = None
+    wait_timezone: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("wait_date", mode="before")
+    @classmethod
+    def calendar_day(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError("Укажите дату напоминания.")
+        return date.fromisoformat(value)
 
 
 def conflict():
@@ -95,7 +111,7 @@ def conflict():
 
 
 def expired_claim(row):
-    if row.id in delivery_tasks:
+    if row.id in delivery_tasks or any(key == row.id for key, _ in active_claims):
         return False
     stamp = row.updated_at
     if stamp.tzinfo is None:
@@ -118,6 +134,31 @@ def delivery_state(row):
     return state, error
 
 
+def recipient_issues(row):
+    """Use the same address parser and deduplication order as the MIME envelope."""
+    seen, notes = {}, []
+    for field in ("to", "cc", "bcc"):
+        for index, value in enumerate(getattr(row, field)):
+            try:
+                address = service._address(value).casefold()
+            except service.ComposeError:
+                problem = "invalid"
+            else:
+                if address not in seen:
+                    seen[address] = field
+                    continue
+                problem = "visible" if field == "bcc" and seen[address] != field else "duplicate"
+            notes.append({"field": field, "index": index, "problem": problem})
+    return notes
+
+
+def validate_recipients(row):
+    # A hidden recipient would otherwise survive deduplication as a visible
+    # address. Reject this even if an old browser skips the review screen.
+    if any(issue["problem"] == "visible" for issue in recipient_issues(row)):
+        raise HTTPException(422, "Адрес из скрытой копии виден в другом поле. Уберите повтор перед отправкой.")
+
+
 def present(row):
     state, error = delivery_state(row)
     plain_text = row.source.get("plain_text", False)
@@ -126,9 +167,11 @@ def present(row):
         body_html = row.body_html if row.body_html is not None else service._rich_body(row.body)
     # The canonical source (including its stamp and digest) stays server-side.
     src = {"archive_id": row.source_archive_id} if row.source_archive_id else {"live": True}
-    return dict(id=row.id, version=row.version, status=state, error=error, mode=row.mode,
+    return dict(id=row.id, version=row.version, status=state, error=error, mode=row.mode, **schedule_fields(row),
                 source=None if row.mode == "new" else src,
+                recipient_issues=recipient_issues(row) if state == "draft" else [],
                 to=row.to, cc=row.cc, bcc=row.bcc, subject=row.subject, body=row.body,
+                wait_email=row.wait_email, wait_date=row.wait_date, wait_timezone=row.wait_timezone,
                 body_html=body_html, plain_text=plain_text, include_quote=row.source.get("include_quote", True),
                 attachments=row.attachments, attachment_ids=row.attachment_ids,
                 uploaded_files=[upload.summary() for upload in row.uploads],
@@ -145,7 +188,8 @@ async def owned(db, draft_id, *, status_only=False):
         # A long SMTP/IMAP operation is polled repeatedly. Keep body, HTML,
         # attachment metadata, recipients and the MIME blob out of these reads.
         query = query.options(load_only(ComposeDraft.id, ComposeDraft.version, ComposeDraft.status,
-                                        ComposeDraft.error, ComposeDraft.updated_at, raiseload=True),
+                                        ComposeDraft.error, ComposeDraft.updated_at, ComposeDraft.scheduled_at,
+                                        ComposeDraft.timezone, raiseload=True),
                               raiseload(ComposeDraft.uploads))
     row = await db.scalar(query)
     if row is None:
@@ -271,12 +315,33 @@ async def new_draft(data: NewDraft, db: AsyncSession = Depends(get_db)):
     query = select(ComposeDraft).where(ComposeDraft.id == draft_id, ComposeDraft.owner == owner)
     existing = await db.scalar(query)
     if existing is not None:
+        if existing.source.get("reminder_for") != data.reminder_for:
+            raise conflict()
         return present(existing)
     body = await signed_body(db)
+    source = {"plain_text": True} if data.plain_text else {}
+    to, subject = [], ""
+    if data.reminder_for is not None:
+        # Trust only the owner's SMTP-confirmed wait and its matching receipt.
+        # Neither the displayed thread title nor the original Cc/Bcc list is
+        # part of the reminder. It remains editable, like any new message.
+        original = (await db.execute(
+            select(ReplyWait.message_id, ReplyWait.recipient, ComposeDraft.subject)
+            .join(ComposeDraft, ComposeDraft.message_id == ReplyWait.message_id)
+            .where(ReplyWait.owner == owner, ComposeDraft.owner == owner,
+                   ReplyWait.message_id == data.reminder_for, ReplyWait.ended_at.is_(None))
+        )).one_or_none()
+        if original is None:
+            raise HTTPException(404, detail="Ожидание завершено или недоступно.")
+        source["reminder_for"] = original.message_id
+        to = [original.recipient]
+        topic = original.subject.strip() or "Без темы"
+        subject = "Re: " + re.sub(r"^Re:\s*", "", topic, flags=re.I)[:996]
+        body = f"Добрый день!\n\nВозвращаюсь к письму «{topic}». Подскажите, пожалуйста, есть ли ответ?" + body
     row = ComposeDraft(
-        id=draft_id, owner=owner, mode="new", source={"plain_text": True} if data.plain_text else {}, source_archive_id=None,
+        id=draft_id, owner=owner, mode="new", source=source, source_archive_id=None,
         lookup_key=draft_id, active_key=draft_id, version=1, status="draft",
-        updated_at=datetime.now(UTC), to=[], cc=[], bcc=[], subject="", body=body,
+        updated_at=datetime.now(UTC), to=to, cc=[], bcc=[], subject=subject, body=body,
         body_html=None if data.plain_text else service.text_as_html(body),
         attachments=[], attachment_ids=[], uploads=[],
     )
@@ -288,6 +353,8 @@ async def new_draft(data: NewDraft, db: AsyncSession = Depends(get_db)):
         existing = await db.scalar(query)
         if existing is None:
             raise
+        if existing.source.get("reminder_for") != data.reminder_for:
+            raise conflict()
         return present(existing)
     return present(row)
 
@@ -300,7 +367,7 @@ async def list_new_drafts(offset: Annotated[int, Query(ge=0)] = 0,
     # Fetch only the picker fields, regardless of body or attachment size.
     query = select(ComposeDraft.id, ComposeDraft.mode, ComposeDraft.subject, ComposeDraft.to,
                    ComposeDraft.status, ComposeDraft.error, ComposeDraft.updated_at, ComposeDraft.version).where(
-        ComposeDraft.owner == owner_key(), ComposeDraft.status.not_in(("sent", "unknown_closed")),
+        ComposeDraft.owner == owner_key(), ComposeDraft.status.not_in(("sent", "unknown_closed", *QUEUED)),
     )
     if not all_modes:
         query = query.where(ComposeDraft.mode == "new")
@@ -357,6 +424,128 @@ async def open_draft(data: Open, db: AsyncSession = Depends(get_db)):
     return present(draft)
 
 
+class Schedule(Version):
+    scheduled_at: datetime | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=80)
+    delay_seconds: int = GRACE_SECONDS
+
+    @field_validator("delay_seconds")
+    @classmethod
+    def allowed_delay(cls, value):
+        if value not in (0, 5, 10, 15, 30, 60):
+            raise ValueError("Выберите допустимую задержку отправки.")
+        return value
+
+    @field_validator("scheduled_at", mode="before")
+    @classmethod
+    def absolute_time(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str) or len(value) > 48:
+            raise ValueError("Укажите дату и время отправки.")
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is None:
+                raise ValueError
+            return utc(stamp)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("Проверьте время и часовой пояс.") from exc
+
+
+def schedule_fields(row):
+    if row.scheduled_at is None:
+        return {}
+    return {"scheduled_at": utc(row.scheduled_at), "timezone": row.timezone, "server_now": datetime.now(UTC)}
+
+
+@router.get("/queue")
+async def delivery_queue(db: AsyncSession = Depends(get_db)):
+    # Never fetch bodies, envelope copies or the MIME blob for the outbox.
+    d = ComposeDraft
+    rows = (await db.execute(select(
+        d.id, d.owner, d.mode, d.subject, d.to, d.version, d.status, d.updated_at,
+        d.scheduled_at, d.timezone, d.error,
+    ).where(
+        d.owner == owner_key(), d.scheduled_at.is_not(None),
+        d.status.not_in(("sent", "unknown_closed")), or_(d.status != "draft", d.error.is_not(None)),
+    ).order_by(d.scheduled_at, d.id))).all()
+    items = []
+    for row in rows:
+        status, error = delivery_state(row)
+        items.append(dict(id=row.id, version=row.version, mode=row.mode, subject=row.subject, to=row.to,
+                          status=status, error=error, scheduled_at=utc(row.scheduled_at), timezone=row.timezone,
+                          updated_at=utc(row.updated_at)))
+    return {"items": items, "server_now": datetime.now(UTC)}
+
+
+def _validate_time(row, action, when):
+    try:
+        if action.scheduled_at:
+            if not action.timezone or when <= datetime.now(UTC):
+                raise HTTPException(422, "Выберите время отправки в будущем и часовой пояс.")
+            when.astimezone(ZoneInfo(action.timezone))
+        elif action.timezone:
+            raise HTTPException(422, "Укажите время отправки.")
+        if row.wait_date and row.wait_date < when.astimezone(ZoneInfo(row.wait_timezone or "UTC")).date():
+            raise HTTPException(422, "Напоминание об ответе должно быть не раньше даты отправки.")
+    except (ValueError, ZoneInfoNotFoundError, OverflowError, OSError) as exc:
+        raise HTTPException(422, "Проверьте время отправки и часовой пояс.") from exc
+
+
+def _wake(request):
+    wake = getattr(request.app.state, "delivery_wakeup", None)
+    if wake is not None:
+        wake.set()
+    mail_events.changed()
+
+
+@router.post("/{draft_id}/queue", status_code=202)
+async def enqueue(draft_id: str, action: Schedule, request: Request, db: AsyncSession = Depends(get_db)):
+    row = await owned(db, draft_id)
+    if row.status != "draft" or row.version != action.version:
+        raise conflict()
+    if action.scheduled_at is None and "scheduled_at" in action.model_fields_set:
+        raise HTTPException(422, "Выберите время отправки.")
+    if action.scheduled_at is not None and "delay_seconds" in action.model_fields_set:
+        raise HTTPException(422, "Укажите время отправки или задержку.")
+    try:
+        validate_recipients(row)
+        validate_wait(row)
+        if action.scheduled_at:
+            _validate_time(row, action, action.scheduled_at)
+        # Freeze quoted and forwarded sources while still available. Store
+        # only after the same draft version wins the guarded transition.
+        sender = identity(row)
+        mid = make_msgid(domain=service.sender_address().rsplit("@", 1)[1])
+        raw, _, archive_id = await prepare_delivery(db, row, mid)
+    except service.ComposeError as exc:
+        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+    except service.DeliveryRejected as exc:
+        raise HTTPException(503, "Проверьте настройки SMTP.") from exc
+    when = action.scheduled_at or datetime.now(UTC) + timedelta(seconds=action.delay_seconds)
+    _validate_time(row, action, when)
+    row = await transition(db, row, action.version, "draft", status="scheduled" if action.scheduled_at else "grace",
+                           scheduled_at=when, timezone=action.timezone or "UTC", delivery_identity=sender,
+                           outgoing=raw, source_archive_id=archive_id, message_id=mid, error=None)
+    _wake(request)
+    return present(row)
+
+
+@router.post("/{draft_id}/cancel")
+async def cancel_delivery(draft_id: str, action: Version, request: Request, db: AsyncSession = Depends(get_db)):
+    row = await db.scalar(select(ComposeDraft).where(
+        ComposeDraft.owner == owner_key(), ComposeDraft.id == draft_id,
+    ).with_for_update().options(raiseload(ComposeDraft.uploads)))
+    if not row:
+        raise HTTPException(404, "Письмо не найдено.")
+    if row.status not in QUEUED or row.version != action.version or utc(row.scheduled_at) <= datetime.now(UTC):
+        raise HTTPException(409, "Отмена недоступна. Обновите состояние отправки.")
+    row = await transition(db, row, action.version, row.status, status="draft", error=None,
+                           outgoing=None, message_id=None)
+    _wake(request)
+    return present(row)
+
+
 @router.get("/{draft_id}")
 async def get_draft(draft_id: str, db: AsyncSession = Depends(get_db)):
     return present(await owned(db, draft_id))
@@ -366,10 +555,13 @@ async def get_draft(draft_id: str, db: AsyncSession = Depends(get_db)):
 async def get_delivery_status(draft_id: str, db: AsyncSession = Depends(get_db)):
     row = await owned(db, draft_id, status_only=True)
     status, error = delivery_state(row)
-    return {"id": row.id, "version": row.version, "status": status, "error": error}
+    return {"id": row.id, "version": row.version, "status": status, "error": error, **schedule_fields(row)}
 
 
 async def transition(db, row, version, expected_status, **changes):
+    if (changes.get("status") in {"sent", "unknown_closed"} or
+            changes.get("status", expected_status) == "draft" and changes.get("error") is None):
+        changes.update(scheduled_at=None, timezone=None, delivery_identity=None)
     matched = await db.scalar(update(ComposeDraft).where(
         ComposeDraft.owner == owner_key(), ComposeDraft.id == row.id,
         ComposeDraft.version == version, ComposeDraft.status == expected_status,
@@ -389,7 +581,8 @@ async def save(draft_id: str, edit: Edit, db: AsyncSession = Depends(get_db)):
     row = await owned(db, draft_id)
     if row.status != "draft" or row.version != edit.version:
         raise conflict()
-    if any("\x00" in value for value in (edit.subject, edit.body, *edit.to, *edit.cc, *edit.bcc)):
+    if any("\x00" in value for value in (edit.subject, edit.body, *edit.to, *edit.cc, *edit.bcc,
+                                      edit.wait_email or "", edit.wait_timezone or "")):
         raise HTTPException(422, detail="Недопустимый символ в черновике.")
     selected = list(dict.fromkeys(edit.attachment_ids))
     if not set(selected).issubset(item["id"] for item in row.attachments):
@@ -400,7 +593,9 @@ async def save(draft_id: str, edit: Edit, db: AsyncSession = Depends(get_db)):
                              sum(part["size"] for part in row.attachments if part["id"] in selected))
         except service.ComposeError as exc:
             raise HTTPException(exc.status_code, detail=exc.detail) from exc
-    changes = edit.model_dump(exclude={"version", "attachment_ids", "plain_text"})
+    # Older editors omit all three fields. Only explicit null clears a saved value.
+    omitted = {"wait_email", "wait_date", "wait_timezone"} - edit.model_fields_set
+    changes = edit.model_dump(exclude={"version", "attachment_ids", "plain_text"} | omitted)
     was_plain = row.source.get("plain_text", False)
     plain = was_plain if edit.plain_text is None else edit.plain_text
     if plain != was_plain:
@@ -482,6 +677,7 @@ async def prepare_delivery(db, row, message_id):
 
 
 async def submit_delivery(db, row, message_id, raw, recipients, archive_id, wakeup):
+    wait = await prepare_wait(db, row, message_id)
     row = await transition(db, row, row.version, row.status, status="sending", message_id=message_id,
                            outgoing=raw, source_archive_id=archive_id, error=None)
     claim_version = row.version
@@ -496,6 +692,9 @@ async def submit_delivery(db, row, message_id, raw, recipients, archive_id, wake
         # A stale client, retry or worker restart must never submit it again.
         return present(await transition(db, row, claim_version, "sending", status="unknown",
                                         error="delivery_unknown"))
+    if wait is not None:
+        # The receipt and the wait commit together, before the independent Sent copy.
+        db.add(wait)
     row = await transition(db, row, claim_version, "sending", status="copy_pending")
     return await copy_accepted(db, row, wakeup)
 
@@ -542,6 +741,8 @@ async def send(draft_id: str, action: Version, request: Request, response: Respo
         raise conflict()
     wakeup = getattr(request.app.state, "archive_wakeup", None)
     try:
+        validate_recipients(row)
+        validate_wait(row)
         message_id = make_msgid(domain=service.sender_address().rsplit("@", 1)[1])
         if not background:
             raw, recipients, archive_id = await prepare_delivery(db, row, message_id)
