@@ -1,0 +1,71 @@
+/* Compact, single-target refresh control from the Open Design folder footer. */
+html[data-design="next"] .sidebar .tree-status {
+  min-height: 48px;
+  padding: 6px var(--folder-inset) 8px;
+}
+html[data-design="next"] #refreshCatalog:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  width: 100%;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-radius: var(--r);
+  text-align: start;
+  & .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  & #modeBadge {
+    display: block;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: .75rem;
+    line-height: 1.45;
+    font-weight: 400;
+    color: inherit;
+    white-space: normal;
+    max-inline-size: 16ch;
+    text-wrap: balance;
+  }
+  & #modeBadge::before { content: none; }
+  &:enabled:is(:hover, :focus-visible) { background: var(--hover); color: var(--text); }
+  &:has([data-state="error"]) { color: var(--danger); }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  html[data-design="next"] #refreshCatalog:not([hidden]) { min-height: 44px; }
+}
+
+/* Only docked panels share the subject's horizontal divider. A pathological
+   subject should never consume the entire viewport of a docked panel. */
+/* Match the files toolbar wrap threshold when other panes dock. */
+html[data-design="next"] body[data-notes-side] .reader-title-line { container: file-heading / inline-size; }
+html[data-design="next"] body[data-notes-side] #note-panel[open] > header,
+html[data-design="next"] body[data-files-side] #thread-files[open] > header {
+  flex: none;
+  box-sizing: border-box;
+  min-height: min(var(--mail-subject-height, 56px), max(56px, 30dvh));
+  padding-block: 4px;
+  border-bottom: 1px solid var(--divider);
+}
+
+/* Independent opt-in for Hermes. Remove this last block to restore its
+   previous header. Full-screen chat keeps its own layout and safe areas. */
+html[data-design="next"] body[data-assistant-layout="side"] .reader-title-line { container: file-heading / inline-size; }
+html[data-design="next"] body[data-assistant-layout="side"] #mailAssistant[open] > .assistant-header {
+  box-sizing: border-box;
+  min-height: min(var(--mail-subject-height, 56px), max(56px, 30dvh));
+  padding-block: 4px;
+  border-bottom: 1px solid var(--divider);
+}

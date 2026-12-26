@@ -19,6 +19,14 @@ const css = 'text/css', js = 'text/javascript', svg = 'image/svg+xml';
 const files = new Map([
   ['mail-hermes-design.css', css], ['hermes-core-thinking.svg', svg],
   ['mail-assistant.css', css], ['mail-assistant.js', js], ['mail-chat-layout.js', js],
+  ['mail-outgoing.js', js],
+  ['mail-outgoing.css', css],
+  ['mail-panel-alignment.js', js],
+  ['mail-panel-alignment.css', css],
+  ['mail-commands.js', js],
+  ['mail-commands.css', css],
+  ['mail-saved-search.js', js],
+  ['mail-saved-search.css', css],
   ['mail-compose.js', js], ['mail-composer-design.css', css],
   ['mail-folder-settings.js', js],
   ['mail-filing-filters.js', js],
@@ -631,9 +639,12 @@ try {
       Buffer.from((await page.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
   }
   await click('[data-resume-draft^="reply_all-"]');
+  await click('#reader [data-edit-draft]');
   await until('edit a reply in the drafts window', () => visible('#newMailContent ' + all));
   assert.equal(await evaluate('document.querySelectorAll(' + JSON.stringify(all) + ').length'), 1);
   await click('#newMailClose');
+  await click('[data-server-folder][title="INBOX"]');
+  await click('[data-thread="archive-2"]');
   await until('return inline when minimized', () => visible('.messages ' + all));
   assert(await visible('.messages ' + all + ' .compose-help'));
   await evaluate(q('.reader-order') + '.value="oldest";' + q('.reader-order') + '.dispatchEvent(new Event("change",{bubbles:true}))');

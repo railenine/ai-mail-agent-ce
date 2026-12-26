@@ -270,6 +270,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
     coverage = {}
     accelerated = set()
     indexed_drafts = {}
+    late_imports = set()
     next_uids = {}
     reported = {}
     retried = set()
@@ -340,6 +341,10 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                     if email is None:
                         key = "sha256:" + digest
                         email = await session.scalar(select(Email).where(Email.message_id == key))
+                    if email is not None and not email.raw_archive_path:
+                        # The monitor may have reserved this ID before the
+                        # planner scanned newer IDs. Revisit it after import.
+                        late_imports.add(email.id)
                     if email is None:
                         email = Email(message_id=new_key,
                             sender=header.sender.replace("\x00", "")[:255], subject=header.subject.replace("\x00", "")[:500],
@@ -522,6 +527,17 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                 if getattr(client, "archive_selection_changed", False) or FolderCoverage.from_headers(validity, headers) != seen:
                     return False
         return True
+
+    # Run even on idle scans so a backlog larger than one batch and
+    # temporary failures recover without requiring an open browser.
+    try:
+        from src.mail.wait_reply import reconcile_waits
+
+        await reconcile_waits(session, late_imports=late_imports, storage_path=storage_path)
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        logger.warning("Reply wait reconciliation deferred (%s)", type(exc).__name__)
 
     retry = False
     if not errors and complete == len(paths):

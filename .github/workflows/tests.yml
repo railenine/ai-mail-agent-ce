@@ -90,6 +90,14 @@ jobs:
         run: node scripts/smoke_workspace_thread_drag.mjs /usr/bin/google-chrome
       - name: Verify new mail, archive contacts and uploaded files on desktop and mobile
         run: python scripts/smoke_new_mail.py /usr/bin/google-chrome
+      - name: Verify scheduled delivery, immediate send, cancellation and reload on desktop and mobile
+        run: python scripts/smoke_queue.py /usr/bin/google-chrome
+      - name: Verify templates, signatures, rewrite and preflight on desktop and mobile
+        run: python scripts/smoke_editor.py /usr/bin/google-chrome
+      - name: Verify saved searches, quick preview and message commands
+        run: |
+          node scripts/smoke_saved_search.mjs /usr/bin/google-chrome
+          node scripts/smoke_mail_commands.mjs /usr/bin/google-chrome
       - name: Verify panel packaging
         run: |
           docker build -q --iidfile "$RUNNER_TEMP/panel-image" .

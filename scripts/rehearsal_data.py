@@ -13,11 +13,16 @@ from sqlalchemy import select, text
 
 from src.config import settings
 from src.db import AsyncSessionLocal, ArchivedFolderMembership, ComposeDraft, Email, Thread, engine
+from src.db.compose_signature import ComposeSignature
 from src.db.draft_attachments import ComposeDraftFile
 
 COUNT = 120
 ROOT = Path("/app/mail-storage/rehearsal")
 ATTACHMENT = bytes(range(256)) * 16
+PRE_IMPORTANCE = "a6c14239e8bd"
+IMPORTANCE = "b560a3cd12ff"
+CURRENT = "e813ac50fd67"
+DRAFT_FIELDS = ("wait_email", "wait_date", "wait_timezone", "scheduled_at", "timezone", "delivery_identity")
 
 
 def eml(i):
@@ -30,7 +35,7 @@ def eml(i):
     return msg
 
 
-async def seed(db):
+async def seed(db, baseline):
     assert not await db.scalar(select(Email.id).limit(1))
     ROOT.mkdir()
     for i in range(COUNT):
@@ -58,10 +63,65 @@ async def seed(db):
                                 updated_at=datetime.now(timezone.utc),
                                 uploads=[ComposeDraftFile(id="file", position=0, name="demo.bin",
                                                           size=len(ATTACHMENT), payload=ATTACHMENT)]))
+    db.add(ComposeSignature(owner="fixture", text="Тестовая подпись", enabled=True, version=2))
+    if baseline != PRE_IMPORTANCE:
+        await db.execute(text("UPDATE emails SET is_important=true WHERE id=1"))
     await db.commit()
 
 
-async def probe(action):
+async def check_schema(db, revision):
+    important = revision != PRE_IMPORTANCE
+    planned = revision == CURRENT
+    for table in ("emails", "live_mail_marks"):
+        present = await db.scalar(text(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
+            f"AND table_name='{table}' AND column_name='is_important'"))
+        assert present == int(important), table
+    assert await db.scalar(text("SELECT to_regclass('public.ix_emails_important') IS NOT NULL")) == important
+    for name in ("mail_plans", "reply_waits", "compose_libraries", "ix_mail_plans_email_id",
+                 "ix_reply_waits_owner", "ix_reply_waits_email_id", "ix_compose_queue"):
+        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == planned, name
+    fields = set(await db.scalars(text(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema='public' AND table_name='compose_drafts'")))
+    assert fields.intersection(DRAFT_FIELDS) == (set(DRAFT_FIELDS) if planned else set())
+
+
+async def exercise_upgrade(db):
+    # These imports must stay local: the same probe runs in the previous release.
+    from src.db import ComposeLibrary, MailPlan, ReplyWait
+
+    draft = await db.get(ComposeDraft, "test-draft")
+    assert draft.status == "draft" and all(getattr(draft, field) is None for field in DRAFT_FIELDS)
+    when = datetime(2040, 1, 1, tzinfo=timezone.utc)
+    # Exercise all new columns without enqueuing a send or changing old fields.
+    draft.wait_email = "reader@example.test"
+    draft.wait_date = when.date()
+    draft.wait_timezone = draft.timezone = "UTC"
+    draft.scheduled_at = when
+    draft.delivery_identity = "fixture"
+    db.add(MailPlan(owner="fixture", key="test", email_id=1, due_date=when.date(),
+                    remind_at=when, timezone="UTC", muted=False, quiet_thread=False))
+    db.add(ReplyWait(owner="fixture", message_id="<wait@example.test>", email_id=1,
+                     recipient=draft.wait_email, remind_on=when.date(), timezone="UTC",
+                     created_at=datetime.now(timezone.utc), cursor=COUNT))
+    templates = [{"name": "Test", "text": "Test message"}]
+    signatures = [{"name": "Test", "text": "Test signature"}]
+    db.add(ComposeLibrary(owner="fixture", templates=templates, signatures=signatures, version=1))
+    await db.commit()
+    db.expire_all()
+    draft = await db.get(ComposeDraft, "test-draft")
+    assert tuple(getattr(draft, field) for field in DRAFT_FIELDS) == (
+        "reader@example.test", when.date(), "UTC", when, "UTC", "fixture")
+    assert (await db.get(MailPlan, ("fixture", "test"))).remind_at == when
+    assert (await db.get(ReplyWait, "<wait@example.test>")).recipient == draft.wait_email
+    library = await db.get(ComposeLibrary, "fixture")
+    assert (library.templates, library.signatures) == (templates, signatures)
+
+
+async def probe(action, baseline):
+    assert action in ("seed", "upgraded", "rolled-back", "restored")
+    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, CURRENT)
     assert settings.database_use_postgres and settings.postgres_host == "db"
     assert settings.postgres_db == "fixture" and not settings.imap_enabled
     assert settings.mail_storage_path in ("./mail-storage", "/app/mail-storage")
@@ -85,23 +145,22 @@ async def probe(action):
         assert health.get("version", app.version) == app.version
         assert not health["monitor_running"] and not health["imap_connected"]
         async with AsyncSessionLocal() as db:
+            revision = (await db.scalars(text("SELECT version_num FROM alembic_version"))).one()
+            assert revision == (CURRENT if action == "upgraded" else baseline)
+            await check_schema(db, revision)
             if action == "seed":
-                await seed(db)
+                await seed(db, baseline)
             counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144,
-                          compose_drafts=1, compose_draft_files=1)
-            revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
-            migrated = action == "upgraded" and sys.argv[2] == "yes"
-            if sys.argv[2] == "yes":
-                assert revision == ("b560a3cd12ff" if migrated else "a6c14239e8bd")
-                for table in ("emails", "live_mail_marks"):
-                    present = await db.scalar(text(
-                        "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
-                        f"AND table_name='{table}' AND column_name='is_important'"))
-                    assert present == int(migrated)
-                assert await db.scalar(text("SELECT to_regclass('public.ix_emails_important') IS NOT NULL")) == migrated
+                          compose_drafts=1, compose_draft_files=1, compose_signatures=1)
+            # Compare every original field, excluding only columns added during this upgrade.
+            added = {}
+            if revision != baseline:
+                added["compose_drafts"] = DRAFT_FIELDS
+                if baseline == PRE_IMPORTANCE:
+                    added["emails"] = ("is_important",)
             fingerprint = sha256()
             for table, count in counts.items():
-                projection = "(to_jsonb(t) - 'is_important')" if migrated and table == "emails" else "to_jsonb(t)"
+                projection = "(to_jsonb(t)" + "".join(f" - '{key}'" for key in added.get(table, ())) + ")"
                 rows = (await db.scalars(text(
                     f"SELECT {projection}::text AS line FROM {table} AS t ORDER BY line"))).all()
                 assert len(rows) == count, table
@@ -112,11 +171,14 @@ async def probe(action):
                 data = (ROOT / f"{i}.eml").read_bytes()
                 assert data == eml(i).as_bytes(policy=SMTP)
                 fingerprint.update(data)
-            if migrated:
+            if "emails" in added:
                 assert await db.scalar(text("SELECT count(*) FROM emails WHERE is_important IS FALSE")) == COUNT
                 await db.execute(text("UPDATE emails SET is_important=true WHERE id=1"))
                 await db.commit()
+            if revision != PRE_IMPORTANCE:
                 assert await db.scalar(text("SELECT is_important FROM emails WHERE id=1"))
+            if added:
+                await exercise_upgrade(db)
         assert panel.get("/api/emails/").json()["total"] == 115
         assert panel.get("/api/emails/1").json()["is_favorite"]
         assert panel.get("/api/emails/120").status_code == 404
@@ -129,4 +191,4 @@ async def probe(action):
     await engine.dispose()
 
 
-asyncio.run(probe(sys.argv[1]))
+asyncio.run(probe(sys.argv[1], sys.argv[2]))

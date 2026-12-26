@@ -60,7 +60,7 @@ def read_owner_work_profile(*, strict=False) -> dict:
         return {}
 
 
-def read_private(path: Path) -> bytes:
+def read_private(path: Path, *, max_bytes: int = MAX_BYTES) -> bytes:
     if path.is_symlink():
         raise ValueError("Unsafe settings file")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -69,7 +69,7 @@ def read_private(path: Path) -> bytes:
         if not stat.S_ISREG(info.st_mode) or (os.name == "posix" and
                 (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077)):
             raise ValueError("Unsafe profile file")
-        return stream.read(MAX_BYTES + 1)
+        return stream.read(max_bytes + 1)
 
 
 def save_owner_work_profile(raw: bytes) -> None:

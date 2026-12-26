@@ -1,0 +1,88 @@
+/* D5 editor actions share the existing compose and delivery controls. */
+html[data-design="next"] .compose-card .et-tools {
+  display:flex;
+  gap:4px;
+  flex-wrap:wrap;
+  padding:0 0 6px;
+  & button {
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+    color:var(--accentText);
+    font-size:var(--meta);
+    min-height:28px;
+    padding:3px 7px;
+  }
+  & img { width:16px; height:16px; }
+}
+html[data-design="next"] dialog#editorToolsDialog {
+  width:min(480px, 94vw);
+  max-height:90dvh;
+  &:has(.et-compare) { width:min(790px,94vw); }
+  & .form { min-height:0; max-height:88dvh; }
+  & .et-content, & label, & .et-content section {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:7px;
+    min-width:0;
+    align-content:start;
+  }
+  & .et-content { gap:14px; overflow-wrap:anywhere; }
+  & label, & small, & h3 { font-size:var(--meta); color:var(--muted); line-height:1.45; }
+  & :is(h3,p) { margin:0; }
+  & :is(input,textarea,select) { width:100%; min-width:0; box-sizing:border-box; font-size:var(--ui); }
+  & textarea { min-height:145px; line-height:1.5; resize:vertical; }
+  & .et-preview {
+    color:var(--text,var(--ink));
+    background:var(--hover);
+    border-radius:var(--r);
+    padding:12px;
+    white-space:pre-wrap;
+    line-height:1.5;
+    max-height:32dvh;
+    overflow:auto;
+  }
+  & .et-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  & .et-actions .button, & [data-editor-action=default] {
+    color:var(--accentText);
+    font-size:var(--meta);
+    justify-self:start;
+  }
+  & .et-actions [data-editor-action=remove] { margin-left:auto; color:var(--danger); }
+  & .et-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  & .et-compare :is(textarea,.et-preview) { height:clamp(150px,25vh,245px); box-sizing:border-box; }
+  & footer { display:flex; flex-wrap:wrap; }
+  & footer:has(.et-error:only-child:empty) { display:none; }
+  & .et-error:not(:empty) { order:-1; flex:1 0 100%; color:var(--warning); overflow-wrap:anywhere; max-height:16dvh; overflow:auto; }
+  & :is(.et-error,.et-diff,small):empty, & [hidden] { display:none; }
+  & .et-diff { font-size:var(--meta); line-height:1.6; overflow:auto; max-height:14dvh; }
+  & del { color:var(--danger); }
+  & ins { color:var(--accentText); }
+  & .et-progress { color:var(--accentText); font-size:var(--meta); }
+  & .et-progress::before { content:''; display:inline-block; width:17px; height:17px; margin-right:5px;
+    background:url(hermes-core-thinking.svg) center/contain no-repeat; vertical-align:middle; }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  #editorToolsDialog .et-progress {
+    background:linear-gradient(100deg,var(--muted) 42%,var(--accentText) 50%,var(--muted) 58%) 0/250% 100%;
+    background-clip:text;
+    -webkit-text-fill-color:transparent;
+    animation:hermes-wave 2.1s linear infinite;
+  }
+}
+@media (max-width:700px) {
+  html[data-design="next"] body dialog#editorToolsDialog[open] {
+    inset:auto 0 0;
+    margin:0;
+    height:auto;
+    width:100%;
+    max-width:100%;
+    border-radius:16px 16px 0 0;
+    & .et-compare { grid-template-columns:minmax(0,1fr); }
+    & .et-compare .et-preview { height:auto; max-height:16dvh; }
+    & .et-compare textarea { height:18dvh; min-height:106px; }
+    & footer { display:flex; flex-wrap:wrap; }
+    & footer .button { flex:1 1 auto; }
+  }
+  html[data-design="next"] .compose-card .et-tools button { min-height:36px; padding-inline:5px; }
+}

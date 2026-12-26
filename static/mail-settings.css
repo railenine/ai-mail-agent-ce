@@ -92,6 +92,7 @@
 }
 .settings-row { font-weight: 600; }
 .settings-row > span { min-width: 0; }
+#composeSendDelay { flex: none; }
 .settings-help, .settings-status, #mailSettingsDialog [data-server-info], #filingStatus {
   display: block;
   margin: 4px 0 0;

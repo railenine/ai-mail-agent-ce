@@ -258,6 +258,15 @@ window.setupMailSelection = function setupMailSelection(host) {
   async function apply(items,action,value,options) {
     if (!valid() || locked() || !items.length) return;
     if (dialog.open) dialog.close();
+    if (action === 'delete') {
+      if (host.deleteMessages(items, value)) {
+        marked.clear();
+        anchor = retry = null;
+        status.hidden = true;
+        paint();
+      }
+      return;
+    }
     const stamp = epoch;
     busy = true;
     retry = null;
@@ -290,7 +299,7 @@ window.setupMailSelection = function setupMailSelection(host) {
       catch { warning = ' Обновите список для сверки.'; }
     } finally { busy = false; paintBar(); }
     const done = {read:'Отмечено прочитанными',important:'Отметка «Важно» обновлена',star:'Избранное обновлено',
-      flag:'Флаг обновлён',move:'Перемещено',delete:'Перемещено в корзину'};
+      flag:'Флаг обновлён',move:'Перемещено'};
     const message = (success === items.length ? done[action]+' · '+success :
       done[action]+' · '+success+' из '+items.length) +
       (unknown ? ' Проверьте результат вручную · '+unknown : '') + warning;

@@ -92,16 +92,101 @@ html[data-design="next"] :is(dialog, .menu-surface) {
   box-shadow: var(--shadow);
   border-radius: 10px;
 }
-html[data-design="next"] .notification-card {
-  background: var(--elevated);
-  color: var(--text);
-  box-shadow: var(--shadow);
-  border-radius: 10px;
+/* Mail feedback. Short notices and live send receipts share the same card.
+   A send receipt owns its countdown and Undo, never the transient toast timer. */
+html[data-design="next"] {
+  /* Keep the actions in the Hermes panel reachable while a notice is visible. */
+  & body[data-assistant-layout="side"] .notifications {
+    --notice-right: calc(var(--assistant-width, 380px) + var(--notice-gap));
+  }
+  & .notifications {
+    width: min(390px, calc(100% - var(--notice-left) - var(--notice-right)));
+    gap: 8px;
+  }
+  & :is(.notifications,.dl-delivery) {
+    filter: drop-shadow(0 3px 8px rgb(0 0 0 / 14%));
+  }
+  & .notification-stack {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: end;
+    border-radius: 0;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  & .notification-card {
+    --notice-accent: var(--accentText);
+    grid-template-columns: 30px minmax(0,1fr) auto;
+    align-items: start;
+    gap: 6px 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 11px 10px 11px 12px;
+    background: var(--elevated);
+    color: var(--text);
+    box-shadow: none;
+    border: 1px solid var(--divider);
+    border-radius: 9px;
+    font: 400 var(--ui)/1.4 "Segoe UI", system-ui, sans-serif;
+    &[data-type="success"] { --notice-accent: var(--success); }
+    &[data-type="warning"] { --notice-accent: var(--warning); }
+    &[data-type="error"] { --notice-accent: var(--danger); }
+    & .notification-icon {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      margin-top: 2px;
+      border-radius: 8px;
+      color: var(--notice-accent);
+      background: color-mix(in srgb, currentColor 11%, transparent);
+    }
+    & .notification-content { min-width: 0; margin: 0; }
+    & .notification-title {
+      font-size: .8125rem;
+      line-height: 1.35;
+      font-weight: 650;
+      color: var(--notice-accent);
+    }
+    & .notification-text { margin-top: 2px; color: var(--text); }
+    & .notification-dismiss { margin: -4px -4px 0 0; }
+    & .move-result-details {
+      color: var(--muted);
+      font-size: .8125rem;
+      padding-right: 4px;
+    }
+    & .move-result-details summary { color: var(--accentText); padding-block: 4px; }
+    & :is([data-trash-retry], [id=retryMoveReads], [data-delivery=undo]) {
+      grid-column: 2 / -1;
+      justify-self: start;
+      min-height: 30px;
+      padding: 4px 10px;
+      white-space: normal;
+      text-align: start;
+      background: var(--selected);
+      border: 1px solid transparent;
+      color: var(--accentText);
+      font-size: .8125rem;
+      font-weight: 600;
+    }
+    & .button:enabled:hover { border-color: var(--accentText); }
+    & button[data-delivery=undo] { grid-column: 3; align-self: center; }
+  }
+  & .dl-delivery { box-shadow: none; }
+  & .dl-delivery .notification-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+  }
+  & .dl-delivery .notification-text { color: var(--muted); font-size: .8125rem; }
+  @media (max-width: 700px), (pointer: coarse) {
+    & .notification-card :is([data-trash-retry], #retryMoveReads, [data-delivery=undo], .move-result-details summary) {
+      min-height: 44px;
+    }
+    & .notification-card .notification-dismiss { margin: -6px -6px 0 0; }
+    & .notification-card .move-result-details summary { padding-block: 12px; }
+  }
 }
-html[data-design="next"] .notification-card[data-type="info"] { --notice-accent: var(--accentText); }
-html[data-design="next"] .notification-card[data-type="success"] { --notice-accent: var(--success); }
-html[data-design="next"] .notification-card[data-type="warning"] { --notice-accent: var(--warning); }
-html[data-design="next"] .notification-card[data-type="error"] { --notice-accent: var(--danger); }
 html[data-design="next"] .mail-flag-state[data-follow-up="todo"] { --flag-color: var(--taskTodo); }
 html[data-design="next"] .mail-flag-state[data-follow-up="in_progress"] { --flag-color: var(--taskDoing); }
 html[data-design="next"] .mail-flag-state[data-follow-up="done"] { --flag-color: var(--taskDone); }

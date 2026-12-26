@@ -1,0 +1,45 @@
+/* Scheduled delivery, cancellation and send review. */
+[data-delivery="queue"] .counter.dl-warning { color: var(--warning, var(--brand)); }
+#mailDeliveryOpen .counter { margin-left: auto; }
+#deliveryDialog {
+  & .dl-content, & label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+  & .dl-content { gap: 16px; overflow-wrap: anywhere; }
+  & .dl-content :is(h3, p) { margin: 0; }
+  & h3 { font-size: var(--ui); font-weight: 650; }
+  & label { color: var(--muted); }
+  & .dl-content :is(input, select) { box-sizing: border-box; width: 100%; }
+  & .dl-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  & .dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  & .dl-content:has(~ footer[hidden]) { padding-bottom: 16px; }
+  & .dl-warning:not(:empty) { color: var(--warning); }
+}
+.dl-delivery {
+  position: fixed;
+  z-index: 45;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  right: 12px;
+  width: min(390px, calc(100vw - 24px));
+  max-height: 35dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  & .notification-card + .notification-card { margin-block-start: 8px; }
+  & .notification-content { min-width: 0; }
+  & [data-delivery=undo] { align-self: center; }
+}
+@media (max-width: 700px) {
+  html[data-design="next"] body dialog#deliveryDialog[open] {
+    inset: auto 0 0;
+    margin: 0;
+    height: auto;
+    max-height: 90dvh;
+    width: 100%;
+    border-radius: 16px 16px 0 0;
+  }
+  html[data-design="next"] body #deliveryDialog .form { min-height: 0; }
+  #deliveryDialog .dl-pair { grid-template-columns: minmax(0, 1fr); }
+  #deliveryDialog footer .button { flex: 1 1 100%; }
+  .dl-delivery { left: 12px; max-width: none; }
+  .dl-delivery button { min-height: 44px; }
+}

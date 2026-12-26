@@ -35,11 +35,11 @@
 :root[data-theme="light"] .mail-flag-state[data-follow-up="in_progress"] { --flag-color: #165c93; }
 :root[data-theme="light"] .mail-flag-state[data-follow-up="done"] { --flag-color: #316844; }
 
-:root[data-theme="light"] .notification-card { --notice-accent: var(--muted); background: var(--panel); }
-:root[data-theme="light"] .notification-card[data-type="info"] { --notice-accent: var(--brand); }
-:root[data-theme="light"] .notification-card[data-type="warning"] { --notice-accent: #755018; }
-:root[data-theme="light"] .notification-card[data-type="error"] { --notice-accent: #9e2934; }
-:root[data-theme="light"] .notification-dismiss:hover { background: var(--surface-hover); }
+:root[data-theme="light"]:not([data-design="next"]) .notification-card { --notice-accent: var(--muted); background: var(--panel); }
+:root[data-theme="light"]:not([data-design="next"]) .notification-card[data-type="info"] { --notice-accent: var(--brand); }
+:root[data-theme="light"]:not([data-design="next"]) .notification-card[data-type="warning"] { --notice-accent: #755018; }
+:root[data-theme="light"]:not([data-design="next"]) .notification-card[data-type="error"] { --notice-accent: #9e2934; }
+:root[data-theme="light"]:not([data-design="next"]) .notification-dismiss:hover { background: var(--surface-hover); }
 
 :root[data-theme="light"] .letter { color: var(--ink); }
 /* Normalize the sender's inline colors on the sanitized preview, including nested tables. */

@@ -218,7 +218,6 @@
   #messageTrashForm .check span { display: grid; gap: 2px; }
   #messageTrashForm small { color: var(--muted); }
   #messageTrashStatus { white-space: pre-line; }
-  #messageTrashProblems { margin: 0; padding-left: 1.3em; font-size: .88em; max-height: 18dvh; overflow-y: auto; overflow-wrap: anywhere; }
   .notifications {
     --notice-gap: clamp(8px, 2vw, 16px);
     --notice-right: max(var(--notice-gap), env(safe-area-inset-right));
@@ -340,21 +339,28 @@
 </style>
 <link rel="stylesheet" href="/static/mail-reader-loading.css?v=history-3">
 <link rel="stylesheet" href="/static/mail-reading.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-theme.css?v=1">
+<link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-assistant.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-settings.css?v=a2-smart-1">
-<link rel="stylesheet" href="/static/mail-redesign.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-composer-design.css?v=a2-editor-1">
+<link rel="stylesheet" href="/static/mail-settings.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-redesign.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-composer-design.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-delivery.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-editor-tools.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-hermes-design.css?v=catalog-hermes-1">
 <link rel="stylesheet" href="/static/mail-tabs.css?v=a3-tabs-1">
 <link rel="stylesheet" href="/static/mail-fragment.css?v=ce-040">
 <link rel="stylesheet" href="/static/mail-notes.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-personal.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-flag-tasks.css?v=inline-task-1">
+<link rel="stylesheet" href="/static/mail-planner.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-flag-tasks.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-selection.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-selection-host.css?v=a6-1">
 <link rel="stylesheet" href="/static/mail-thread-files.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-flag-shell.css?v=a6-layout-1">
+<link rel="stylesheet" href="/static/mail-flag-shell.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-outgoing.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-panel-alignment.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-commands.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-saved-search.css?v=ce-050">
 </head>
 <body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
@@ -368,6 +374,7 @@
   <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3 11V5h6l2 2h10v12h-8M2 16h9m-3-3 3 3-3 3"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="m3 11 18-7-7 17-3-7-8-3zM11 14l10-10"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 8v12h16V8M3 4h18v4H3zM9 12h6"/></symbol>
+  <symbol id="i-outgoing" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
   <symbol id="i-draft" viewBox="0 0 24 24"><path d="M13 3H5v18h14v-8M13 3v5h5m-5-5 5 5m-8 9 1-4 7-7 3 3-7 7-4 1z"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
@@ -412,6 +419,7 @@
     <select id="searchScope" aria-label="Где искать"><option value="folder">Текущая папка</option><option value="archive">Весь архив</option><option value="imap">Сервер (IMAP)</option></select>
     <kbd aria-hidden="true">Ctrl+Shift+F</kbd>
   </div>
+  <button class="mast-icon" type="button" id="mailCommandsOpen" aria-label="Панель команд · Ctrl+K" aria-keyshortcuts="Control+k" aria-haspopup="dialog" title="Панель команд · Ctrl+K" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.5M10 9h.5M14 9h.5M18 9h.1M6 12h.5M10 12h.5M14 12h.5M18 12h.1M8 15h8"/></svg></button>
   <button class="mast-icon" type="button" id="mailboxHermes" aria-label="Чат Hermes по почте" aria-haspopup="dialog" aria-controls="mailAssistant" aria-expanded="false" title="Спросить Hermes по почте" hidden><img src="/static/ai-mark.svg" width="22" height="22" alt=""></button>
   <button class="mast-icon" type="button" id="mailSettingsButton" aria-label="Настройки" title="Настройки" aria-haspopup="dialog" aria-controls="mailSettingsDialog"><span data-icon="settings"></span></button>
   <!-- session-controls -->
@@ -429,7 +437,6 @@
     <div class="tree-scroll">
     <div class="compose-launchers" data-new-mail-controls hidden>
       <button type="button" class="button primary" data-new-mail><span data-icon="pencil"></span>Написать письмо</button>
-      <button type="button" class="tab" data-new-mail-drafts><span data-icon="draft"></span>Черновики</button>
     </div>
     <button id="flagTasksOpen" type="button" class="folder" aria-pressed="false" aria-controls="flagTasks" hidden>
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l2 2 3-4 M11 5h10 M3 12l2 2 3-4 M11 12h10 M4 19h3 M11 19h10"/></svg>
@@ -447,9 +454,10 @@
       <ul class="server-folder-list" id="agentFolderList" aria-label="Папки по фильтру"></ul>
       <small class="catalog-note" id="agentNote" role="status"></small>
     </details>
+    <section id="savedSearchTree" hidden></section>
     </div>
     <div class="tree-status"><span class="archive-status" id="modeBadge" role="status">Проверяем архив…</span>
-      <button class="mast-icon" id="refreshCatalog" type="button" aria-label="Обновить папки" title="Обновить папки" hidden><span data-icon="refresh"></span></button>
+      <button type="button" id="refreshCatalog" aria-label="Обновить папки" aria-describedby="modeBadge" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6 M20 11a8 8 0 1 0-1 6"/></svg></button>
     </div>
   </aside>
   <div class="column-divider" id="treeDivider" role="separator" aria-controls="folders" aria-label="Ширина столбца папок" aria-orientation="vertical" tabindex="0"></div>
@@ -463,7 +471,7 @@
         <details class="panel-menu list-menu">
           <summary class="mast-icon" aria-label="Параметры списка" title="Параметры списка"><span data-icon="more"></span></summary>
           <div class="menu-surface">
-            <button type="button" class="tab" data-new-mail-drafts data-new-mail-controls hidden><span data-icon="draft"></span>Черновики</button>
+            <button type="button" class="tab" data-new-mail-drafts data-new-mail-controls hidden><span data-icon="draft"></span>Черновики архива</button>
             <div class="tabs" aria-label="Фильтр списка">
               <button type="button" class="tab" id="listShowFilters" aria-controls="listFilters" aria-expanded="false"><span data-icon="filter"></span>Показывать</button>
               <div id="listFilters" role="group" aria-label="Показывать">
@@ -483,6 +491,7 @@
           </div>
         </details>
       </div>
+      <div id="savedSearchTools" hidden></div>
       <div class="trash-selection-actions">
           <strong id="trashSelectedCount" role="status" hidden></strong>
           <button type="button" class="button" id="trashClearSelected" hidden>Снять выбор</button>
@@ -627,6 +636,8 @@
       <dl class="settings-keys">
         <div><dt>Поиск писем</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd></div>
         <div><dt>Запустить поиск</dt><dd><kbd>Enter</kbd></dd></div>
+        <div><dt>Панель команд</dt><dd><kbd>Ctrl</kbd> + <kbd>K</kbd></dd></div>
+        <div><dt>Быстрый просмотр строки без отметки прочтения</dt><dd><kbd>Пробел</kbd></dd></div>
         <div><dt>Закрыть окно или выйти из поиска</dt><dd><kbd>Esc</kbd></dd></div>
         <div><dt>Выбрать адрес из подсказок</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd></dd></div>
         <div><dt>Запросить удаление открытого письма</dt><dd><kbd>Delete</kbd></dd></div>
@@ -641,11 +652,13 @@
     </section>
   </div>
 </dialog>
+<div id="draftDock" aria-label="Свёрнутые письма" role="region" hidden></div>
 <dialog id="newMailDialog" class="new-mail-dialog" aria-labelledby="newMailTitle">
   <header class="new-mail-header">
     <h2 id="newMailTitle">Новое письмо</h2>
     <button class="button compose-discard" type="button" id="newMailDiscard" aria-label="Удалить черновик" title="Удалить черновик" hidden><span data-icon="trash"></span></button>
-    <button class="close" type="button" id="newMailClose" aria-label="Свернуть письмо" title="Свернуть письмо"></button>
+    <button class="mast-icon" type="button" id="newMailMinimize" aria-label="Свернуть письмо" title="Свернуть письмо" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14"/></svg></button>
+    <button class="close" type="button" id="newMailClose" aria-label="Закрыть окно" title="Закрыть окно"></button>
   </header>
   <div id="newMailContent"></div>
 </dialog>
@@ -741,7 +754,6 @@
       <label class="check" hidden><input type="radio" name="trash-scope" value="both"><span>Из обоих источников<small>Переместить доступные копии в обе корзины.</small></span></label>
     </fieldset>
     <small id="messageTrashStatus" role="status"></small>
-    <ul id="messageTrashProblems" aria-label="Незавершённые операции" hidden></ul>
     <footer>
       <button class="button" type="button" id="messageTrashClose" data-dialog-cancel>Отмена</button>
       <button class="button primary" id="messageTrashApply" disabled>Удалить</button>
@@ -784,6 +796,19 @@
   <button role="menuitem" class="tab" type="button" id="treeMarkRead" hidden><span data-icon="check"></span>Отметить папку прочитанной</button>
   <button role="menuitem" class="tab" type="button" id="treeEditFilter"><span data-icon="filter"></span>Фильтр папки</button>
 </div>
+<dialog id="unreadFromDialog" aria-labelledby="unreadFromTitle" aria-describedby="unreadFromSummary">
+  <form method="dialog" class="form">
+    <header class="dialog-heading">
+      <h2 id="unreadFromTitle">Непрочитано отсюда</h2>
+      <button type="submit" class="dialog-close" value="cancel" aria-label="Закрыть" title="Закрыть"></button>
+    </header>
+    <p id="unreadFromSummary" role="status"></p>
+    <footer>
+      <button class="button" type="submit" value="cancel" autofocus>Отмена</button>
+      <button class="button primary" type="submit" value="apply" id="unreadFromApply" disabled>Отметить</button>
+    </footer>
+  </form>
+</dialog>
 <dialog id="folderReadDialog" aria-labelledby="folderReadTitle">
   <header class="dialog-heading">
     <h2 id="folderReadTitle">Отметить папку прочитанной?</h2>
@@ -968,25 +993,34 @@
   </article>
 </template>
 <script src="/static/mail-chat-layout.js?v=a2-chat-1"></script>
-<script src="/static/mail-flag-tasks.js?v=inline-task-1"></script>
-<script src="/static/mail-flag-bridge.js?v=inline-task-1"></script>
+<script src="/static/mail-task-dates.js?v=ce-050"></script>
+<script src="/static/mail-planner.js?v=ce-050"></script>
+<script src="/static/mail-flag-tasks.js?v=ce-050"></script>
+<script src="/static/mail-flag-bridge.js?v=ce-050"></script>
 <script src="/static/mail-settings-navigation.js?v=a2-settings-1"></script>
 <script src="/static/mail-signature.js?v=a2-settings-1"></script>
-<script src="/static/mail-compose.js?v=a6-2"></script>
+<script src="/static/mail-delivery.js?v=ce-050"></script>
+<script src="/static/mail-editor-tools.js?v=ce-050"></script>
+<script src="/static/mail-outgoing.js?v=ce-050"></script>
+<script src="/static/mail-compose.js?v=ce-050"></script>
 <script src="/static/mail-assistant.js?v=a4-1"></script>
-<script src="/static/mail-folder-settings.js?v=a2-smart-1"></script>
+<script src="/static/mail-folder-settings.js?v=rules-1"></script>
 <script src="/static/mail-filing-filters.js?v=a2-smart-1"></script>
 <script src="/static/mail-tabs-view.js?v=a4-1"></script>
-<script src="/static/mail-tabs.js?v=a6-1"></script>
+<script src="/static/mail-tabs.js?v=ce-050"></script>
 <script src="/static/mail-notes.js?v=a6-layout-1"></script>
 <script src="/static/mail-personal.js?v=a6-layout-1"></script>
-<script src="/static/mail-selection.js?v=a6-1"></script>
-<script src="/static/mail-selection-host.js?v=a6-1"></script>
+<script src="/static/mail-selection.js?v=ce-050"></script>
+<script src="/static/mail-selection-host.js?v=ce-050"></script>
 <script src="/static/mail-thread-files.js?v=a6-2"></script>
-<script src="/static/mail-workspace.js?v=inline-task-1"></script>
-<script src="/static/mail-reading-layout.js?v=a2-reader-2"></script>
+<script src="/static/mail-commands.js?v=ce-050"></script>
+<script src="/static/mail-saved-search.js?v=ce-050"></script>
+<script src="/static/mail-workspace.js?v=ce-050"></script>
+
+<script src="/static/mail-reading-layout.js?v=ce-050"></script>
 <script src="/static/mail-settings.js?v=a6-1"></script>
-<script src="/static/mail-settings-compose.js?v=a2-settings-1"></script>
+<script src="/static/mail-settings-compose.js?v=ce-050"></script>
 <script src="/static/mail-settings-server.js?v=p4-1"></script>
+<script src="/static/mail-panel-alignment.js?v=ce-050"></script>
 </body>
 </html>

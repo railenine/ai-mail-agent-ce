@@ -345,3 +345,52 @@ html[data-design="next"] .compose-card .compose-address-entry input { width: 7.7
 html[data-design="next"] .compose-card .compose-bcc { min-height: 28px; }
 html[data-design="next"] .compose-card .compose-format .compose-plain { padding-inline: 5px; }
 .compose-card .compose-history textarea:focus-visible { outline: 2px solid var(--brand); }
+
+.compose-wait, .compose-wait label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.compose-wait {
+  gap: 4px 12px;
+  padding-block: 8px;
+  border-top: 1px solid var(--divider, var(--line));
+}
+.compose-wait label:first-child { color: var(--ink); cursor: pointer; }
+.compose-wait input[type="checkbox"] { margin: 0; accent-color: var(--brand); }
+.compose-wait select, .compose-wait input[type="date"] {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r, 6px);
+  background: var(--surface, var(--panel));
+  color: var(--ink);
+  font: inherit;
+  color-scheme: inherit;
+}
+.compose-wait small { color: var(--muted); }
+@media (max-width: 700px) {
+  .compose-wait label { width: 100%; min-height: 44px; }
+  .compose-wait label:not(:first-child) { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); }
+  .compose-wait select, .compose-wait input[type="date"] { min-height: 44px; width: 100%; }
+}
+
+/* D5. The split control stays together when the editor footer wraps. */
+.compose-card footer {
+  & .compose-split:not([hidden]) { display: inline-flex; align-items: stretch; }
+  & .compose-split [data-compose-send] { border-inline-end: 0; border-radius: var(--r, 8px) 0 0 var(--r, 8px); }
+  & .compose-split [data-delivery="plan"] {
+    padding-inline: 8px;
+    min-width: 34px;
+    border-radius: 0 var(--r, 8px) var(--r, 8px) 0;
+    border-inline-start: 1px solid color-mix(in srgb, var(--onPrimary, var(--primary-ink)) 35%, transparent);
+  }
+  & [data-delivery="plan"] .icon { transform: rotate(90deg); }
+  & [data-delivery="queue"] { color: var(--accentText); padding-inline: 7px; }
+}

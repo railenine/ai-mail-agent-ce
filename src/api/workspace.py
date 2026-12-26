@@ -33,7 +33,8 @@ from src.api.workspace_reader import (
 from src.mail import thread_move
 from src.mail import conditional_threads as grouping
 from src.mail.archive_workspace import archived_read_state, confirmed_sent_links, message_read_locations, workspace_archive
-from src.mail.message_marks import account_key, load_marks
+from src.mail.message_marks import account_key, load_marks, owner_key
+from src.db.followup import MailPlan
 from src.db import get_db
 from src.db.models import Email, FollowUp
 from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox
@@ -144,6 +145,7 @@ class MovePreviewRequest(BaseModel):
 
 
 class ConversationMessage(BaseModel):
+    has_archive_source: bool = False
     has_attachments: bool = False
     message_id: str | None = None
     is_favorite: bool = False
@@ -768,12 +770,24 @@ async def list_imap_threads(
                                                   **({"favorites": selected_ids} if marked_only else {}),
                                                   **({"unread_only": True} if unread_only else {}))
             stable_anchors = {}
-            if unread_only:
+            # A snoozed item can remain in the full conversation. Keep the
+            # original stable group key and display another local letter.
+            sleeping = set()
+            if owner and not q and not marked_only and page:
+                sleeping = set(await db.scalars(select(MailPlan.email_id).where(
+                    MailPlan.owner == owner_key(), MailPlan.until > datetime.now(timezone.utc),
+                    MailPlan.email_id.is_not(None))))
+            if unread_only or sleeping:
                 selected_page = []
                 for anchor, members in page:
-                    unread = max((m for m in members if m.folder == path and not m.is_read), key=_receipt_key)
-                    stable_anchors[unread.id] = anchor.id
-                    selected_page.append((unread, members))
+                    shown = anchor
+                    if unread_only or anchor.id in sleeping:
+                        local = [m for m in members if m.folder == path and (not unread_only or not m.is_read)]
+                        awake = [m for m in local if m.id not in sleeping]
+                        shown = max(awake or local or [anchor], key=_receipt_key)
+                    if unread_only or shown.id != anchor.id:
+                        stable_anchors[shown.id] = anchor.id
+                    selected_page.append((shown, members))
                 page = selected_page
             if page:
                 rows = await db.execute(select(
@@ -808,7 +822,7 @@ async def list_imap_threads(
                     **(marks.summary(row.id for row in members) if marks else {}),
                     attachment_messages=attachment_messages(members, files),
                     uids=[anchor.uid] if anchor.uid is not None else [],
-                    group_anchor_id=stable_anchors.get(anchor.id) if snapshot and unread_only else None,
+                    group_anchor_id=stable_anchors.get(anchor.id) if snapshot else None,
                     archive_id=anchor.id if snapshot else None,
                     archive_ids=[row.id for row in members if row.folder == path] if snapshot else [],
                     unread_archive_ids=[row.id for row in members if row.folder == path and not row.is_read] if snapshot else None,
@@ -827,10 +841,20 @@ async def list_imap_threads(
     if representative == "body" and response is not None:
         response.headers["Cache-Control"] = "private, no-store"
     snapshot = workspace_archive.current(db)
+    sleeping_live = set()
+    if owner and not q:
+        from src.db import EmailMailbox
+        m = EmailMailbox
+        asleep = (MailPlan.owner == owner_key(), MailPlan.until > datetime.now(timezone.utc))
+        bound = select(m.uid_validity, m.uid).join(MailPlan, MailPlan.email_id == m.email_id).where(
+            m.folder == path, *asleep)
+        direct = select(MailPlan.epoch, MailPlan.uid).where(MailPlan.folder == path, *asleep)
+        sleeping_live = set((await db.execute(bound.union_all(direct))).tuples())
     with _refinement_slot(counts == "full", _count_refinement_limit, "counts_busy"):
         result = await _list_live_imap_threads(
             path, offset, order_mode, counts, include_representative_body=representative == "body",
             indexed=snapshot.index.live_uids.get(path, {}) if snapshot else {},
+            **({"sleeping": sleeping_live} if sleeping_live else {}),
             **({"unread_only": True} if unread_only else {}),
         )
     if (owner or snapshot) and result.threads:
@@ -882,7 +906,7 @@ def rule_page(index, folder, view, query, offset, favorites, *, unread_only=Fals
 
 async def _list_live_imap_threads(
     path: str, offset: int, order_mode: FolderOrder, counts: FolderCounts | None,
-    *, indexed, include_representative_body: bool = False, unread_only: bool = False,
+    *, indexed, include_representative_body: bool = False, unread_only: bool = False, sleeping=frozenset(),
 ) -> FolderThreads:
     account_key = None
     # Capture the same configuration used to open the live session below.
@@ -964,6 +988,10 @@ async def _list_live_imap_threads(
         body_key = None
     rows = []
     for representative, group, count in display_rows:
+        if (validity, representative.uid) in sleeping:
+            awake = [h for h in group if (validity, h.uid) not in sleeping and (not unread_only or h.uid in targets)]
+            if awake:
+                representative = max(awake, key=_receipt_key if order_mode == "received" else lambda h: h.uid)
         fields = dict(
             attachment_messages=[dict(uid=item.uid, folder=path, sender=item.sender, received_at=item.received_at)
                                  for item in group if item.uid in files],
@@ -1920,7 +1948,7 @@ async def get_conversation(key: str, archived: bool = False, db: AsyncSession = 
         attachments, downloads, formatted = await _present_email(email, budget=budget)
         location = locations[email.id]
         messages.append(ConversationMessage(
-            id=email.id,
+            id=email.id, has_archive_source=email.raw_archive_path is not None,
             folder=location.folder,
             archive_folder_detached=location.folder is not None and location.uid is None,
             read_sync_pending=location.read_sync_pending,

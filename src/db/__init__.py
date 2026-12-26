@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.db.models import Base, Email, Task, Thread
 from src.db.archive_models import AgentFolder, ArchivedFolderMembership, EmailMailbox
 from src.db.compose import ComposeDraft
-from src.db.compose_signature import ComposeSignature
+from src.db.followup import MailPlan, ReplyWait
+from src.db.compose_signature import ComposeLibrary, ComposeSignature
 from src.db.reader_models import EmailReaderHeaders
 from src.db.panel_session import PanelSession
 from src.db.session import (
@@ -54,6 +55,16 @@ async def init_db(target_engine: Optional[AsyncEngine] = None) -> None:
             columns = (await conn.exec_driver_sql("PRAGMA table_info(compose_drafts)")).all()
             if not any(row[1] == "body_html" for row in columns):
                 await conn.exec_driver_sql("ALTER TABLE compose_drafts ADD COLUMN body_html TEXT")
+            for name, kind in (("wait_email", "VARCHAR(320)"), ("wait_date", "DATE"), ("wait_timezone", "VARCHAR(80)")):
+                if not any(row[1] == name for row in columns):
+                    await conn.exec_driver_sql(f"ALTER TABLE compose_drafts ADD COLUMN {name} {kind}")
+            for name, kind in (("scheduled_at", "DATETIME"), ("timezone", "VARCHAR(80)"),
+                               ("delivery_identity", "VARCHAR(64)")):
+                if not any(row[1] == name for row in columns):
+                    await conn.exec_driver_sql(f"ALTER TABLE compose_drafts ADD COLUMN {name} {kind}")
+            await conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_compose_queue ON compose_drafts (owner, status, scheduled_at, id)"
+            )
             headers = (await conn.exec_driver_sql("PRAGMA table_info(email_reader_headers)")).all()
             if not any(row[1] == "original_sha256" for row in headers):
                 await conn.exec_driver_sql("ALTER TABLE email_reader_headers ADD COLUMN original_sha256 VARCHAR(64)")
@@ -80,5 +91,9 @@ __all__ = [
     "PanelSession",
     "AgentFolder",
     "ComposeDraft",
+    "ComposeLibrary",
+    "ComposeSignature",
+    "MailPlan",
+    "ReplyWait",
     "ArchivedFolderMembership",
 ]

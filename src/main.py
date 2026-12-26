@@ -27,6 +27,7 @@ from src.mail.events import mail_events
 from src.mail.archive import archive_worker
 from src.mail.filing_worker import filing_worker
 from src.mail.draft_worker import draft_worker
+from src.mail.delivery_queue import delivery_worker
 from src.mail.hermes_learning import enabled as learning_enabled, learning_worker
 
 logging.basicConfig(
@@ -76,6 +77,8 @@ async def lifespan(app: FastAPI):
     archive_task = None
     filing_task = None
     draft_task = None
+    delivery_task = None
+    delivery_stop = asyncio.Event()
     learning_task = None
     try:
         if learning_enabled():
@@ -108,10 +111,20 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("IMAP monitor is disabled")
 
+        app.state.delivery_wakeup = asyncio.Event()
+        delivery_task = asyncio.create_task(delivery_worker(
+            AsyncSessionLocal, app.state.delivery_wakeup, getattr(app.state, "archive_wakeup", None), stop=delivery_stop,
+        ))
         yield
     finally:
         try:
-            tasks = [task for task in (archive_task, filing_task, learning_task, draft_task) if task is not None]
+            # Let a claimed SMTP transaction finish before cancelling the worker.
+            if delivery_task is not None:
+                delivery_stop.set()
+                app.state.delivery_wakeup.set()
+                await asyncio.wait([delivery_task], timeout=5)
+            tasks = [task for task in (archive_task, filing_task, learning_task, draft_task, delivery_task)
+                     if task is not None]
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -161,7 +174,8 @@ async def root(request: Request):
         # A non-authorizing namespace lets drafts survive reloads in this tab only.
         scope = hmac.digest(request.cookies[PANEL_COOKIE].encode(), b"mail-draft-storage/v1", "sha256").hex()
         meta = f'<meta name="mail-draft-scope" content="{scope}">'
-        meta += '<meta name="mail-personal" content="enabled">'
+        meta += '<meta name="mail-personal" content="enabled"><meta name="mail-planner" content="enabled">'
+        meta += '<meta name="mail-delivery" content="enabled"><meta name="mail-saved-searches" content="enabled">'
         html = _workspace_html.replace("<!-- session-controls -->", logout)
         return HTMLResponse(html.replace("</head>", meta + "</head>", 1))
     return FileResponse(_workspace_path, media_type="text/html")

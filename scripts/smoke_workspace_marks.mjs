@@ -297,6 +297,15 @@ async function exercise(browser, port, width) {
       "document.querySelectorAll('#rows [data-thread^=important-]').length === 4"));
     for (const id of [1,2,7,8]) {
       await list();
+      if (!mobile && id >= 7) {
+        await page.inspect(query('[data-thread="important-'+id+'"]')+'.focus()');
+        for (const type of ['keyDown','keyUp']) {
+          await page.command('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+        }
+        await until('Preview exact imported letter '+id, () => page.inspect(
+          query('.mc-preview')+'?.innerText.includes("Old archived body '+id+'")'));
+        await click('#mailCommandsDialog .dialog-close');
+      }
       await click('[data-thread="important-'+id+'"]');
       const expected = (id < 7 ? 'Message ' : 'Old archived body ') + id;
       await until('Open exact important letter '+id, () => page.inspect(

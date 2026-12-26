@@ -75,6 +75,7 @@ const server=createServer(async(req,res)=>{
       token:'t'+m.archive_id,archive:true,imap:true}))});
     if (p.endsWith('/message-trash/apply')) {
       state.trash.push(data);
+      if (state.trash.length===1) await new Promise(resolve=>{state.finishTrash=resolve;});
       return json({results:data.items.map(m=>({token:m.token,archive:'done',imap:state.trash.length===1?'failed':'done'}))});
     }
     if (p.endsWith('/move/preview')) {
@@ -206,9 +207,16 @@ async function exercise(page,port,width) {
   await click(bulk('delete'));
   await set('#bulk-value','both');
   await click('#bulk-commit');
-  await until('Partial deletion',()=>visible(bulk('retry')));
-  await click(bulk('retry'));
-  await until('Only failed side',async()=>state.trash.length===2 && !await visible('.bulk-bar'));
+  await until('Released selection',async()=>state.finishTrash && !await visible('.bulk-bar'));
+  await click(key(2));
+  await selected(1);
+  state.finishTrash();
+  await until('Partial deletion',()=>visible('[data-trash-retry]'));
+  await click('[data-trash-retry]');
+  await until('Only failed side',async()=>state.trash.length===2 && !await visible('[data-trash-retry]'));
+  await selected(1);
+  assert.equal(await count('[data-bulk-key]:checked'+key(2)),1);
+  await click(key(2));
   assert.deepEqual(state.trash,[{scope:'both',items:[{token:'t1',archive:true,imap:true}]},
     {scope:'both',items:[{token:'t1',archive:false,imap:true}]}]);
   await click(row(3)+' [data-bulk-group]');

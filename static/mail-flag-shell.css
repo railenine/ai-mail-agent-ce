@@ -14,7 +14,10 @@
     margin:0;padding:0;border:0;border-radius:0;border-right:1px solid var(--divider,var(--line));box-shadow:none;
   }
   html body .shell > dialog#flagTasks[open][data-mode=board]:not(:modal) {grid-column:3/-1}
-  .shell:has(> #flagTasks[open]) {grid-template-rows:minmax(0,1fr)}
+  /* In list mode preserve the reader's separate tab row. Otherwise the
+     reader claims an implicit row and can squeeze tasks down to the toolbar. */
+  .shell:has(> #flagTasks[open][data-mode=board]),
+  .shell:has(> #flagTasks[open]):not(:has(> .mail-tab-strip:not([hidden]))) {grid-template-rows:minmax(0,1fr)}
 }
 #taskPhoneBack {display:none}
 @media(max-width:700px) {
