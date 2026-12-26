@@ -128,6 +128,8 @@ def main():
                 raise RuntimeError("The installer did not protect the first installation")
             wait_until_ready(url, password)
             print("Fresh installation, login and repeat-run protection passed")
+            from smoke_update_install import exercise_update
+            exercise_update(root, url, password)
         finally:
             cleanup(root, env, password)
 
