@@ -18,3 +18,5 @@ aiosqlite==0.22.1
 anyio==4.16.0
 starlette==0.38.6
 typing-extensions==4.16.0
+pypdf==7.4.2
+Pillow==13.0.0

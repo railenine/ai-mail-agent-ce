@@ -281,5 +281,34 @@ def test_fresh_compose_boot(tmp_path, monkeypatch):
         subprocess.run([*command, "up", "-d", "--build", "--wait", "--wait-timeout", "90"],
                        env=env, cwd=tmp_path, check=True, timeout=240)
         smoke_compose.wait_until_ready(f"http://127.0.0.1:{port}", PANEL)
+        # Exercise the PostgreSQL JSON filename query, not just the SQLite
+        # implementation. Only the disposable project sees this transaction.
+        probe = """
+import asyncio
+from datetime import UTC, datetime
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from src.api.document_research import _find
+from src.db import Email, get_engine
+
+async def check():
+    engine = get_engine()
+    assert engine.dialect.name == "postgresql"
+    try:
+        async with async_sessionmaker(engine)() as db:
+            row = Email(subject="Receipt", sender="demo@example.test", message_id="<test@example.test>",
+                        body_text="See document", received_at=datetime.now(UTC), raw_archive_path="fixture/1.eml",
+                        attachments_metadata=[{"filename": "Shipment-8427.csv", "is_attachment": True}])
+            db.add(row)
+            await db.flush()
+            uid = row.id
+            matches = await _find(db, ["shipment-8427"], set(), 4, set())
+            assert [message["id"] for message, _, _ in matches] == [uid]
+    finally:
+        await engine.dispose()
+
+asyncio.run(check())
+"""
+        subprocess.run([*command, "exec", "-T", "app", "python", "-c", probe],
+                       env=env, cwd=tmp_path, check=True, timeout=30)
     finally:
         subprocess.run([*command, "down", "--volumes"], env=env, cwd=tmp_path, timeout=60, check=True)

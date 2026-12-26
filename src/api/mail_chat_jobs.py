@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from src.api.archive_assist import _slots
 from src.api.mail_chat import ChatRequest, run_chat
+from src.api.mail_documents import DocumentSelection, preview_files
 from src.api import mail_chat_history as history
 from src.api.panel_login import session_digest
 from src.api.workspace import MoveRoute
@@ -152,6 +153,14 @@ def _verify_translation(payload, request):
     payload._verified_translation = True
 
 
+@router.post("/documents/preview")
+async def document_preview(payload: DocumentSelection, request: Request, response: Response):
+    _owner(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    async with AsyncSessionLocal() as db:
+        return {"files": await preview_files(db, payload.files)}
+
+
 @router.post("/jobs", status_code=202)
 async def submit(payload: ChatRequest, request: Request):
     owner = _owner(request)
@@ -163,8 +172,10 @@ async def submit(payload: ChatRequest, request: Request):
         raise HTTPException(429, detail="Очередь Hermes занята. Попробуйте позже.")
     if len(_jobs) >= MAX_RECORDS:
         _forget(next(key for key, job in _jobs.items() if job.task is None))
-    job = ChatJob(owner, payload.model_dump(exclude={"history"}))
-    if payload.preset in history.SAVED_PRESETS:
+    one_shot = payload.preset in ("documents", "research")
+    context = payload.model_dump(exclude={"history", "instruction"} if one_shot else {"history"})
+    job = ChatJob(owner, context)
+    if not one_shot and payload.preset in history.SAVED_PRESETS:
         job.history_owner = owner_key()
     _jobs[job.id] = job
     job.task = asyncio.create_task(_run(job, payload))

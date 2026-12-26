@@ -4,6 +4,8 @@
 
 ## Почтовый клиент
 
+Для извлечения текста PDF используется [pypdf 7.4.2](https://pypi.org/project/pypdf/7.4.2/), для обработки изображений — [Pillow 13.0.0](https://pypi.org/project/pillow/13.0.0/). Библиотеки устанавливаются при сборке со своими уведомлениями и лицензиями.
+
 Панель использует [aioimaplib 1.1.0](https://pypi.org/project/aioimaplib/1.1.0/), Copyright © 2016 Bruno Thomas. В заголовке исходного кода библиотеки указана GNU GPL версии 3 или более поздней (`GPL-3.0-or-later`). Для совместной работы с этой версией проекта применяется [GPL версии 3](LICENSE). Библиотека устанавливается из пакета при сборке.
 
 Списки зависимостей приведены в [requirements.txt](requirements.txt) и [requirements-test.txt](requirements-test.txt).

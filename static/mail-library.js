@@ -7,6 +7,9 @@ const statuses={changed:'Изменено',added:'Добавлено',removed:'�
 const date=new Intl.DateTimeFormat('ru',{dateStyle:'medium',timeStyle:'short'});
 const label=f=>f.filename+' · №'+(f.part_id+1)+' · '+date.format(new Date(f.date));
 const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const documentType=f=>/\.(?:xlsx|ods|csv|tsv|docx|odt|txt|pdf|jpe?g|png|webp)$/i.test(f.filename);
+const maxFile=8*1024*1024, maxTotal=16*1024*1024;
+const reference=({id,part_id,source_ref})=>({id,part_id,source_ref});
 function node(tag,text,cls) {
   const n=document.createElement(tag);
   if(text!=null) n.textContent=text;
@@ -89,8 +92,8 @@ export function createLibrary(host) {
       originButton?.focus({preventScroll:true});
     },'lib-return button'),exit);
     let originScroll=0,originButton;
-    function source(f) {
-      return button('К письму ↗',e=>{
+    function source(f,caption='К письму ↗') {
+      return button(caption,e=>{
         if (!current()) return reset();
         originScroll=body.scrollTop;
         originButton=e.currentTarget;
@@ -129,11 +132,15 @@ export function createLibrary(host) {
       scoped.remove();
       load();
     });
-    const compare=button('Сравнить XLSX',compareBooks,'button primary lib-compare');
+    const compare=button('Сравнить XLSX',compareBooks,'button lib-compare');
+    const ask=button('Спросить Hermes',previewDocuments,'button primary lib-ask');
+    const choices=node('div',null,'lib-choices');
+    const limit=feedback();
     const selected=node('div',null,'lib-picked'), toolsBar=node('div',null,'lib-bar');
     const clear=button('Сбросить фильтры',()=>{tools.reset();load();});
     summary.append(status,clear);
-    toolsBar.append(selected,compare);
+    choices.append(compare,ask);
+    toolsBar.append(selected,choices,limit);
     if(scope?.returnTo) main.append(button('← '+scope.label,dismiss));
     else if(scope) main.append(scoped);
     main.append(tools,summary,list,more);
@@ -143,19 +150,23 @@ export function createLibrary(host) {
       dlg.append(toolsBar);
     };
     const sync=()=>{
-      compare.disabled=chosen.size!==2 || !!action;
+      const files=[...chosen.values()];
+      compare.disabled=files.length!==2 || !files.every(f=>/\.xlsx$/i.test(f.filename)) || !!action;
+      limit.textContent=files.some(f=>f.size>maxFile)?'Для Hermes выберите файлы до 8 МиБ каждый.':
+        files.reduce((total,f)=>total+(f.size||0),0)>maxTotal?'Общий размер файлов для Hermes превышает 16 МиБ.':'';
+      ask.disabled=!files.length || !!limit.textContent || !!action;
       selected.replaceChildren();
-      if(!chosen.size) selected.textContent='Выберите два файла XLSX для сравнения';
+      if(!chosen.size) selected.textContent='Выберите до 4 файлов для Hermes или 2 таблицы XLSX для сравнения';
       let i=0;
       for (const [k,f] of chosen) {
         const remove=button('',()=>{chosen.delete(k);sync();},'lib-chip');
         remove.append(node('span',(++i)+'. '+label(f)),' ×');
-        remove.ariaLabel=remove.title='Убрать из сравнения · '+label(f);
+        remove.ariaLabel=remove.title='Убрать из выбранных · '+label(f);
         selected.append(remove);
       }
       for(const check of list.querySelectorAll('input')) {
         check.checked=chosen.has(check.value);
-        check.disabled=!!action || !check.checked && chosen.size===2;
+        check.disabled=!!action || !check.checked && chosen.size===4;
       }
     };
     async function resolve(f,signal) {
@@ -173,16 +184,17 @@ export function createLibrary(host) {
       const name=node('strong',f.filename);
       const check=node('input');
       check.type='checkbox';check.value=key(f);
-      check.ariaLabel='Для сравнения · '+label(f);
+      check.ariaLabel='Выбрать · '+label(f);
       check.addEventListener('change',()=>{
-        if (check.checked) chosen.set(key(f),f); else chosen.delete(key(f));
+        if (!check.checked) chosen.delete(key(f));
+        else if(chosen.size<4) chosen.set(key(f),f);
         sync();
       });
-      const xlsx=/\.xlsx$/i.test(f.filename);
-      if(xlsx) row.append(check);
+      if(documentType(f)) row.append(check);
       else {
         const icon=node('span');
         icon.innerHTML=host.icon('clip');
+        icon.title='Этот формат недоступен для анализа';
         row.append(icon);
       }
       const download=button('Скачать',async()=>{
@@ -249,9 +261,157 @@ export function createLibrary(host) {
     if(innerWidth>700) search.focus();
     load();
 
+    async function previewDocuments() {
+      const files=[...chosen.values()];
+      if(ask.disabled || !current() || action || !files.length || files.length>4) return;
+      const refs=files.map(reference), initial=body.scrollTop;
+      const run=action=new AbortController();
+      const alive=()=>current() && !run.signal.aborted;
+      let pending;
+      const goBack=button('← К библиотеке',()=>{
+        run.abort();
+        action=null;
+        showList();
+        sync();
+        body.scrollTop=initial;
+        ask.focus({preventScroll:true});
+      },'lib-link lib-doc-back');
+      const top=node('div',null,'lib-summary');
+      top.append(goBack,node('small','Выбрано · '+files.length+' из 4'));
+      const previews=node('div',null,'lib-doc-list');
+      const note=feedback();
+      note.textContent='Проверяем оригиналы и извлекаем текст на сервере…';
+      title.textContent='Спросить Hermes';
+      toolsBar.remove();
+      sync();
+      body.replaceChildren(top,note,previews);
+      body.scrollTop=0;
+      goBack.focus({preventScroll:true});
+      let result;
+      try {
+        result=await post('mail-chat/documents/preview',{files:refs},run.signal);
+        if(!alive()) return;
+        if(!Array.isArray(result?.files) || result.files.length!==files.length) throw Error();
+      } catch(error) {
+        if(alive()) note.textContent=error.status===413?'Выберите файлы до 8 МиБ каждый и 16 МиБ вместе.':
+          'Не удалось подготовить файлы. Вернитесь в библиотеку и проверьте выбор.';
+        return;
+      }
+      let ready=true, bytes=0;
+      for (const [i,f] of files.entries()) {
+        const doc=result.files[i];
+        const card=node('div',null,'lib-doc-preview');
+        const name=node('strong',f.filename);
+        card.append(name,source(f),node('small',f.subject+' · '+date.format(new Date(f.date))));
+        previews.append(card);
+        const same=doc && key(doc)===key(f) && digest(f.source_ref) && doc.source_ref===f.source_ref &&
+          doc.filename===f.filename && Number.isSafeInteger(doc.size) && doc.size>0 && doc.size<=maxFile &&
+          (f.size==null || doc.size===f.size);
+        const image=typeof doc?.image==='string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(doc.image);
+        const text=typeof doc?.text==='string' && doc.text.trim();
+        if(!same || doc.error || !image && !text) {
+          ready=false;
+          card.append(node('small',doc?.error || 'Файл недоступен или изменился. Обновите список.','lib-doc-error'));
+          continue;
+        }
+        bytes+=doc.size;
+        const details=node('details');
+        const summary=node('summary',image?'Посмотреть изображение':'Посмотреть текст');
+        if(doc.partial) card.append(node('small','Извлечена только часть документа.','lib-doc-error'));
+        details.append(summary);
+        if(image) {
+          const img=node('img');
+          img.alt=f.filename;
+          img.src=doc.image;
+          details.append(img);
+        } else {
+          const extract=node('pre',doc.text);
+          extract.tabIndex=0;
+          details.append(extract);
+        }
+        card.append(details);
+      }
+      if(!ready || bytes>maxTotal) {
+        note.textContent=ready?'Общий размер файлов превышает 16 МиБ. Уберите часть файлов.':
+          'Не все файлы доступны. Измените выбор в библиотеке. Провайдеру ничего не отправлено.';
+        return;
+      }
+      note.textContent='Предпросмотр на вашем сервере. До 12 000 знаков на документ и 40 страниц PDF. Формулы не пересчитываются.';
+      const form=node('form',null,'lib-doc-form');
+      const question=node('textarea');
+      question.id='libDocumentQuestion';
+      question.placeholder='Например, сравни сроки из таблицы и договора';
+      question.rows=3;
+      question.maxLength=1600;
+      question.autocomplete='off';
+      const warning=node('small','Провайдер Hermes получит вопрос, названия файлов и показанный текст или изображения только после отправки. Этот запрос не сохраняется в истории чата.','lib-doc-warning');
+      warning.id='libDocWarning';
+      const footer=node('div',null,'lib-doc-footer'), progress=feedback();
+      const send=node('button','Отправить Hermes','button primary lib-doc-send');
+      send.type='submit';
+      send.setAttribute('aria-describedby',warning.id);
+      send.disabled=true;
+      question.addEventListener('input',()=>{ send.disabled=!question.value.trim() || !!pending; });
+      const stop=button('Остановить',()=>{
+        pending?.abort();
+      },'button lib-doc-stop');
+      stop.hidden=true;
+      footer.append(progress,send,stop);
+      form.append(control('Вопрос по выбранным файлам',question),warning,footer);
+      const answer=node('section',null,'lib-doc-answer');
+      answer.hidden=true;
+      answer.tabIndex=-1;
+      body.append(form,answer);
+      form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        if(!alive() || pending || send.disabled || !question.value.trim()) return;
+        pending=new AbortController();
+        const signal=AbortSignal.any([pending.signal,run.signal]);
+        question.disabled=send.hidden=send.disabled=true;
+        stop.hidden=false;
+        stop.focus({preventScroll:true});
+        progress.textContent='Hermes изучает документы…';
+        try {
+          const reply=await host.askDocuments(refs,question.value.trim(),signal,text=>{
+            if(alive() && !signal.aborted) progress.textContent=text;
+          });
+          if(!alive() || signal.aborted) return;
+          const sources=new Map(files.map(f=>[f.id,f]));
+          const text=node('div',null,'lib-doc-text');
+          let start=0;
+          for(const match of reply.text.matchAll(/\[#([1-9]\d{0,9})\]/g)) {
+            const file=sources.get(Number(match[1]));
+            if(!file) continue;
+            text.append(reply.text.slice(start,match.index),source(file,match[0]));
+            start=match.index+match[0].length;
+          }
+          text.append(reply.text.slice(start));
+          answer.append(node('small',question.value.trim()),node('strong','Hermes'),text);
+          const warnings=Array.isArray(reply.warnings)?reply.warnings.filter(item=>typeof item==='string'):[];
+          if(reply.partial && !warnings.length) warnings.push('Ответ основан на доступной части документов.');
+          for (const warning of warnings) answer.append(node('small',warning,'lib-doc-error'));
+          form.remove();
+          answer.hidden=false;
+          answer.focus();
+          answer.scrollIntoView({block:'nearest'});
+        } catch(error) {
+          if(alive()) progress.textContent=signal.aborted?'Запрос остановлен.':
+            (error instanceof TypeError?'Нет связи с Hermes. Попробуйте ещё раз.':error.message);
+        } finally {
+          pending=null;
+          if(alive() && form.isConnected) {
+            if(signal.aborted) progress.textContent='Запрос остановлен.';
+            question.disabled=send.hidden=send.disabled=false;
+            stop.hidden=true;
+            send.focus({preventScroll:true});
+          }
+        }
+      });
+    }
+
     async function compareBooks() {
       const pair=[...chosen.values()];
-      if(pair.length!==2 || action) return;
+      if(compare.disabled || pair.length!==2 || action) return;
       const run=action=new AbortController();
       const alive=()=>current() && !run.signal.aborted;
       const initial=body.scrollTop;

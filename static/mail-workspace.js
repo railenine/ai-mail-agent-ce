@@ -9131,10 +9131,10 @@
   async function openLibrary(scope) {
     const owner=readerAccountContext;
     try {
-      const {createLibrary}=await import('/static/mail-library.js?v=ce-070');
+      const {createLibrary}=await import('/static/mail-library.js?v=ce-080');
       if (readerPageSuspended || owner!==readerAccountContext) return;
       fileLibrary??=createLibrary({
-        icon,json:loadJSON,previewBytes,owner:()=>readerAccountContext,
+        icon,json:loadJSON,previewBytes,askDocuments:mailAssistant.askDocuments,owner:()=>readerAccountContext,
         folders:()=>catalogItems.filter(f=>f.archive_ready).map(f=>f.path),
         openMessage:openArchiveSource, contactEmail, contact:email=>openDirectory('contacts',email)
       });

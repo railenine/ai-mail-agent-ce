@@ -8,6 +8,19 @@ const mailAssistant = (() => {
   const quickActions = byId('assistantQuickActions');
   const presets = new Map([...quickActions.querySelectorAll('[aria-pressed]')].map(button =>
     [button.dataset.assistantAction, button.textContent]));
+  // Keep the one-shot action out of the list of restorable chat presets.
+  const research = element('button', '', 'Поиск с вложениями');
+  research.type = 'button';
+  research.dataset.assistantAction = 'research';
+  research.hidden = true;
+  quickActions.append(research);
+  const researchNotice = element('div', 'assistant-research-notice');
+  researchNotice.id = 'assistantResearchNotice';
+  researchNotice.hidden = true;
+  researchNotice.setAttribute('role','note');
+  researchNotice.append(element('strong','','Только этот вопрос · без истории'),
+    element('span','','При отправке провайдер Hermes получит вопрос, фрагменты до 16 писем, имена файлов и текст до 4 документов. До 3 проходов по архиву, без изображений и корзины.'));
+  byId('assistantForm').prepend(researchNotice);
   const log = byId('assistantMessages');
   const scroller = panel.querySelector('.assistant-scroll');
   const menu = byId('assistantPresets'), menuLabel = byId('assistantPresetLabel');
@@ -21,6 +34,7 @@ const mailAssistant = (() => {
   const instruction = byId('assistantInstruction');
   const relatedLabel = quickActions.querySelector('[data-assistant-action="related"]').textContent;
   const hints = {
+    research: 'Что найти в письмах и документах?',
     summary: 'Что выделить в сводке? Необязательно',
     translate: 'По умолчанию на русский. Можно указать другой язык…',
     draft: 'Что написать в ответ? Необязательно',
@@ -398,7 +412,8 @@ const mailAssistant = (() => {
   const inputKey = owner => JSON.stringify([owner.threadKey, owner.id]);
   function saveInput() {
     const key = inputKey(context);
-    if (instruction.value || preset) pendingInputs.set(key, {value:instruction.value, preset, composerTarget});
+    if (preset === 'research') pendingInputs.delete(key);
+    else if (instruction.value || preset) pendingInputs.set(key, {value:instruction.value, preset, composerTarget});
     else pendingInputs.delete(key);
   }
   function loadInput(owner) {
@@ -414,6 +429,17 @@ const mailAssistant = (() => {
     saveInput();
     positions.set(key, {top: scroller.scrollTop, following, count: log.childElementCount});
     endReveal(false);
+    if (context === mailbox) {
+      const request = active.get(key);
+      if (request?.turn.preset === 'research') {
+        request.controller.abort();
+        active.delete(key);
+        window.dispatchEvent(new CustomEvent('mail-assistant-state',{detail:{key,state:''}}));
+      }
+      const turns = conversations.get(key);
+      if (turns) conversations.set(key, turns.filter(t=>t.preset !== 'research'));
+      researchNotice.hidden = true;
+    }
     menu.open = false;
     jump.hidden = true;
   }
@@ -654,6 +680,7 @@ const mailAssistant = (() => {
   function renderTurn(turn, preview = false) {
     const question = element('div', 'assistant-question');
     const title = turn.preset === 'note' ? 'Личная заметка · только для этого ответа'
+      : turn.preset === 'research' ? 'Поиск с вложениями · без истории'
       : turn.operation === 'related' ? relatedLabel : presets.get(turn.preset);
     if (title) question.append(element('strong', '', title));
     if (turn.label && ['translate','draft'].includes(turn.preset)) question.append(element('small', 'assistant-target', turn.label));
@@ -674,7 +701,10 @@ const mailAssistant = (() => {
       formatAnswer(answerText, turn);
       answer.append(answerText);
       if (turn.saved === false) answer.append(element('p','assistant-partial','Не удалось сохранить в истории. Скопируйте ответ до перезагрузки.'));
-      if (turn.partial) answer.append(element('p', 'assistant-partial', turn.preset === 'note'
+      if (turn.preset === 'research') {
+        for (const warning of turn.warnings) answer.append(element('p','assistant-partial',warning));
+        if (turn.partial && !turn.warnings.length) answer.append(element('p','assistant-partial','Проверены не все письма и документы.'));
+      } else if (turn.partial) answer.append(element('p', 'assistant-partial', turn.preset === 'note'
         ? 'Ответ Hermes был прерван.' : 'Hermes использовал доступную часть переписки.'));
       if (turn.sources.length) {
         const sources = element('details', 'assistant-source-list');
@@ -688,7 +718,7 @@ const mailAssistant = (() => {
         sources.append(list);
         answer.append(sources);
       }
-      if (turn.partial && turn.preset !== 'note') actions.append(button('Повторить запрос', 'data-repeat-partial', () => {
+      if (turn.partial && !['note','research'].includes(turn.preset)) actions.append(button('Повторить запрос', 'data-repeat-partial', () => {
         if (context?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring || reveal) return;
         const {id, group, threadKey, label, instruction, preset, draftId} = turn;
         const retry = {id, group, threadKey, label, instruction, preset, draftId, operation:'chat'};
@@ -711,7 +741,15 @@ const mailAssistant = (() => {
       }
     } else {
       answer.append(element('p', '', turn.error));
-      if (turn.preset !== 'note') actions.append(button('Повторить запрос', 'data-assistant-retry', () => submit(turn)));
+      if (turn.preset !== 'note' && turn.preset !== 'research') actions.append(button('Повторить запрос', 'data-assistant-retry', () => submit(turn)));
+    }
+    if (turn.preset === 'research' && (turn.partial || turn.state !== 'ready')) {
+      actions.append(button('Уточнить поиск', 'data-assistant-retry', () => {
+        if (context !== mailbox || active.has(turn.threadKey)) return;
+        if (!instruction.value) instruction.value = turn.instruction;
+        choosePreset('research');
+        grow();
+      }));
     }
     if (actions.childElementCount) answer.append(actions);
     section.append(answer);
@@ -726,7 +764,9 @@ const mailAssistant = (() => {
     const drafting = [...active.values()].find(record => record.turn.draftId);
     mailCompose.generating(drafting?.turn.id ?? null, drafting?.turn.draftId);
     panel.dataset.busy = String(busy);
-    run.disabled = busy || waiting || (!preset && !instruction.value.trim());
+    const researching = context === mailbox && preset === 'research';
+    researchNotice.hidden = !researching;
+    run.disabled = busy || waiting || ((!preset || researching) && !instruction.value.trim());
     stop.disabled = !busy || Boolean(current?.stopping);
     for (const action of log.querySelectorAll('[data-assistant-retry],[data-repeat-partial],[data-assistant-confirm-related]')) {
       action.disabled = busy || waiting;
@@ -737,12 +777,14 @@ const mailAssistant = (() => {
       if (button.dataset.mailboxPrompt || button.dataset.assistantAction === 'related') continue;
       const selected = preset === button.dataset.assistantAction;
       button.setAttribute('aria-pressed', String(selected));
-      button.title = selected ? 'Отменить выбор' : 'Выбрать и при желании уточнить запрос';
+      button.title = selected ? 'Отменить выбор' : button === research ? 'Поиск на один вопрос' : 'Выбрать и при желании уточнить запрос';
     }
     instruction.placeholder = hints[preset] || 'Спросите Hermes…';
-    menuLabel.textContent = presets.get(preset) || 'Быстрые действия';
+    menuLabel.textContent = researching ? research.textContent : presets.get(preset) || 'Быстрые действия';
     menuLabel.toggleAttribute('data-selected', Boolean(preset));
-    run.setAttribute('aria-label', preset ? 'Отправить запрос «' + presets.get(preset) + '»' : 'Отправить запрос');
+    run.setAttribute('aria-label', preset ? 'Отправить запрос «' + menuLabel.textContent + '»' : 'Отправить запрос');
+    if (researching) run.setAttribute('aria-describedby', researchNotice.id);
+    else run.removeAttribute('aria-describedby');
     status.textContent = current?.stopping ? 'Останавливаем…' : current?.turn.progress ||
       (busy ? 'Hermes готовит ответ…' : restoring ? 'Восстанавливаем чат…' : '');
   }
@@ -768,7 +810,7 @@ const mailAssistant = (() => {
     syncDesk();
     scopePicker.value = isMailbox ? 'mailbox' : 'thread';
     scopePicker.options[0].disabled = !threadAnchor;
-    for (const control of quickActions.children) control.hidden = Boolean(control.dataset.mailboxPrompt) !== isMailbox;
+    for (const control of quickActions.children) control.hidden = (control === research || Boolean(control.dataset.mailboxPrompt)) !== isMailbox;
     byId('assistantHint').textContent = isMailbox ? 'Задайте вопрос о письмах или найдите связанную переписку.' :
       'Задайте вопрос или выберите действие и добавьте уточнение по желанию.';
     const heading = byId('assistantContext');
@@ -853,8 +895,13 @@ const mailAssistant = (() => {
     if (!context) return;
     menu.open = false;
     if (context === mailbox) {
+      if (action === 'research') {
+        choosePreset(preset === action ? undefined : action);
+        return;
+      }
       const prefix = event.target.closest('[data-mailbox-prompt]')?.dataset.mailboxPrompt;
       if (!prefix) return;
+      preset = undefined;
       const previous = [...quickActions.querySelectorAll('[data-mailbox-prompt]')].find(
         item => instruction.value.startsWith(item.dataset.mailboxPrompt));
       const value = previous ? instruction.value.slice(previous.dataset.mailboxPrompt.length) : instruction.value;
@@ -872,7 +919,7 @@ const mailAssistant = (() => {
     if (!record || record.stopping) return;
     record.stopping = true;
     controls();
-    if (record.turn.operation === 'related') {
+    if (record.turn.operation === 'related' || record.turn.preset === 'research') {
       record.controller.abort();
       finish(record, 'stopped', 'Ожидание остановлено.');
     } else if (record.turn.jobId) await cancelJob(record);
@@ -893,6 +940,7 @@ const mailAssistant = (() => {
     if (historyView?.loading || clearing.has(context.threadKey)) return;
     const prompt = related ? '' : instruction.value.trim();
     if (!related && !preset && !prompt) return;
+    if (preset === 'research' && (!prompt || context !== mailbox)) return;
     const turn = {operation: related ? 'related' : 'chat', threadKey:context.threadKey, id:context.id,
       group:{...context.group}, label:related || preset === 'summary' ? context.subject : context.label,
       instruction:prompt, preset:related ? undefined : preset, draftId:related ? undefined : composerTarget};
@@ -937,7 +985,7 @@ const mailAssistant = (() => {
   function priorMessages(turn) {
     const turns = conversations.get(turn.threadKey);
     return turns.slice(0,turns.indexOf(turn)).filter(t => t.state === 'ready' && t.operation !== 'related' &&
-      t.preset !== 'note' && !(t.saved && unverified.has(turn.threadKey)))
+      !['note','research'].includes(t.preset) && !(t.saved && unverified.has(turn.threadKey)))
       .slice(-6).flatMap(t => [{role:'user', content:[presets.get(t.preset), t.instruction].filter(Boolean).join('\n').slice(0,1600)},
         {role:'assistant', content:t.answer.slice(0,6000)}]);
   }
@@ -1019,6 +1067,16 @@ const mailAssistant = (() => {
     updateTurn(turn);
     if (focusStop) stop.focus({preventScroll:true});
     try {
+      if (turn.preset === 'research') {
+        const result = await privateJob({scope:'mailbox',preset:'research',instruction:turn.instruction,consent:true},
+          record.controller.signal, text => { turn.progress=text; controls(); }, 'chat', () => stillActive(record));
+        if (!stillActive(record)) return;
+        Object.assign(turn,answerFields(result),{
+          warnings:Array.isArray(result.warnings) ? result.warnings.filter(text=>typeof text==='string') : []
+        });
+        finish(record,'ready');
+        return;
+      }
       if (turn.operation === 'related') {
         const data = await jsonRequest('/api/workspace/archive/'+turn.id+'/related', {
           method:'POST', headers:{'Content-Type':'application/json'}, signal:record.controller.signal,
@@ -1079,7 +1137,7 @@ const mailAssistant = (() => {
     for (const job of saved) {
       const data = job?.context;
       if (!data || !validJobId(job.id)) continue;
-      if (job.status !== 'queued' && job.status !== 'running') {
+      if (['research','documents'].includes(data.preset) || job.status !== 'queued' && job.status !== 'running') {
         remember(job.id,true);
         continue;
       }
@@ -1393,8 +1451,13 @@ const mailAssistant = (() => {
       payload.selection=selection.text;
       if (fragment.job) payload.selection_job_id=fragment.job;
     }
+    return privateJob(payload,signal,progress,action,()=>owner.threadKey===(context?.threadKey ?? suspendedKey));
+  }
+
+  // These jobs never participate in draft saving, chat history or job restoration.
+  async function privateJob(payload,signal,progress,kind,isCurrent=()=>true) {
     const check=()=>{
-      if (signal.aborted || owner.threadKey!==(context?.threadKey ?? suspendedKey)) throw new DOMException('Запрос остановлен.','AbortError');
+      if (signal.aborted || !isCurrent()) throw new DOMException('Запрос остановлен.','AbortError');
     };
     check();
     let job, url;
@@ -1421,7 +1484,7 @@ const mailAssistant = (() => {
         check();
       }
       url=null;
-      if (job.status!=='done' || job.result?.kind!==action) {
+      if (job.status!=='done' || job.result?.kind!==kind || kind==='chat' && !job.result?.text?.trim()) {
         throw Error(job.error || 'Не удалось получить ответ Hermes. Повторите запрос.');
       }
       return job.result;
@@ -1509,6 +1572,9 @@ const mailAssistant = (() => {
   };
   return {
     keyFor, attachDesk,
+    askDocuments(files,instruction,signal,progress) {
+      return privateJob({scope:'mailbox',preset:'documents',files,instruction,consent:true},signal,progress,'chat');
+    },
     translationJob(anchor) {
       const turn=translations.get(JSON.stringify([anchor.threadKey,anchor.id]));
       return turn?.state==='ready' && !turn.historical && turn.jobId;
