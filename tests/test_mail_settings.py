@@ -219,7 +219,12 @@ async def test_saved_searches_keep_only_owner_criteria(panel, monkeypatch, tmp_p
     updated = dict(item, params=dict(scope="personal", q="note", filter="all"))
     edited = await http.put(path, json=dict(result.json(), items=[updated]))
     assert edited.json()["items"] == [updated]
-    assert (await http.put(path, json=dict(edited.json(), items=[]))).json() == initial
+    criteria = dict(sender="Anna", period="week", clip=True, timezone="Europe/Moscow")
+    dynamic = dict(item, params=dict(scope="archive", q="", filter="all", conditions=criteria))
+    filtered = await http.put(path, json=dict(edited.json(), items=[dynamic]))
+    assert filtered.json()["items"] == [dynamic]
+    assert (await http.get(path)).json() == filtered.json()
+    assert (await http.put(path, json=dict(filtered.json(), items=[]))).json() == initial
     damaged = next(tmp_path.glob(".saved-searches-*.json"))
     damaged.write_bytes(b"malformed")
     assert (await http.put(path, json=update)).status_code == 503

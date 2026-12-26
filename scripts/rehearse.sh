@@ -46,13 +46,17 @@ upgrade() {
     local planner=alembic/versions/c719e305f8bd_mail_planner.py
     local queue=alembic/versions/d47c6849a209_delivery_queue.py
     local library=alembic/versions/e813ac50fd67_compose_library.py
-    local delta additions baseline_revision=e813ac50fd67
+    local history=alembic/versions/a6c881f20ed3_chat_history.py
+    local delta additions baseline_revision=a6c881f20ed3
     delta=$(git diff --name-status "$baseline" HEAD -- alembic/ alembic.ini)
+    # git diff sorts paths lexically. The chat migration sorts first.
     additions=$(printf 'A\t%s\n' "$planner" "$queue" "$library")
     if [[ -n "$delta" ]]; then
-        if [[ "$delta" == "$additions" ]]; then
+        if [[ "$delta" == $'A\t'"$history" ]]; then
+            baseline_revision=e813ac50fd67
+        elif [[ "$delta" == $'A\t'"$history"$'\n'"$additions" ]]; then
             baseline_revision=b560a3cd12ff
-        elif [[ "$delta" == $'A\t'"$importance"$'\n'"$additions" ]]; then
+        elif [[ "$delta" == $'A\t'"$history"$'\nA\t'"$importance"$'\n'"$additions" ]]; then
             baseline_revision=a6c14239e8bd
         else
             echo 'Unreviewed schema change. Add a dedicated migration rehearsal.'
@@ -61,7 +65,8 @@ upgrade() {
         [[ "$(git rev-parse "HEAD:$importance")" == 90d781d09c16edd071a79f9667c8c0b786ec42ca &&
            "$(git rev-parse "HEAD:$planner")" == cda892810d469bd7b305e6b8d93aede53e6d8936 &&
            "$(git rev-parse "HEAD:$queue")" == 2847331d89cd7e763d7ed8ca313fa843377c3cf0 &&
-           "$(git rev-parse "HEAD:$library")" == defe6e9f9e0e205b4ec74f27012825ee7858966d ]] || {
+           "$(git rev-parse "HEAD:$library")" == defe6e9f9e0e205b4ec74f27012825ee7858966d &&
+           "$(git rev-parse "HEAD:$history")" == 2ca78c54afecc17b53da23402a30f7773ef842d2 ]] || {
             echo 'Migration content differs from the reviewed version.'
             exit 1
         }

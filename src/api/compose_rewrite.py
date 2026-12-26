@@ -1,5 +1,4 @@
 """Preview an explicit rewrite of one saved draft without mutating mail."""
-import asyncio
 from collections import Counter
 import json
 import re
@@ -10,7 +9,7 @@ from pydantic import model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.archive_assist import RULES, TARGET_BUDGET, _slots, complete
+from src.api.archive_assist import RULES, TARGET_BUDGET, _slots, complete, connected_completion
 from src.api.compose import Version, require_owner_session
 from src.api.workspace import MoveRoute
 from src.config import settings
@@ -91,21 +90,7 @@ def _messages(value, text):
 
 
 async def _suggest(messages, request):
-    # The editor's Stop button aborts the HTTP request. Cancel the upstream
-    # connection too, so unused work doesn't occupy a shared Hermes slot.
-    if await request.is_disconnected():
-        raise HTTPException(499, "Запрос остановлен.")
-    task = asyncio.create_task(complete(messages))
-    try:
-        while not task.done():
-            await asyncio.wait({task}, timeout=.3)
-            if not task.done() and await request.is_disconnected():
-                raise HTTPException(499, "Запрос остановлен.")
-        return task.result()
-    finally:
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    return await connected_completion(request, lambda: complete(messages))
 
 
 @router.post("/{draft_id}/rewrite")

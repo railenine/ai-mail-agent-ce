@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 from src.api import unread_from
+from src.api import mail_context, mail_today, draft_review, mail_feedback
 from src.api import archive_trash, filing_filters, folder_threading, mail_marks, mail_search, message_trash, physical_folders
 from src.api import compose_attachments, compose_rewrite, compose_signature, recipient_suggestions, related_threads
 from src.api import followup, flag_tasks, thread_files, mail_selection, personal, folder_read, mail_chat_jobs, mail_settings, smart_filing
@@ -29,6 +30,10 @@ api_router.include_router(filing_filters.router, prefix="/workspace", tags=["wor
 api_router.include_router(smart_filing.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(archive_assist.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(mail_chat_jobs.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_context.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_today.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(draft_review.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(mail_feedback.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(archive_move.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(workspace_read.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(message_trash.router, prefix="/workspace", tags=["workspace"])

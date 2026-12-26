@@ -74,8 +74,10 @@ jobs:
         run: node scripts/smoke_filing_filters.mjs /usr/bin/google-chrome
       - name: Verify related-thread preview and confirmation in desktop and mobile Chromium
         run: node scripts/smoke_workspace_related.mjs /usr/bin/google-chrome
-      - name: Verify free-form mail chat and translation in desktop and mobile Chromium
-        run: node scripts/smoke_workspace_assistant.mjs /usr/bin/google-chrome
+      - name: Verify conversation context, Today, Hermes history and feedback on desktop and mobile
+        run: |
+          node scripts/smoke_mail_context.mjs /usr/bin/google-chrome
+          node scripts/smoke_workspace_assistant.mjs /usr/bin/google-chrome
       - name: Verify smart filing preview and explicit approval in desktop and mobile Chromium
         run: node scripts/smoke_workspace_smart_filing.mjs /usr/bin/google-chrome
       - name: Verify archive trash reading and restoration in desktop and mobile Chromium

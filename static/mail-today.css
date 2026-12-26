@@ -1,0 +1,20 @@
+#mailContextPage .hd-today {
+  & .today-stamp, & .today-count {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  & .today-stamp { margin: -4px 0 6px; }
+  & .today-stamp button, & .today-citation { font-size: .8125rem; }
+  & .today-count { color: var(--ink); }
+  & .today-count b { color: var(--brand); white-space: nowrap; }
+  & .today-count[data-today=late] b { color: var(--warning,var(--brand)); }
+  & .today-intro { margin-top: 16px; }
+  & .hd-primary { margin-bottom: 6px; }
+  & .hd-primary:has(+ div [data-today=retry]), & .hd-primary:has(+ div [data-today=stop]) {
+    display: none;
+  }
+  & .hd-row small { margin-top: 2px; }
+  & .today-citation { padding-inline: 0; }
+}

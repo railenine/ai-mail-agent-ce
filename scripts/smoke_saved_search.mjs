@@ -83,6 +83,7 @@ const server = createServer(async (req,res)=>{
     return json({count:1,archive_ids:[123],archive_copies:[{archive_id:123,folder:'INBOX'}],locations:[],imap_failed:0});
   }
   if (pathname.endsWith('/compose/lookup')) return json({drafts:[]});
+  if (req.method === 'POST' && pathname.endsWith('/mail-chat/history')) return json({items:[],before:null});
   if (req.method !== 'GET') unexpected.push(req.method+' '+pathname);
   res.writeHead(404,{'Content-Type':'application/json'}); res.end('{}');
 });
@@ -222,6 +223,33 @@ async function exercise(browser,port,width) {
     await until('Link opens the selected letter',async()=> (await text('#reader details[open][data-active-mail] .letter'))?.includes(exact.body_text));
     await until('Original is read after navigation',()=>receipts.length===2);
     assert.deepEqual(receipts.map(r=>r.archive_id),[123,123]);
+    // Restoring a dynamic folder must use the exact criteria without asking
+    // Hermes again or storing the free-form question, even with no text.
+    await load();
+    await click('#mailboxHermes');
+    await click('#mailContextMenu');
+    await click('[data-hd=search]');
+    await set('#mailContextPage [name=sender]','Анна');
+    await set('#mailContextPage [name=period]','week');
+    await click('#mailContextPage [name=clip]');
+    await click('[data-hd=results]');
+    await until('No query string required',()=>queries.at(-1)?.conditions?.clip && visible('[data-search-hit]'));
+    await tool('save');
+    await set(input,'Почта от Анны');
+    await dialog('submit');
+    await closed();
+    const [filtered]=store.items;
+    assert.equal(filtered.params.q,'');
+    assert.equal(filtered.params.conditions.sender,'Анна');
+    assert.equal(filtered.params.conditions.period,'week');
+    assert.equal(filtered.params.conditions.clip,true);
+    await load();
+    if (mobile) await click('[data-pane-target=folders]');
+    const before=queries.length;
+    await click(link);
+    await until('Hermes criteria restored',()=>queries.length>before && visible('#hermesSearchFilters'));
+    assert.deepEqual(queries.at(-1).conditions,filtered.params.conditions);
+    await shot('criteria');
     assert.deepEqual(unexpected,[]);
     assert.deepEqual(page.counts,{runtimeExceptions:0,blockedHttpDestinations:0});
     console.log('PASS '+width+'px saved searches: save, reload, open, restore, update, rename, cancel, conflict, delete, receipt-free peek, unread and exact link');

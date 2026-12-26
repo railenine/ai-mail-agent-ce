@@ -340,15 +340,18 @@
 <link rel="stylesheet" href="/static/mail-reader-loading.css?v=history-3">
 <link rel="stylesheet" href="/static/mail-reading.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
-<link rel="stylesheet" href="/static/mail-assistant.css?v=a6-layout-1">
-<link rel="stylesheet" href="/static/mail-settings.css?v=ce-050">
+<link rel="stylesheet" href="/static/mail-assistant.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-settings.css?v=ce-060">
 <link rel="stylesheet" href="/static/mail-redesign.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-composer-design.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-delivery.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-editor-tools.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-hermes-design.css?v=catalog-hermes-1">
 <link rel="stylesheet" href="/static/mail-tabs.css?v=a3-tabs-1">
-<link rel="stylesheet" href="/static/mail-fragment.css?v=ce-040">
+<link rel="stylesheet" href="/static/mail-context.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-today.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-draft-review.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-fragment.css?v=ce-060">
 <link rel="stylesheet" href="/static/mail-notes.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-personal.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-planner.css?v=ce-050">
@@ -491,6 +494,7 @@
           </div>
         </details>
       </div>
+      <button id="hermesSearchFilters" type="button" aria-label="Изменить условия Hermes" hidden></button>
       <div id="savedSearchTools" hidden></div>
       <div class="trash-selection-actions">
           <strong id="trashSelectedCount" role="status" hidden></strong>
@@ -663,6 +667,9 @@
   <div id="newMailContent"></div>
 </dialog>
 <div id="fragmentActions" role="group" aria-label="Действия с выделенным текстом" hidden>
+  <button type="button" id="fragmentHermes" aria-haspopup="dialog" aria-controls="mailAssistant" title="Открыть выделенный текст в Hermes" hidden>
+    <img src="/static/hermes-core.svg" width="18" height="18" alt=""> Спросить Hermes
+  </button>
   <button type="button" id="fragmentNote" title="Добавить цитату в личную заметку к письму">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm10 18v-6h6M7 8h10M7 12h6"/></svg>
     Цитата в заметки
@@ -1002,8 +1009,11 @@
 <script src="/static/mail-delivery.js?v=ce-050"></script>
 <script src="/static/mail-editor-tools.js?v=ce-050"></script>
 <script src="/static/mail-outgoing.js?v=ce-050"></script>
-<script src="/static/mail-compose.js?v=ce-050"></script>
-<script src="/static/mail-assistant.js?v=a4-1"></script>
+<script src="/static/mail-draft-review.js?v=ce-060"></script>
+<script src="/static/mail-compose.js?v=ce-060"></script>
+<script src="/static/mail-today.js?v=ce-060"></script>
+<script src="/static/mail-context.js?v=ce-060"></script>
+<script src="/static/mail-assistant.js?v=ce-060"></script>
 <script src="/static/mail-folder-settings.js?v=rules-1"></script>
 <script src="/static/mail-filing-filters.js?v=a2-smart-1"></script>
 <script src="/static/mail-tabs-view.js?v=a4-1"></script>
@@ -1014,13 +1024,13 @@
 <script src="/static/mail-selection-host.js?v=ce-050"></script>
 <script src="/static/mail-thread-files.js?v=a6-2"></script>
 <script src="/static/mail-commands.js?v=ce-050"></script>
-<script src="/static/mail-saved-search.js?v=ce-050"></script>
-<script src="/static/mail-workspace.js?v=ce-050"></script>
+<script src="/static/mail-saved-search.js?v=ce-060"></script>
+<script src="/static/mail-workspace.js?v=ce-060"></script>
 
 <script src="/static/mail-reading-layout.js?v=ce-050"></script>
 <script src="/static/mail-settings.js?v=a6-1"></script>
 <script src="/static/mail-settings-compose.js?v=ce-050"></script>
-<script src="/static/mail-settings-server.js?v=p4-1"></script>
+<script src="/static/mail-settings-server.js?v=ce-060"></script>
 <script src="/static/mail-panel-alignment.js?v=ce-050"></script>
 </body>
 </html>

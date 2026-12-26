@@ -166,11 +166,21 @@ def change_mode(revision, new_only, maximum):
         return _mode(db)
 
 
+def association_id(term, process):
+    # Remember a refusal without retaining the deleted label or any evidence.
+    return hashlib.sha256(f"{owner_key()}\0{term}\0{process}".encode()).hexdigest()
+
+
+def ensure_exclusions(db):
+    db.execute("CREATE TABLE IF NOT EXISTS forgotten_associations (id TEXT PRIMARY KEY)")
+
+
 def _checkpoint(maximum):
     with closing(_connect()) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY, older INTEGER, newer INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS evidence (term TEXT, process TEXT, topic TEXT, "
                    "PRIMARY KEY(term,process,topic))")
+        ensure_exclusions(db)
         db.execute("CREATE TABLE IF NOT EXISTS failures (id INTEGER PRIMARY KEY, attempts INTEGER, skipped INTEGER)")
         db.execute("INSERT OR IGNORE INTO failures VALUES (1,0,0)")
         db.execute("CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, last_started INTEGER, successful INTEGER)")
@@ -214,7 +224,11 @@ def _save(older, newer, evidence, provider_called, mode, ids):
         db.execute("BEGIN IMMEDIATE")
         if _mode(db) != mode:
             return
-        db.executemany("INSERT OR IGNORE INTO evidence VALUES (?,?,?)", evidence)
+        # A user may have corrected the term while the provider was working.
+        db.executemany("INSERT OR IGNORE INTO evidence SELECT ?,?,? WHERE NOT EXISTS "
+                       "(SELECT 1 FROM forgotten_associations WHERE id=?)",
+                       ((term, process, topic, association_id(term, process))
+                        for term, process, topic in evidence))
         _advance(db, mode, older, newer, ids)
         db.execute("UPDATE failures SET attempts=0 WHERE id=1")
         if provider_called:
@@ -236,17 +250,33 @@ def _invalid_batch(older, newer, ids, mode):
         return True
 
 
+def associations(db, limit=None):
+    """Same validation, order and exclusions in the settings and the model context."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "evidence" not in tables:
+        return []
+    blocked = ({r[0] for r in db.execute("SELECT id FROM forgotten_associations")}
+               if "forgotten_associations" in tables else set())
+    items = []
+    for term, process in db.execute("SELECT term,process FROM evidence GROUP BY term,process "
+                                    "HAVING count(*)>=2 ORDER BY count(*) DESC,term,process"):
+        if (process in PROCESSES and isinstance(term, str) and term.upper() not in FORBIDDEN_TERMS
+                and (term in NOUNS or ACRONYM.fullmatch(term))
+                and (not blocked or association_id(term, process) not in blocked)):
+            items.append((term, process))
+            if len(items) == limit:
+                break
+    return items
+
+
 def learned_work_context():
     """Only labels are exposed to the assistant. Evidence, cursor and source remain local."""
     try:
         with closing(_connect(readonly=True)) as db:
-            rows = db.execute("SELECT term,process,count(*) AS n FROM evidence GROUP BY term,process "
-                              "HAVING count(*)>=2 ORDER BY n DESC,term,process LIMIT 24").fetchall()
+            rows = associations(db, limit=24)
     except (OSError, sqlite3.Error):
         return []
-    return [{"term":term,"process":PROCESSES[process]} for term,process,_ in rows
-            if process in PROCESSES and isinstance(term,str) and term.upper() not in FORBIDDEN_TERMS
-            and (term in NOUNS or ACRONYM.fullmatch(term))]
+    return [{"term": term, "process": PROCESSES[process]} for term, process in rows]
 
 
 def learning_status():

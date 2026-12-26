@@ -1,0 +1,69 @@
+/* C2. A review is separate from the delivery confirmation. */
+#mailContextPage .draft-review-list {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:6px;
+  & .hd-row { display:grid; overflow-wrap:anywhere; text-align:left; justify-content:stretch; }
+  & .hd-row:disabled { opacity:.65; }
+}
+html[data-design="next"] dialog#mailDraftReview {
+  width:min(520px,94vw);
+  max-height:90dvh;
+  & .form { display:grid; grid-template-rows:auto minmax(0,1fr) auto; max-height:88dvh; min-height:0; }
+  & .dr-content, & section {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:10px;
+    align-content:start;
+    line-height:1.5;
+    min-width:0;
+    overflow-wrap:anywhere;
+  }
+  & .dr-content { overflow:auto; overscroll-behavior:contain; }
+  & section { border-top:1px solid var(--line); padding-block:12px 4px; }
+  & :is(h3,p,blockquote) { margin:0; }
+  & blockquote {
+    white-space:pre-wrap;
+    background:var(--hover);
+    border-inline-start:2px solid var(--accentText);
+    padding:9px 12px;
+    border-radius:var(--r);
+    max-height:20dvh;
+    overflow:auto;
+  }
+  & small { color:var(--muted); font-size:var(--meta); }
+  & h3 { font-size:var(--ui); }
+  & summary { color:var(--accentText); cursor:pointer; padding-block:3px; }
+  & label { display:flex; gap:8px; align-items:start; cursor:pointer; }
+  & input[type=checkbox] { width:16px; height:16px; flex:none; margin:3px 0 0; }
+  & footer { display:flex; flex-wrap:wrap; gap:8px; }
+  & [role=status] { flex-basis:100%; text-align:start; overflow-wrap:anywhere; font-size:var(--meta); }
+  & [role=status]:empty { display:none; }
+  & .dr-warning { color:var(--warning); }
+  & .dr-progress { color:var(--accentText); }
+  & .dr-progress::before { content:''; display:inline-block; width:17px; height:17px; margin-right:5px;
+    background:url(hermes-core-thinking.svg) center/contain no-repeat; vertical-align:middle; }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  #mailDraftReview .dr-progress {
+    background:linear-gradient(100deg,var(--accentText) 36%,var(--ink) 50%,var(--accentText) 64%) 0 / 240% 100%;
+    background-clip:text;
+    -webkit-text-fill-color:transparent;
+    animation:dr-wave 2.4s linear infinite;
+  }
+  @keyframes dr-wave { to { background-position: -240% 0; } }
+}
+@media (max-width:700px) {
+  html[data-design="next"] body dialog#mailDraftReview[open] {
+    inset:auto 0 0;
+    margin:0;
+    height:auto;
+    width:100%;
+    max-width:100%;
+    border-radius:16px 16px 0 0;
+    & footer .button { flex:1 1 auto; }
+    & label, & summary { min-height:40px; }
+    & label { align-items:center; }
+    & input[type=checkbox] { margin:0; }
+  }
+}

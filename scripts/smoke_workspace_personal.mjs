@@ -142,6 +142,7 @@ async function exercise(page,port,width) {
       selection.addRange(range);
     })()`);
     await until('Quote beside selection',async()=>await visible('#fragmentNote'));
+    assert(await visible('#fragmentHermes'), 'Ask Hermes and add a private quote share the selection toolbar');
     await fit('#fragmentActions');
     assert(await page.inspect(`(()=>{
       const box=document.querySelector('#fragmentActions').getBoundingClientRect();

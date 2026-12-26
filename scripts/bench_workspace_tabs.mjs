@@ -6,6 +6,7 @@ export const large = 'Product ABC-123 | Dock 1 | Shipment received\n'.repeat(120
   '> Original quoted fixture\n> Contact warehouse\n';
 
 export async function mockJob(req,path,json,state) {
+  if (path === '/mail-chat/history') { json({items:[],before:null}); return true; }
   const post = path === '/mail-chat/jobs';
   if (!post && path !== '/mail-chat/jobs/perf' && !path.startsWith('/compose/')) return false;
   let input='';

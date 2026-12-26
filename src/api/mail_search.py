@@ -13,14 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, case, func, literal, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api import agent_folders, workspace
+from src.api import agent_folders, search_conditions, workspace
 from src.api.compose import require_owner_session
 from src.config import settings
 from src.db import ArchivedFolderMembership, Email, EmailMailbox, EmailReaderHeaders, get_db
 from src.mail.imap_client import IMAPReaderMetadataUnavailable
 from src.mail.agent_folders import folder_matches
 from src.mail.archive_workspace import archived_read_state, archive_read_locations, message_read_locations, read_location_order
-from src.mail.attachment_indicators import attachment_ids
+from src.mail.attachment_indicators import attachment_ids, has_attachments
 from src.mail.archive_threads import HTML_CHARS, _html_text
 from src.mail.imap_move import IMAPMoveError
 from src.mail.imap_search import live_page
@@ -34,7 +34,8 @@ HTML_PAGE_CHARS = 2 * HTML_CHARS
 class Search(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     scope: Literal["folder", "archive", "imap"]
-    q: str = Field(min_length=1, max_length=256)
+    q: str = Field(max_length=256)
+    conditions: search_conditions.Conditions | None = None
     source: Literal["archive", "imap"] | None = None
     path: str | None = Field(default=None, min_length=1, max_length=1024)
     agent_folder_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
@@ -48,7 +49,10 @@ class Search(BaseModel):
         if any(ord(c) < 32 or ord(c) == 127 or 0xd800 <= ord(c) <= 0xdfff for c in self.q):
             raise ValueError("Invalid search text")
         self.q = self.q.strip()
-        if not self.q:
+        conditions = self.conditions
+        if conditions and self.scope != "archive":
+            raise ValueError("Hermes filters require archive search")
+        if not self.q and not (conditions and (conditions.sender or conditions.period or conditions.clip)):
             raise ValueError("Missing query")
         selectors = sum(x is not None for x in (self.path, self.agent_folder_id, self.collection))
         if self.scope == "folder":
@@ -61,6 +65,10 @@ class Search(BaseModel):
 
 def cursor_key(request):
     context = request.model_dump(exclude={"cursor", "limit"})
+    if request.conditions is None:
+        context.pop("conditions", None)  # Keep existing search cursors valid.
+    elif request.conditions.window:
+        context["start"] = request.conditions.window[0].isoformat()
     context["owner"] = owner_key()
     return hmac.digest(settings.secret_key.encode(), b"mail-search-v1:" + json.dumps(context, sort_keys=True).encode(), "sha256")
 
@@ -84,13 +92,19 @@ def decode_cursor(token, key):
     raise HTTPException(409, detail={"code": "search_changed"})
 
 
+def _contains(column, term, sqlite):
+    if sqlite:
+        return func.unicode_casefold(column).contains(term.casefold(), autoescape=True)
+    return column.icontains(term, autoescape=True)
+
+
 def archive_match(db, query):
+    if not query:
+        return literal(True), literal(False)
     sqlite = db.get_bind().dialect.name == "sqlite"
 
     def contains(column, term=query):
-        if sqlite:
-            return func.unicode_casefold(column).contains(term.casefold(), autoescape=True)
-        return column.icontains(term, autoescape=True)
+        return _contains(column, term, sqlite)
 
     def address_matches(column):
         values = (func.json_each(column) if sqlite else func.json_array_elements_text(column)).table_valued("value")
@@ -127,6 +141,21 @@ async def archive_page(db, req, position):
     ).outerjoin(EmailReaderHeaders, EmailReaderHeaders.email_id == Email.id).where(
         Email.archive_trashed_at.is_(None), or_(direct, html),
     )
+    conditions = req.conditions
+    if conditions:
+        sqlite = db.get_bind().dialect.name == "sqlite"
+        if conditions.sender:
+            stmt = stmt.where(_contains(Email.sender, conditions.sender, sqlite))
+        if conditions.window:
+            start, end = conditions.window
+            stmt = stmt.where(Email.received_at >= start, Email.received_at < end)
+        if conditions.clip:
+            # Exclude empty metadata in SQL before paging. Classify the
+            # remaining rows exactly like the paperclip in the message list.
+            metadata = Email.attachments_metadata
+            kind = func.json_type(metadata) if sqlite else func.json_typeof(metadata)
+            stmt = stmt.where(func.json_array_length(case((kind == "array", metadata))) > 0)
+            stmt = stmt.add_columns(metadata)
     if req.path:
         stmt = stmt.where(or_(*(select(1).where(model.email_id == Email.id, model.folder == req.path).exists()
                                for model in (retained, live))))
@@ -168,6 +197,8 @@ async def archive_page(db, req, position):
                 return results, after, partial
             scanned += 1
             after = [row.received_at.isoformat(), row.id, partial]
+            if conditions and conditions.clip and not has_attachments(row.attachments_metadata):
+                continue
             if visible is not None and row.id not in visible:
                 continue
             if individual is not None:
@@ -202,6 +233,16 @@ async def archive_page(db, req, position):
     return results, None, partial
 
 
+@router.post("/search/interpret")
+async def interpret_search(question: search_conditions.Question, request: Request,
+                           response: Response) -> search_conditions.Proposal:
+    from src.api.context_analysis import ask_context
+
+    response.headers["Cache-Control"] = "private, no-store"
+    answer = await ask_context(request, search_conditions.PROMPT, {"phrase": question.phrase})
+    return search_conditions.proposal(answer)
+
+
 @router.post("/search")
 async def search_messages(req: Search, response: Response, db: AsyncSession = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
@@ -217,7 +258,8 @@ async def search_messages(req: Search, response: Response, db: AsyncSession = De
             raise HTTPException(503, detail={"code": "imap_search_unavailable"}) from exc
     else:
         results, after, partial = await archive_page(db, req, position)
-        files = await attachment_ids(db, {item["archive_id"] for item in results})
+        ids = {item["archive_id"] for item in results}
+        files = ids if req.conditions and req.conditions.clip else await attachment_ids(db, ids)
         for item in results:
             item["has_attachments"] = item["archive_id"] in files
     return {"results": results, "next_cursor": encode_cursor(after, key), "partial": partial}

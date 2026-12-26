@@ -102,6 +102,7 @@ const server=createServer(async(req,res)=>{
     state.attached.push({id:'upload'+state.attached.length,name:decodeURIComponent(req.headers['x-file-name']),size:Buffer.concat(chunks).length});
     return json({version:1+state.attached.length,uploaded_files:state.attached});
   }
+  if(req.method==='POST' && p===api+'/mail-chat/history') return json({items:[],before:null});
   if(p.startsWith('/api/')) state.unexpected.push(req.method+' '+p);
   json({},404);
 });

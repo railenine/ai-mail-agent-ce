@@ -32,9 +32,10 @@ const server = createServer(async (req, res) => {
   }
   if (pathname === api + '/compose/lookup' && req.method === 'POST') return json({drafts:[]});
   if (pathname === api + '/signature' && req.method === 'GET') return json({version:1,enabled:true,text:'Team'});
-  const section = pathname.match(/^\/api\/workspace\/settings\/(sync|profile|learning)$/)?.[1];
+  const section = pathname.match(/^\/api\/workspace\/settings\/(sync|profile|learning|memory)$/)?.[1];
   if (section) {
     if (req.method === 'GET') {
+      if (section === 'memory' && settings.rejectMemory) return json({},503);
       reads.push(section);
       return json(settings[section]);
     }
@@ -45,6 +46,21 @@ const server = createServer(async (req, res) => {
       const payload = JSON.parse(raw);
       writes.push({section, payload});
       if (payload.revision !== settings[section].revision) return json({}, 409);
+      if (section === 'memory') {
+        const {items} = settings.memory;
+        const index = items.findIndex(item => item.id === payload.id);
+        if (payload.text === 'invalid') return json({},422);
+        if (payload.action === 'add') items.unshift({id:'manual',source:'owner',text:payload.text});
+        else if (index < 0) return json({},409);
+        else if (payload.action === 'edit') {
+          const current = items[index];
+          items[index] = {...current,source:current.source === 'observed' ? 'corrected' : current.source,text:payload.text};
+        }
+        else if (payload.action === 'delete') items.splice(index,1);
+        else return json({},422);
+        settings.memory.revision = String(+payload.revision + 1);
+        return json(settings.memory);
+      }
       settings[section] = {...settings[section], ...payload, revision:String(+payload.revision + 1)};
       if (section === 'learning') settings.learning.since = payload.mode === 'new' ? '2026-12-12T12:00:00Z' : null;
       return json(settings[section]);
@@ -74,6 +90,11 @@ const server = createServer(async (req, res) => {
 
 async function exercise(page, port, width) {
   settings = {
+    memory: {revision:'0',limit:48,max_length:300,items:[
+      'MOQ — заказ и объём партии', 'ETA — перевозка, сроки и поставка', 'SKU — ассортимент и товарная матрица',
+      'FOB — цены и коммерческие условия', 'Партии указываем в штуках', 'Макеты согласуем до запуска производства',
+      'Упаковка — упаковка и макеты', 'Q7 · <b>партия</b>',
+    ].map((text,i)=>({id:'term'+i,source:i===4?'owner':i===5?'corrected':'observed',text}))},
     learning: {revision:'0',mode:'all',enabled:true,since:null},
     sync: {revision:'1',interval_seconds:30,reserve_gb:2,state:'idle',last_scan_at:null,connected:true},
     profile: {revision:'1',name:'Алексей',role:'Менеджер',duties:['Контроль поставок'],preferences:['Краткие ответы']},
@@ -342,9 +363,132 @@ async function exercise(page, port, width) {
   assert.equal(settings.sync.interval_seconds,120);
   assert.equal(settings.sync.incremental_imap,true);
   assert.equal(writes.length,7);
+  settings.rejectMemory = true;
+  await open();
+  await select('hermes');
+  await until('Unavailable memory can retry',()=>visible('#memoryReload'));
+  settings.rejectMemory = false;
+  await click('#memoryReload');
+  const memoryList = () => page.inspect("document.querySelector('#memoryList').textContent");
+  await until('Memory loaded',()=>visible('#memoryMore:enabled'));
+  assert(!await visible('#memoryScope'));
+  await checkTab('hermes');
+  assert.match(await memoryList(), /Из писемMOQ/);
+  await shot('memory');
+  await click('#memoryMore');
+  assert.match(await memoryList(),/Q7 · <b>партия<\/b>/);
+  assert(!await visible('#memoryList b'));
+  await set('#memorySearch','moq');
+  assert(!/Q7/.test(await memoryList()));
+  await click('[data-memory-edit]');
+  assert.equal(await value('#memoryText'),settings.memory.items[0].text);
+  await set('#memoryText','MOQ — объём партии');
+  await click('#memorySave');
+  await until('Correction saved',async()=>/Исправлено вамиMOQ — объём партии/.test(await memoryList()));
+  assert.deepEqual(writes.at(-1),{section:'memory',payload:{action:'edit',id:'term0',revision:'0',text:'MOQ — объём партии'}});
+  await click('#memoryAdd');
+  await set('#memoryText','a\nb');
+  await click('#memorySave');
+  assert(await visible('#memoryText[aria-invalid=true]'));
+  assert.equal(writes.length,8);
+  await set('#memoryText','invalid');
+  await click('#memorySave');
+  await until('Input rejected',()=>visible('#memorySave:enabled'));
+  assert.equal(await value('#memoryText'),'invalid');
+  await set('#memoryText','Новые поставки по средам');
+  await click('#mailSettingsClose');
+  await click('#settingsCommit');
+  await until('Memory persisted on close',async()=>!await visible(dialog));
+  assert.deepEqual(writes.at(-1),{section:'memory',payload:{action:'add',revision:'1',text:'Новые поставки по средам'}});
+  await until('Cleared local entries',async()=>!(await memoryList()) && !await value('#memoryText'));
+  await load();
+  await open();
+  await select('hermes');
+  await until('New entry restored',async()=>/Добавлено вамиНовые поставки по средам/.test(await memoryList()));
+  await click('[data-memory-edit]');
+  await set('#memoryText','Правка');
+  settings.memory.revision = '3';
+  await click('#memorySave');
+  await until('Stale changes blocked',()=>visible('#memoryReload'));
+  assert(await visible('#memorySave:disabled'));
+  assert.equal(await value('#memoryText'),'Правка');
+  await click('#memoryReload');
+  await until('Memory refreshed',()=>visible('#memoryAdd:enabled'));
+  await set('#memorySearch','MOQ');
+  await click('[data-memory-delete]');
+  await shot('memory-confirm');
+  await click('#memoryCancel');
+  assert.equal(writes.length,11);
+  await click('[data-memory-delete]');
+  await click('#memoryConfirm');
+  await until('Memory deleted',async()=>await visible('#memoryAdd:enabled') && !await memoryList());
+  assert.deepEqual(writes.at(-1),{section:'memory',payload:{action:'delete',id:'term0',revision:'3'}});
+  await set('#memorySearch','');
+  assert.match(await memoryList(),/Новые поставки/);
+  await checkTab('hermes');
+  await close();
+  const examples = [
+    {id:'translate1',scope:'translate',source:'correction',text:'В переводах оставлять коды моделей без изменений'},
+    {id:'summary1',scope:'summary',source:'success',text:'Выносить ближайший срок в начало сводки'},
+    {id:'draft1',scope:'draft',source:'success',text:'Запрашивать дату готовности партии'},
+    {id:'chat1',scope:'chat',source:'correction',text:'Отдельно отмечать предположения о сроках'},
+  ];
+  settings.memory.items.unshift(...examples);
+  settings.memory.lesson_limit = 12;
+  await open();
+  await select('hermes');
+  await until('Scoped lessons',()=>visible('#memoryScope:enabled'));
+  await checkTab('hermes');
+  const info = id => page.inspect('document.getElementById('+JSON.stringify(id)+').textContent');
+  assert.match(await info('memoryCount'),/Ваши записи 3 из 48/);
+  assert.match(await info('memoryScope'),/Переводы · 1 из 12/);
+  assert.match(await memoryList(),/Исправление · Переводы/);
+  assert.match(await memoryList(),/Удачный приём · Черновики/);
+  assert.match(await memoryList(),/Исправление · Ответы в чате/);
+  await shot('rules');
+  await set('#memorySearch','УДАЧНЫЙ');
+  assert.match(await memoryList(), /Сводки/);
+  assert(!/Исправление/.test(await memoryList()));
+  await set('#memoryScope','draft');
+  assert(!/Сводки/.test(await memoryList()));
+  await set('#memorySearch','парти');
+  await click('[data-memory-edit]');
+  assert.match(await info('memoryOperation'), /Удачный приём · Черновики/);
+  assert.equal(await value('#memoryText'), examples[2].text);
+  const revised = 'Уточнять дату и объём первой партии';
+  await set('#memoryText',revised);
+  await shot('rule-edit');
+  await click('#memorySave');
+  await until('Scoped rule saved',async()=>await visible('#memoryScope:enabled') && (await memoryList()).includes(revised));
+  assert.deepEqual(writes.at(-1),{section:'memory',payload:{action:'edit',id:'draft1',revision:'4',text:revised}});
+  assert.equal(await value('#memoryScope'),'draft');
+  assert.match(await memoryList(),/Удачный приём · Черновики/);
+  await set('#memoryScope','translate');
+  assert(!/Черновики/.test(await memoryList()));
+  await click('[data-memory-delete]');
+  assert.match(await info('memoryOperation'),/Исправление · Переводы/);
+  assert.match(await info('memoryHint'),/История чатов и письма сохранятся/);
+  assert(!/Исходную связь/.test(await info('memoryHint')));
+  const before = writes.length;
+  await click('#memoryCancel');
+  assert.equal(writes.length,before);
+  await click('[data-memory-delete]');
+  await click('#memoryConfirm');
+  await until('Translation rule removed',async()=>await visible('#memoryScope:enabled') && !await memoryList());
+  assert.deepEqual(writes.at(-1),{section:'memory',payload:{action:'delete',id:'translate1',revision:'5'}});
+  assert.match(await info('memoryScope'),/Переводы · 0 из 12/);
+  await close();
+  await until('Rule labels cleared',async()=>!await info('memoryScope'));
+  settings.memory.items = [];
+  await open();
+  await select('hermes');
+  await until('Empty memory',()=>visible('#memoryAdd:enabled'));
+  assert(!await visible('#memoryScope') && !await visible('#memorySearch'));
+  assert.match(await info('memoryCount'), /Память пока пуста/);
+  await close();
   assert.deepEqual(unexpected, []);
   assert.deepEqual(page.counts, {runtimeExceptions:0,blockedHttpDestinations:0});
-  console.log('PASS ' + width + 'px: settings navigation, persistence, width reset, folder actions, shortcuts, sync, profile and learning scope');
+  console.log('PASS ' + width + 'px: settings navigation, persistence, width reset, folder actions, shortcuts, sync, profile, learning scope, memory CRUD, conflict and scoped feedback rules');
 }
 
 let browser;
