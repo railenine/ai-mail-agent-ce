@@ -47,8 +47,15 @@
   & .lib-file { display:grid; gap:2px; min-width:0; }
   & .lib-file :is(span,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   & small { display:block; font-size:.8125rem; color:var(--muted); }
-  & .lib-bar { border-top:1px solid var(--divider); border-bottom:none; }
-  & .lib-compare { flex:none; }
+  & .lib-bar {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 12px;
+    border-top:1px solid var(--divider); border-bottom:none; max-height:44dvh; overflow:auto;
+  }
+  & .lib-bar .lib-status { grid-column:1/-1; color:var(--warning); }
+  & .lib-status:empty { display:none; }
+  & .lib-choices { display:flex; gap:8px; align-items:center; }
+  & :is(.lib-choices,.lib-doc-footer) .button { justify-content:center; text-align:center; }
+  & :is(.lib-choices,.lib-doc-footer) .button:disabled { opacity:.55; cursor:not-allowed; }
   & .lib-picked { display:grid; min-width:0; gap:4px; color:var(--muted); font-size:.8125rem; }
   & .lib-chip span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   & summary { color:var(--muted); font-size:.8125rem; cursor:pointer; }
@@ -56,6 +63,32 @@
     display:flex; gap:5px; align-items:center; background:var(--selected); color:var(--accentText); border:0; padding:4px 8px; border-radius:5px;
     min-width:0; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   }
+  & .lib-doc-list { display:grid; gap:8px; margin-block:12px 16px; }
+  & .lib-doc-preview {
+    display:grid; gap:4px 10px; align-items:center; grid-template-columns:minmax(0,1fr) auto;
+    border:1px solid var(--divider); border-radius:8px; padding:10px 12px;
+  }
+  & .lib-doc-preview :is(small,details) { grid-column:1/-1; min-width:0; }
+  & .lib-doc-preview summary { color:var(--accentText); width:fit-content; padding:4px 0; }
+  & .lib-doc-preview pre {
+    white-space:pre-wrap; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain;
+    padding:10px; background:var(--canvas); border-radius:6px; margin:4px 0 0; max-height:28dvh;
+    font:inherit; font-size:.875rem; tab-size:3;
+  }
+  & .lib-doc-preview img { display:block; margin:6px auto; max-width:100%; max-height:32dvh; object-fit:contain; }
+  & .lib-doc-form, & .lib-doc-answer { display:grid; gap:10px; margin:0; min-width:0; }
+  & .lib-doc-form textarea {
+    width:100%; min-width:0; max-height:32dvh; resize:vertical; border:1px solid var(--control-border);
+    color:var(--text); background:var(--surface); border-radius:8px; padding:10px; font:inherit; font-size:1rem;
+  }
+  & .lib-doc-warning { padding-inline-start:10px; border-inline-start:2px solid var(--accentText); }
+  & .lib-doc-footer { display:flex; align-items:center; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+  & .lib-doc-footer .lib-status { margin-inline-end:auto; }
+  & .lib-doc-text { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
+  & .lib-doc-text .lib-source { min-height:0; display:inline; padding:0; }
+  & .lib-doc-answer { padding:14px; border:1px solid var(--divider); border-radius:8px; }
+  & .lib-doc-answer strong { color:var(--accentText); }
+  & .lib-doc-error { color:var(--warning); }
   & .lib-versions { grid-template-columns:repeat(2,minmax(0,1fr)); }
   & .lib-version { display:flex; flex-direction:column; gap:4px; border:1px solid var(--divider); border-radius:7px; padding:10px; }
   & .lib-version label { margin-top:auto; }
@@ -79,7 +112,14 @@
   #mailLibrary {
     width:100%; height:100dvh; max-height:100dvh; border:0; border-radius:0;
     & .dialog-heading, & .lib-content, & .lib-bar { padding:10px 12px; }
-    & .lib-bar { padding-bottom:max(10px,env(safe-area-inset-bottom)); gap:6px; }
+    & .lib-bar { grid-template-columns:minmax(0,1fr); padding-bottom:max(10px,env(safe-area-inset-bottom)); gap:6px; }
+    & .lib-choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+    & .lib-choices .button { padding-inline:4px; white-space:normal; font-size:.8125rem; }
+    & .lib-picked { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    & .lib-picked:not(:has(> :nth-child(2))) { grid-template-columns:minmax(0,1fr); }
+    & .lib-doc-preview { padding:8px 10px; gap:2px 6px; }
+    & .lib-doc-preview summary { padding-block:8px; }
+    & .lib-doc-answer { padding:10px; }
     & .lib-content { scrollbar-gutter:auto; }
     & h2 { font-size:17px; }
     & .lib-tools { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }

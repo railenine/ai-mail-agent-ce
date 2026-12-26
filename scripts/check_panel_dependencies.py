@@ -11,7 +11,7 @@ from packaging.utils import canonicalize_name as canonical
 ROOT = Path(__file__).resolve().parents[1]
 # SQLAlchemy URLs, Settings.env_file and Uvicorn's automatically selected backends.
 DYNAMIC = {"asyncpg", "aiosqlite", "python-dotenv", "httptools", "uvloop"}
-IMPORT_NAMES = {"dotenv": "python-dotenv", "yaml": "pyyaml"}
+IMPORT_NAMES = {"dotenv": "python-dotenv", "yaml": "pyyaml", "PIL": "pillow"}
 # Tools included in the Python base image. Check them if required by the app.
 BOOTSTRAP = {"pip", "wheel", "setuptools", "packaging"}
 

@@ -63,6 +63,7 @@ jobs:
       - name: Verify the file library, XLSX quotes, contacts and projects on desktop and mobile
         run: |
           node scripts/smoke_compare.mjs /usr/bin/google-chrome
+          node scripts/smoke_documents.mjs /usr/bin/google-chrome
           node scripts/smoke_thread_files.mjs /usr/bin/google-chrome
       - name: Verify reader flags and favorites on desktop and narrow screens
         run: node scripts/smoke_workspace_marks.mjs /usr/bin/google-chrome

@@ -11,6 +11,7 @@ from sqlalchemy import Text, case, cast, func, select
 
 from src.api import archive_assist, mail_search
 from src.api.archive_assist import ArchiveId, Assistance
+from src.api.mail_documents import DocumentRef, DocumentSelection
 from src.db import Email, EmailReaderHeaders
 from src.mail.archive_threads import _html_text
 from src.mail.hermes_learning import learned_work_context
@@ -32,7 +33,9 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     scope: Literal["thread", "mailbox"]
     preset: Literal["summary", "translate", "draft", "title", "note",
-                    "overview", "explain_selection", "translate_selection"] | None = None
+                    "overview", "explain_selection", "translate_selection", "documents", "research"] | None = None
+    files: list[DocumentRef] | None = Field(default=None, min_length=1, max_length=4, exclude=True, repr=False)
+    consent: bool = Field(default=False, exclude=True, repr=False)
     # Deliberately absent from job context, diagnostics and restored conversations.
     fresh_ids: list[ArchiveId] | None = Field(default=None, max_length=128, exclude=True, repr=False)
     selection: str | None = Field(default=None, min_length=1, max_length=6000, exclude=True, repr=False)
@@ -50,6 +53,13 @@ class ChatRequest(BaseModel):
 
     @model_validator(mode="after")
     def valid_scope(self):
+        private_request = self.preset in ("documents", "research")
+        if self.consent != private_request or (self.preset == "documents") != (self.files is not None):
+            raise ValueError("File access requires explicit one-shot consent")
+        if private_request and (self.scope != "mailbox" or self.history or not self.instruction):
+            raise ValueError("File questions require an independent mailbox request")
+        if self.files:
+            DocumentSelection(files=self.files)
         if self.fresh_ids is not None and self.preset != "overview":
             raise ValueError("New messages belong only to an overview")
         if (self.preset in ("explain_selection", "translate_selection")) != (self.selection is not None):
@@ -69,7 +79,7 @@ class ChatRequest(BaseModel):
         if not self.instruction and not self.preset:
             raise ValueError("Enter a question or choose an action")
         if self.scope == "mailbox":
-            if self.preset:
+            if self.preset and not private_request:
                 raise ValueError("Quick actions require a selected thread")
             if any(value is not None for value in (self.email_id, self.thread_anchor, self.folder_path, self.agent_folder_id)):
                 raise ValueError("Mailbox chat does not take a selected thread")
@@ -243,6 +253,12 @@ async def _personal_reply(db, payload, progress_callback):
 
 
 async def run_chat(db, payload: ChatRequest, progress_callback):
+    if payload.preset == "documents":
+        from src.api.mail_documents import answer
+        return await answer(db, payload, progress_callback)
+    if payload.preset == "research":
+        from src.api.document_research import research
+        return await research(db, payload.instruction, progress_callback)
     if payload.preset == "overview" or payload.selection is not None:
         from src.api.context_analysis import analyse
 

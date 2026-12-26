@@ -192,6 +192,7 @@ body[data-assistant-layout="single"] #mailAssistant {
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   @supports (background-clip: text) and (-webkit-text-fill-color: transparent) {
     #mailAssistant[data-busy=true] #assistantStatus:not(:empty),
+    #mailLibrary .lib-doc-footer:has(.lib-doc-stop:not([hidden])) [role=status],
     #smartFilingDialog[data-state=loading] #smartFilingStatus,
     .hermes-translation[data-state=pending] [role=status] {
       width: fit-content;
@@ -355,3 +356,11 @@ html[data-design="next"] .reader-title-line .assistant-launcher[data-return-answ
 #mailAssistant .assistant-turn, #assistantStatus { overflow-wrap: anywhere; min-width: 0; }
 #mailAssistant .assistant-question, #mailAssistant .assistant-answer { min-width: 0; }
 #assistantContext .assistant-thread-label { align-self: center; }
+#assistantResearchNotice:not([hidden]) {
+  display:grid; gap:3px; margin-bottom:8px; border-inline-start:2px solid var(--accentText);
+  padding-inline-start:9px; font-size:.8125rem; line-height:1.4; color:var(--muted);
+  max-height:calc(var(--hx-height) * .24); overflow:auto; overflow-wrap:anywhere;
+}
+#assistantResearchNotice strong { color:var(--accentText); font-weight:600; }
+#assistantQuickActions [data-assistant-action="research"] { color:var(--accentText); }
+#assistantPresetLabel[data-selected] { white-space:normal; overflow-wrap:anywhere; }
