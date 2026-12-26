@@ -22,7 +22,7 @@ LIFETIME = 30 * 24 * 3600
 THREAD_PATH = re.compile(r"/mail/thread/[1-9][0-9]{0,9}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 DESIGN = Path(__file__).resolve().parents[2] / "design"
-# Before sign-in only the logo is public. Embed the same stylesheet in both steps.
+# Before sign-in only the logo and tab icon are public assets. Embed the same stylesheet in both steps.
 LOGIN_STYLES = (DESIGN / "panel-login.css").read_text("utf-8")
 LOGIN_PAGE = Template((DESIGN / "panel-login.html").read_text("utf-8"))
 TOTP_PAGE = Template((DESIGN / "panel-totp.html").read_text("utf-8"))

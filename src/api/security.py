@@ -54,7 +54,7 @@ async def protect_panel(request: Request, call_next):
     request.state.panel_cookie_authenticated = False
     if settings.app_auth_enabled:
         path = request.scope["path"]
-        if path == "/static/mail-logo.svg" and request.method in {"GET", "HEAD"}:
+        if path in {"/static/mail-logo.svg", "/static/mail-bird.svg"} and request.method in {"GET", "HEAD"}:
             return with_headers(request, await call_next(request))
         if path in {"/login", "/logout"}:
             if not allowed_write(request):

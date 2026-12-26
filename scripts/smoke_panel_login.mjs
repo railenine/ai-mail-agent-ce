@@ -43,7 +43,10 @@ with tempfile.TemporaryDirectory() as directory:
   cwd:fileURLToPath(new URL('../', import.meta.url)), encoding:'utf8',
   env:Object.fromEntries(['PATH','LD_LIBRARY_PATH','SystemRoot','TEMP','TMP','TMPDIR','HOME','USERPROFILE'].map(key => [key, process.env[key]])),
 }));
-const logo = await readFile(new URL('../static/mail-logo.svg', import.meta.url));
+const branding = new Map([
+  ['/static/mail-logo.svg', await readFile(new URL('../static/mail-logo.svg', import.meta.url))],
+  ['/static/mail-bird.svg', await readFile(new URL('../static/mail-bird.svg', import.meta.url))],
+]);
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture.invalid');
   function html(body, status = 200) {
@@ -51,9 +54,9 @@ const server = createServer(async (req, res) => {
       'Content-Security-Policy':pages.csp});
     res.end(body);
   }
-  if (url.pathname === '/static/mail-logo.svg') {
+  if (branding.has(url.pathname)) {
     res.writeHead(200, {'Content-Type':'image/svg+xml'});
-    return res.end(logo);
+    return res.end(branding.get(url.pathname));
   }
   if (url.pathname === target) return html('<p id="thread">42</p>');
   if (url.pathname !== '/login') return html('Unknown path', 404);
@@ -89,7 +92,9 @@ async function exercise(page, port, width, height, theme) {
       return {
         theme:getComputedStyle(document.documentElement).colorScheme,
         step:form.querySelector('.step').textContent.trim(),
-        logo:form.querySelector('img').naturalWidth > 0,
+        logo:form.querySelector('img').naturalWidth > 0 &&
+          form.querySelector('img').getAttribute('src') === '/static/mail-logo.svg?v=swallow-1' &&
+          document.querySelector('link[rel=icon]')?.getAttribute('href') === '/static/mail-bird.svg?v=swallow-1',
         fits:document.documentElement.scrollWidth <= innerWidth && form.getBoundingClientRect().top >= -1 &&
           form.getBoundingClientRect().bottom <= innerHeight+1 && controls.every(el => el.scrollWidth <= el.clientWidth+1),
         touch:controls.every(el => el.getBoundingClientRect().height >= 44),

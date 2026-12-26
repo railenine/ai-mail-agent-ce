@@ -12,14 +12,17 @@ async def test_login_brand_is_available_before_sign_in(monkeypatch):
     monkeypatch.setattr(settings, "app_auth_enabled", True)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
         page = await client.get("/login")
-        url = "/static/mail-logo.svg?v=bird-1"
-        assert page.status_code == 200 and f'src="{url}"' in page.text
-        assert f'href="{url}"' in page.text
-        logo = await client.get(url)
-        assert "<title>Mail Bird</title>" in logo.text
-        assert logo.status_code == 200 and logo.headers["content-type"].startswith("image/svg+xml")
-        assert (await client.head("/static/mail-logo.svg")).status_code == 200
-        assert (await client.post("/static/mail-logo.svg")).status_code == 401
+        logo = "/static/mail-logo.svg?v=swallow-1"
+        icon = "/static/mail-bird.svg?v=swallow-1"
+        assert page.status_code == 200 and f'src="{logo}"' in page.text
+        assert f'rel="icon" type="image/svg+xml" href="{icon}"' in page.text
+        for url in (logo, icon):
+            asset = await client.get(url)
+            assert asset.status_code == 200 and asset.headers["content-type"].startswith("image/svg+xml")
+            assert "<title>Ласточка</title>" in asset.text
+            assert ("<rect " in asset.text) == (url == icon)
+            assert (await client.head(url)).status_code == 200
+            assert (await client.post(url)).status_code == 401
         assert (await client.get("/static/mail-workspace.js")).status_code == 401
 
 
