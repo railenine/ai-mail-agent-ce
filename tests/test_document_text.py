@@ -73,6 +73,24 @@ def test_xlsx_shared_strings_and_sparse_columns_only_saved_formula_values():
     assert partial
 
 
+def test_real_sheet_rows_and_pdf_pages_survive_empty_rows():
+    from src.api.document_sources import resolve
+
+    xlsx = package({"xl/worksheets/sheet1.xml": (
+        '<worksheet><sheetData><row r="7" hidden="1"><c r="A7"><v>123</v></c></row>'
+        '<row r="9"><c r="C9"><v>309</v></c></row></sheetData></worksheet>'
+    )})
+    for filename, data, line, expected in (("x.xlsx", xlsx, 2, {"sheet": 1, "row": 9}),
+                                           ("x.pdf", pdf(2), 4, {"page": 2})):
+        locations = []
+        text, partial = extract(filename, data, locations=locations)
+        doc = dict(id=4, part_id=1, source_ref="b"*64, filename=filename, partial=partial,
+                   text=text, locations=locations)
+        _, files, citations = resolve(f"Fact [#4:1:{line}]", [doc], [4], set())
+        assert citations[0]["location"] == {"line": line, **expected}
+        assert files[0]["location"] == citations[0]["location"]
+
+
 def test_xlsx_uses_internal_workbook_order_omitting_unreferenced_or_hidden_values():
     hidden = '<worksheet><sheetData><row><c><v>SECRET</v></c></row></sheetData></worksheet>'
     data = package({

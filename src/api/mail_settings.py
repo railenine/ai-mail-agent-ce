@@ -231,14 +231,31 @@ async def set_learning(value: LearningUpdate, db: AsyncSession = Depends(get_db)
 
 def _status(request, data):
     monitor = getattr(request.app.state, "mail_monitor", None)
+    checks = getattr(request.app.state, "sync_checks", None)
     return dict(data, connected=bool(monitor and monitor.imap.is_connected),
                 state=archive_status["state"] if settings.mail_sync_on_start and settings.imap_enabled else "disabled",
-                last_scan_at=archive_status["last_scan_at"])
+                last_scan_at=archive_status["last_scan_at"], last_success_at=checks.last_success_at if checks else None)
 
 
 @router.get("/sync")
 async def get_sync(request: Request):
     return _status(request, await _settings("sync"))
+
+
+@router.post("/sync/check", responses={202: {"description": "Archive check queued or running"}})
+async def request_sync_check(request: Request, response: Response):
+    result = request.app.state.sync_checks.request()
+    if result["state"] in {"queued", "running"}:
+        response.status_code = 202
+    return result
+
+
+@router.get("/sync/check/{check_id}")
+async def get_sync_check(request: Request, check_id: str):
+    result = request.app.state.sync_checks.get(check_id)
+    if result is None:
+        raise HTTPException(404, detail={"code": "sync_check_not_found"})
+    return result
 
 
 @router.put("/sync")

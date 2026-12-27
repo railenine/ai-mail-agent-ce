@@ -440,17 +440,27 @@ class WorkspaceArchive:
         snapshot = self.verified_catalog(db)
         return snapshot if snapshot and snapshot.index is not None else None
 
-    async def for_read(self, db, *, allow_cold=False):
+    async def for_read(self, db, *, allow_cold=False, require_committed=False):
         """Use persisted archive membership when a live scan cannot describe the archive."""
         if not settings.mail_sync_on_start and not allow_cold:
             return None
         identity = account(db, settings.mail_storage_path)
         async with self._load_lock:
             current = self.current(db)
-            if current or (self.snapshot and self.snapshot.identity != identity):
-                return current
-            if self._local_snapshot and self._local_snapshot.identity == identity:
-                return self._local_snapshot
+            if self.snapshot and self.snapshot.identity != identity:
+                return None
+            if not current and self._local_snapshot and self._local_snapshot.identity == identity:
+                current = self._local_snapshot
+            # A scanner commits individual originals before publishing the catalog.
+            # Writers holding the archive commit lock can recheck those rows without
+            # advertising partial coverage to readers or consuming pending changes.
+            provisional = require_committed and bool(self.pending_coverage)
+            if current:
+                if not provisional:
+                    return current
+                salt = current.index.salt if current.index else secrets.token_bytes(16)
+                index = await load_index(db, current.folders, None, {}, identity[-1], salt)
+                return replace(current, index=index, coverage={}, move_enabled=False)
             generation = self.generation
             membership = ArchivedFolderMembership
             live_matches = select(EmailMailbox.id).where(
@@ -474,7 +484,7 @@ class WorkspaceArchive:
             folders = tuple(folders)
             index = await load_index(db, folders, None, {}, identity[-1], secrets.token_bytes(16))
             local = ArchiveSnapshot(identity, folders, False, {}, datetime.now(UTC), index)
-            if generation == self.generation:
+            if not provisional and generation == self.generation:
                 self._local_snapshot = local
             return local
 

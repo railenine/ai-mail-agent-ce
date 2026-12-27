@@ -287,3 +287,51 @@ async def test_background_loop_survives_unreadable_preferences_and_can_stop(pane
         await updates.background_checks()
     pause.assert_awaited_once()
     catalog.assert_not_called()
+
+
+@pytest.mark.parametrize("action,current,target,direction", [
+    ("install", "0.10.0", "0.11.0", "upgrade"),
+    ("rollback", "0.11.0-rc.1", "0.10.0", "downgrade"),
+])
+async def test_schema_consent_is_bound_to_runtime_and_target(panel, monkeypatch, catalog,
+                                                           action, current, target, direction):
+    http, _ = panel
+    monkeypatch.setattr(updates, "__version__", current)
+    if action == "install":
+        catalog.return_value = dict(RELEASE, version=target)
+        await check(http)
+    endpoint = "updates/" + action
+    plain = dict(version=target, confirm=True)
+    consent = dict(plain, migration=True)
+    values = dict(current=current, rollback=target if action == "rollback" else None)
+    worker(**values)
+    view = (await http.get("updates")).json()
+    before, after = ("a6c881f20ed3", "f4e3b2ca1100") if direction == "upgrade" else ("f4e3b2ca1100", "a6c881f20ed3")
+    assert view[action + "_migration"] == dict(from_revision=before, to_revision=after, direction=direction)
+    assert view["migration_supported"] is False
+    assert (await http.post(endpoint, json=consent)).status_code == 409
+    worker(**values, migration_supported="true")
+    assert (await http.post(endpoint, json=consent)).status_code == 409
+    worker(**values, migration_supported=True)
+    assert (await http.get("updates")).json()["migration_supported"] is True
+    for bad in (plain, dict(plain, migration=False), dict(consent, version="0.11.1")):
+        assert (await http.post(endpoint, json=bad)).status_code == 409
+    for bad in (dict(plain, migration=1), dict(plain, migration="true"), dict(consent, sql="untrusted")):
+        assert (await http.post(endpoint, json=bad)).status_code == 422
+    assert not updates._read("request")
+    assert (await http.post(endpoint, json=consent)).json()["job"]["phase"] == "queued"
+    queued = updates._read("request")
+    assert queued["migration"] is True and queued["current"] == current and queued["version"] == target
+    assert "sql" not in queued and "from_revision" not in queued and "to_revision" not in queued
+    assert (await http.post(endpoint, json=consent)).status_code == 409
+    assert updates._read("request") == queued
+
+
+async def test_regular_update_must_not_request_a_migration(panel):
+    http, _ = panel
+    worker(migration_supported=True)
+    assert (await check(http))["install_migration"] is None
+    assert (await http.post("updates/install", json=dict(INSTALL, migration=True))).status_code == 409
+    assert not updates._read("request")
+    assert (await http.post("updates/install", json=INSTALL)).status_code == 200
+    assert "migration" not in updates._read("request")

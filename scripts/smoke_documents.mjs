@@ -58,7 +58,7 @@ const server=createServer(async(req,res)=>{
   if(p===api+'/mail-chat/history') return json({items:[],before:null});
   if(p===api+'/mail-chat/documents/preview') {
     state.previews.push(body);
-    return json({files:body.files.map(ref=>{
+    return json({preview_id:state.failure?null:'a'.repeat(32),files:body.files.map(ref=>{
       const file=files.find(f=>f.id===ref.id);
       if(state.failure && ref.id===701) return {...file,error:'Документ защищён паролем'};
       return {...file,text:ref.id===702?'':'<b>Содержимое файла</b> '+ref.id,
@@ -144,7 +144,7 @@ async function exercise(page,port,width) {
   state.block=false;
   await click('.lib-doc-send');
   await until('Documents answer',()=>visible('.lib-doc-answer'));
-  assert.deepEqual(state.jobs[1],{scope:'mailbox',preset:'documents',consent:true,files:refs,instruction:privatePrompt});
+  assert.deepEqual(state.jobs[1],{scope:'mailbox',preset:'documents',consent:true,files:refs,instruction:privatePrompt,preview_id:'a'.repeat(32)});
   assert.match(await text('.lib-doc-answer'),/Пропущен/);
   assert.equal(await inspect('document.querySelectorAll(".lib-doc-answer .lib-source").length'),2);
   await shot('answer');

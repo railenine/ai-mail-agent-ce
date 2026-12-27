@@ -27,6 +27,7 @@ from src.mail.imap_client import IMAPClient
 from src.mail.monitor import EmailMonitor
 from src.mail.events import mail_events
 from src.mail.archive import archive_worker
+from src.mail.sync_checks import SyncChecks
 from src.mail.filing_worker import filing_worker
 from src.mail.draft_worker import draft_worker
 from src.mail.delivery_queue import delivery_worker
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
         logger.info("Local database initialized")
 
     app.state.wizard = None
+    app.state.sync_checks = SyncChecks()
     if settings.app_setup_key.get_secret_value():
         wizard = Wizard()
         await wizard.load()
@@ -119,8 +121,9 @@ async def lifespan(app: FastAPI):
                 app.state.sync_settings_changed = asyncio.Event()
                 archive_task = asyncio.create_task(archive_worker(
                     archive_client, settings.mail_storage_path, archive_wakeup, filing_ready=filing_ready,
-                    settings_changed=app.state.sync_settings_changed,
+                    settings_changed=app.state.sync_settings_changed, checks=app.state.sync_checks,
                 ))
+                app.state.sync_checks.attach(archive_task, archive_wakeup)
             await email_monitor.start()
             draft_task = asyncio.create_task(draft_worker(AsyncSessionLocal, settings.mail_storage_path))
         elif not settings.imap_enabled:

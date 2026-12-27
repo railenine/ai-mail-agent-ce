@@ -25,12 +25,13 @@ class _Text:
         self.output = StringIO()
         self.partial = False
         self.truncated = False
+        self.locations = []
 
     @property
     def full(self):
         return self.truncated or self.output.tell() >= MAX_TEXT
 
-    def line(self, text, label=""):
+    def line(self, text, label="", **location):
         text = text.rstrip()
         if not text:
             return
@@ -41,6 +42,8 @@ class _Text:
             self.truncated = True
         if remaining > len(prefix):
             self.output.write(prefix)
+            if location:
+                self.locations.append((self.output.tell(), location))
             self.output.write(text[:remaining - len(prefix)])
 
 
@@ -70,7 +73,7 @@ def _plain(data, extension, out):
             break
         if len(row) > MAX_COLUMNS:
             out.partial = True
-        out.line("\t".join(row[:MAX_COLUMNS]))
+        out.line("\t".join(row[:MAX_COLUMNS]), record=index + 1)
 
 
 class _Tree(ET.TreeBuilder):
@@ -203,7 +206,11 @@ def _xlsx(archive, out):
                 out.partial |= len(value) > MAX_TEXT
             text = "\t".join(cells)
             if text.strip():
-                out.line(text, label)
+                address = row.get("r", "")
+                location = {"sheet": number}
+                if re.fullmatch(r"[1-9][0-9]{0,6}", address):
+                    location["row"] = int(address)
+                out.line(text, label, **location)
                 label = ""
 
 
@@ -260,6 +267,7 @@ def _ods(root, out):
                 break
             if _attribute(row, "visibility", "visible") != "visible":
                 out.partial = True
+                remaining -= _repeat(row, "number-rows-repeated", remaining, out)
                 continue
             cells = []
             for cell in row:
@@ -283,11 +291,11 @@ def _ods(root, out):
             remaining -= count
             text = "\t".join(cells)
             if text.strip():
-                for _ in range(count):
+                for offset in range(count):
                     if out.full:
                         out.partial = True
                         break
-                    out.line(text, label)
+                    out.line(text, label, sheet=number, row=MAX_ROWS - remaining - count + offset + 1)
                     label = ""
 
 
@@ -328,14 +336,14 @@ def _pdf(data, out):
             break
         text = page.extract_text().strip()
         if text:
-            out.line(text, f"Страница {number}\n")
+            out.line(text, f"Страница {number}\n", page=number)
         else:
             out.partial = True
     if not out.output.tell():
         raise _Unavailable("В PDF не найден текстовый слой. Распознавание сканов недоступно.")
 
 
-def extract(filename: str, data: bytes) -> tuple[str, bool]:
+def extract(filename: str, data: bytes, *, locations=None) -> tuple[str, bool]:
     """Return bounded text and whether any content was omitted. Never expose parser diagnostics."""
     extension = "." + filename.rpartition(".")[2].lower() if "." in filename else ""
     if extension not in EXTENSIONS:
@@ -350,10 +358,14 @@ def extract(filename: str, data: bytes) -> tuple[str, bool]:
             _plain(data, extension, out)
         else:
             _office(data, extension, out)
-        text = out.output.getvalue().strip()
+        raw = out.output.getvalue()
+        text = raw.strip()
         if not text:
             raise _Unavailable("В документе нет доступного текста.")
         text.encode("utf-8")
+        if locations is not None:
+            trim = len(raw) - len(raw.lstrip())
+            locations.extend({"start": max(0, pos - trim), **meta} for pos, meta in out.locations)
         return text, out.partial
     except _Unavailable:
         raise

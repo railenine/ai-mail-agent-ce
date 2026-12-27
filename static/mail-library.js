@@ -374,7 +374,7 @@ export function createLibrary(host) {
         try {
           const reply=await host.askDocuments(refs,question.value.trim(),signal,text=>{
             if(alive() && !signal.aborted) progress.textContent=text;
-          });
+          },result.preview_id);
           if(!alive() || signal.aborted) return;
           const sources=new Map(files.map(f=>[f.id,f]));
           const text=node('div',null,'lib-doc-text');

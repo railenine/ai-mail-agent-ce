@@ -11,7 +11,8 @@
   const phases = {
     queued:'В очереди', download:'Загрузка выпуска', verify:'Проверка подписи и файлов',
     build:'Подготовка приложения', backup:'Резервная копия', switch:'Переключение версии',
-    health:'Проверка работоспособности', restore:'Восстановление',
+    rehearsal:'Проверка восстановления и перехода на копии', migrate:'Обновление базы данных',
+    rollback_schema:'Возврат к предыдущей схеме базы', health:'Проверка работоспособности', restore:'Восстановление',
     completed:'Завершено', failed:'Не удалось завершить', recovered:'Рабочая версия восстановлена'
   };
   const running = job => job && !['completed','failed','recovered'].includes(job.phase);
@@ -22,6 +23,22 @@
   let dismissed, lastHistory;
   const onScreen = () => settings.open && settings.dataset.list!=='true' && !document.getElementById('settingsPanel-updates').hidden;
   const target = action => action==='install' ? state?.available?.version : state?.rollback;
+  const planFor = action => state?.[action+'_migration'] ?? null;
+  const databaseResult = job => {
+    if (!job.migration || running(job)) return '';
+    const tested = job.rehearsed===true ? 'Восстановление и переход на копии проверены.' : '';
+    if (job.phase!=='completed') return tested;
+    const result = job.migration.direction==='downgrade' ?
+      'Возвращена предыдущая схема базы.' : 'База данных обновлена.';
+    return [result,tested].filter(Boolean).join(' ');
+  };
+  const supported = action => {
+    const plan = planFor(action);
+    if (plan===null) return true;
+    return state.migration_supported===true && ['upgrade','downgrade'].includes(plan.direction) &&
+      [plan.from_revision,plan.to_revision].every(id=>typeof id==='string' && /^[a-f0-9]{12}$/.test(id)) &&
+      plan.from_revision!==plan.to_revision;
+  };
   const postponed = () => Date.parse(state?.deferred_until)>Date.now();
   const expired = () => !(Date.now()-Date.parse(state?.checked_at)<86400000);
   function notify() {
@@ -43,8 +60,8 @@
       const row = document.createElement('li');
       const heading = document.createElement('strong');
       const detail = document.createElement('span');
-      heading.textContent = title(job)+' · '+phases[job.phase];
-      detail.textContent = [date(job.updated_at),job.message].filter(Boolean).join(' · ');
+      heading.textContent = title(job)+' · '+(phases[job.phase] || 'Обновление');
+      detail.textContent = [date(job.updated_at),job.message,databaseResult(job)].filter(Boolean).join(' · ');
       row.dataset.phase = job.phase;
       row.append(heading,detail);
       return row;
@@ -84,10 +101,12 @@
     ui('Job').hidden = !job;
     if (job) {
       ui('Job').dataset.phase = job.phase;
-      ui('Phase').textContent = title(job)+' · '+phases[job.phase];
-      ui('Progress').hidden = !busy;
+      ui('Phase').textContent = title(job)+' · '+(phases[job.phase] || 'Обновление');
+      ui('Progress').hidden = !busy || reconnecting || !state.worker;
       ui('Message').textContent = job.message;
-      ui('Reconnect').textContent = busy && !state.worker ? 'Последние данные · '+date(job.updated_at) :
+      ui('Result').textContent = databaseResult(job);
+      ui('Result').hidden = !ui('Result').textContent;
+      ui('Reconnect').textContent = busy && (reconnecting || !state.worker) ? 'Последние данные · '+date(job.updated_at) :
         busy ? 'Можно закрыть настройки. После перезапуска связь восстановится автоматически.' :
         job.phase==='completed' ? 'Чтобы загрузить новую версию интерфейса, сохраните изменения и обновите страницу.' : '';
     }
@@ -97,20 +116,32 @@
       ui('Published').textContent = date(available.published_at);
       if (ui('Notes').textContent!==available.notes) ui('Notes').textContent = available.notes;
       ui('Install').textContent = 'Установить '+available.version;
-      ui('Install').disabled = !!blocked || !state.worker || !!state.error || expired();
+      ui('InstallPlan').hidden = planFor('install')===null;
+      ui('Install').disabled = !!blocked || !state.worker || !supported('install') || !!state.error || expired();
       ui('Defer').hidden = !state.notify || postponed();
       ui('Defer').disabled = !!blocked;
       ui('Deferred').textContent = state.notify && postponed() ? 'Напомним '+date(state.deferred_until) : '';
       ui('Deferred').hidden = !ui('Deferred').textContent;
     }
-    ui('Worker').hidden = state.worker;
-    ui('WorkerTitle').textContent = busy ? 'Служба давно не отвечала' : 'Установка на сервере не подключена';
-    ui('WorkerHelp').textContent = busy ?
+    const needsUpgrade = !busy && (available && !supported('install') || state.rollback && !supported('rollback'));
+    const resumeMigration = busy && (job.migration || planFor(job.action));
+    ui('Worker').hidden = state.worker && !needsUpgrade;
+    ui('WorkerCommand').hidden = !!(needsUpgrade || resumeMigration);
+    ui('WorkerTitle').textContent = needsUpgrade ? 'Требуется компонент с поддержкой миграций' :
+      busy ? 'Служба давно не отвечала' : 'Установка на сервере не подключена';
+    ui('WorkerHelp').textContent = resumeMigration ?
+      'Проверьте процесс обновления на сервере. Если он остановился, запустите тот же компонент с поддержкой миграций из прежнего каталога без повторного разрешения на установку.' :
+      needsUpgrade ?
+      'Подключите совместимую версию компонента обновления на сервере. Панель проверит подключение автоматически.' :
+      busy ?
       'Сборка может занять несколько минут. Проверьте процесс обновления на сервере. Только если он остановился, запустите его снова из прежнего каталога.' :
       'Для стандартной установки с Docker запустите эту команду в каталоге приложения на сервере.';
     ui('Previous').hidden = !state.rollback || !!busy || !!confirmation;
     ui('Rollback').textContent = 'Вернуть '+(state.rollback || '');
-    ui('Rollback').disabled = !!blocked || !state.worker;
+    ui('RollbackHelp').textContent = planFor('rollback')!==null ?
+      'Потребуется изменить структуру базы данных. Письма и статусы задач сохранятся.' :
+      'Откат приложения с сохранением новых писем.';
+    ui('Rollback').disabled = !!blocked || !state.worker || !supported('rollback');
     ui('Confirmation').hidden = !confirmation;
     ui('Channel').value = state.channel;
     ui('ChannelHelp').textContent = state.channel==='rc' ?
@@ -161,7 +192,7 @@
       if (pending.controller.signal.aborted) return;
       const conflict = reason.status===409 || reason.status===422;
       reconnecting = !conflict && (reconnecting || write || running(state?.job));
-      error = reconnecting ? 'Восстанавливаем связь с сервером… Статус обновится автоматически.' :
+      error = reconnecting ? 'Восстанавливаем связь с сервером… Получим статус автоматически, когда панель снова будет доступна. Повторять действие не нужно.' :
         conflict ? 'Состояние изменилось. Запросите актуальные данные перед повторным подтверждением.' :
         'Не удалось получить состояние обновлений. Проверьте соединение и повторите запрос.';
       if (action==='defer' && !onScreen()) {
@@ -178,20 +209,41 @@
 
   function begin(action) {
     const version = target(action);
-    if (!version || !state.worker || request?.action || confirmation || error || running(state.job)) return;
+    if (!version || !state.worker || !supported(action) || request?.action || confirmation || error || running(state.job)) return;
     clearTimeout(timer);
     request?.controller.abort();
     request=undefined;
-    confirmation={action,version};
+    const plan=planFor(action);
+    confirmation={action,version,plan};
     const install=action==='install';
     ui('Question').textContent = (install?'Установить версию ':'Вернуть версию ')+version+'?';
-    ui('Explanation').textContent = install ?
-      'Сервер проверит подпись, подготовит резервную копию и проверит запуск. При сбое он попробует восстановить рабочую версию.' :
-      'Сервер вернёт предыдущую совместимую версию приложения. Новые письма сохранятся. При сбое запуска сервер попробует восстановить рабочую версию.';
+    ui('Migration').checked = false;
+    ui('Consent').hidden = ui('Plan').hidden = !plan;
+    ui('Confirm').disabled = !!plan;
+    if (plan) {
+      const down = plan.direction==='downgrade';
+      ui('Confirmation').dataset.direction = plan.direction;
+      ui('Plan').querySelector('details').open = false;
+      ui('Revisions').textContent = plan.from_revision+' → '+plan.to_revision;
+      ui('Explanation').textContent = down ?
+        'Письма и статусы задач сохранятся. Даты установки флагов и смены статусов, а также версии флагов останутся только в резервной копии.' :
+        'Для новых функций потребуется обновить структуру базы данных. Письма и статусы задач сохранятся.';
+      ui('PlanAction').textContent = down ? 'Вернёт предыдущую схему базы и проверит запуск приложения.' :
+        'Обновит рабочую базу и проверит запуск приложения.';
+      ui('Downtime').textContent = 'Сохраните изменения. На время копирования и перехода панель отключится. При сбое сервер попробует вернуть рабочую версию.';
+      ui('ConsentLabel').textContent = down ? 'Подтверждаю откат базы с удалением дат и версий флагов' :
+        'Подтверждаю обновление базы данных';
+    } else {
+      delete ui('Confirmation').dataset.direction;
+      ui('Explanation').textContent = install ?
+        'Сервер проверит подпись, подготовит резервную копию и проверит запуск. При сбое он попробует восстановить рабочую версию.' :
+        'Сервер вернёт предыдущую совместимую версию приложения. Новые письма сохранятся. При сбое запуска сервер попробует восстановить рабочую версию.';
+      ui('Downtime').textContent = 'Сохраните изменения. Во время перезапуска почта будет ненадолго недоступна.';
+    }
     ui('Confirm').textContent = (install?'Установить ':'Вернуть ')+version;
     render();
-    ui('Cancel').focus();
-    ui('Confirmation').scrollIntoView({block:'nearest'});
+    ui(plan?'Migration':'Cancel').focus({preventScroll:true});
+    ui('Confirmation').scrollIntoView({block:plan?'start':'nearest'});
   }
   function cancel(focus=false) {
     if (!confirmation) return;
@@ -204,12 +256,16 @@
   ui('Install').addEventListener('click',()=>begin('install'));
   ui('Rollback').addEventListener('click',()=>begin('rollback'));
   ui('Cancel').addEventListener('click',()=>cancel(true));
+  ui('Migration').addEventListener('change',()=>{
+    if (confirmation?.plan) ui('Confirm').disabled = !ui('Migration').checked;
+  });
   ui('Confirm').addEventListener('click',()=>{
     if (!confirmation || !onScreen()) return;
-    const {action,version}=confirmation;
+    const {action,version,plan}=confirmation;
+    if (plan && !ui('Migration').checked) return;
     confirmation=undefined;
-    if (target(action)!==version || !state?.worker) return refresh();
-    void refresh(action,{version,confirm:true});
+    if (target(action)!==version || !state?.worker || !supported(action) || planFor(action)!==plan) return refresh();
+    void refresh(action,{version,confirm:true,...(plan?{migration:true}:{})});
     document.getElementById('settingsPanel-updates').scrollTop=0;
   });
   for (const field of fields) field.addEventListener('change',()=>{

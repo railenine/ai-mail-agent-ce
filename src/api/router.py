@@ -1,7 +1,7 @@
 """Main API router with all endpoints."""
 
 from fastapi import APIRouter
-from src.api import capabilities, unread_from, community_updates
+from src.api import capabilities, unread_from, community_updates, task_assistant
 from src.api import file_library, file_explanation, mail_contacts, mail_projects, project_questions
 from src.api import mail_context, mail_today, draft_review, mail_feedback
 from src.api import archive_trash, filing_filters, folder_threading, mail_marks, mail_search, message_trash, physical_folders
@@ -50,6 +50,7 @@ api_router.include_router(unread_from.router, prefix="/workspace", tags=["worksp
 api_router.include_router(thread_files.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(followup.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(flag_tasks.router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(task_assistant.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(personal.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(mail_marks.router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(mail_search.router, prefix="/workspace", tags=["workspace"])

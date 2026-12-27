@@ -101,6 +101,9 @@ class Email(Base):
     follow_up: Mapped[Optional[FollowUp]] = mapped_column(
         String(16), CheckConstraint("follow_up IN ('todo', 'in_progress', 'done')"), nullable=True,
     )
+    flagged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    flag_version: Mapped[Optional[str]] = mapped_column(String(32))
     imap_identifiers: Mapped[Optional[List[Any]]] = mapped_column(JSON, default=list, nullable=True)
     raw_archive_path: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
 

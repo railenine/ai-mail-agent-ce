@@ -15,6 +15,8 @@ router = APIRouter(dependencies=[Depends(require_owner_session)])
 FEATURES = (
     "compose.drafts", "compose.queue", "tasks.flags", "files.library", "hermes.chat",
     "hermes.documents.jobs.v1", "hermes.research.consent.v1", "updates",
+    "tasks.flag_dates.v1", "imap.sync.check.v1", "hermes.tasks.jobs.v1",
+    "hermes.documents.preview.v2", "hermes.sources.v1",
 )
 
 

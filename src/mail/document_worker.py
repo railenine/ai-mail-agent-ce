@@ -44,10 +44,11 @@ def main():
     if extension in (".png", ".jpg", ".jpeg", ".webp"):
         result = dict(text="", partial=False, image=picture(extension, data))
     else:
-        text, partial = extract("document" + extension, data)
+        locations = []
+        text, partial = extract("document" + extension, data, locations=locations)
         if not text.strip() or len(text) > MAX_TEXT:
             raise ValueError
-        result = dict(text=text, partial=partial, image=None)
+        result = dict(text=text, partial=partial, image=None, locations=locations)
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
 

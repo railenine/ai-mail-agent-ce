@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, field_validator
 
 from src import __version__
-from src.api import update_catalog
+from src.api import update_catalog, update_plan
 from src.api.compose import Input, require_owner_session
 from src.api.workspace import MoveRoute
 from src.config import settings
@@ -66,6 +66,7 @@ class Selection(Input):
 
 class Confirmation(Selection):
     confirm: bool
+    migration: bool = False
 
 
 def _path(name):
@@ -138,9 +139,12 @@ def _view():
                    message=("Компонент перезапустился. Подтвердите действие снова." if disconnected
                             else "Срок запроса истёк. Повторите действие." if expired
                             else "Ожидаем подтверждения от сервера…"))
+    rollback = state.get("rollback") if state.get("current") == __version__ else None
     return dict(current=__version__, **{key: prefs[key] for key in DEFAULTS},
                 worker=online, job=job, history=state.get("history", []),
-                rollback=state.get("rollback") if state.get("current") == __version__ else None)
+                rollback=rollback, migration_supported=online and state.get("migration_supported") is True,
+                install_migration=update_plan.migration(__version__, (prefs["available"] or {}).get("version")),
+                rollback_migration=update_plan.migration(__version__, rollback))
 
 
 @router.get("")
@@ -213,12 +217,18 @@ def _queue(target, action):
             raise HTTPException(409, "Снова проверьте доступные версии.")
     elif target.version != current["rollback"]:
         raise HTTPException(409, "Эта версия недоступна для отката.")
+    plan = current[action + "_migration"]
+    if plan and not current["migration_supported"]:
+        raise HTTPException(409, "Для изменения базы нужен новый компонент обновления.")
+    if target.migration != bool(plan):
+        raise HTTPException(409, "Повторно проверьте версию и подтвердите изменение структуры базы.")
     state = _read("status")
-    if not _online(state):
+    if (not _online(state) or (plan and state.get("migration_supported") is not True)
+            or (action == "rollback" and state.get("rollback") != target.version)):
         raise HTTPException(409, "Проверьте подключение компонента обновления.")
     _write("request", dict(action=action, current=__version__, version=target.version,
                            channel=current["channel"], lease=state["lease"], id=uuid.uuid4().hex,
-                           updated_at=datetime.now(UTC).isoformat()))
+                           updated_at=datetime.now(UTC).isoformat(), **({"migration": True} if plan else {})))
     return _view()
 
 

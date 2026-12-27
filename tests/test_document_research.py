@@ -100,6 +100,42 @@ async def test_real_csv_to_order_to_delivery_date(archive, tmp_path, monkeypatch
     assert not (await archive.get(Email, 1)).is_read
 
 
+async def test_order_and_proposed_date_have_different_verified_sources(archive, tmp_path, monkeypatch):
+    source = EmailMessage()
+    source.set_content("N-24")
+    source.add_attachment(b"Order,Units\nPO-417,240\n", maintype="text", subtype="csv", filename="orders.csv")
+    raw = source.as_bytes()
+    digest = sha256(raw).hexdigest()
+    path = tmp_path / digest[:2] / (digest + ".eml")
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(raw)
+    order = letter(1, "N-24")
+    order.raw_archive_path = str(path)
+    order.attachments_metadata = save_attachment_index(source, raw, tmp_path, 1)
+    archive.add_all([order, letter(2, "PO-417", "Mia proposes dispatch on 16 December."),
+                     letter(3, "PO-417", "Confidential trash", trashed=True)])
+    await archive.commit()
+    calls = model(monkeypatch, ["N-24"], "240 [#1:0:2]. Предложено 16 декабря [#2]. Приёмка не подтверждена.")
+    result = await research.research(archive, "Когда отгрузка N-24?", AsyncMock())
+    assert result["outcome"] == "ok" and result["coverage"]["passes"] == 2
+    assert result["coverage"]["files_read"] == 1
+    file, = result["file_sources"]
+    assert file["id"] == 1 and file["filename"] == "orders.csv" and file["cited"]
+    assert file["location"] == {"record": 2, "line": 2} and file["quote"] == "PO-417\t240"
+    assert result["citations"][0]["offset"] == result["text"].index("[#1]")
+    assert result["mail_sources"][1]["id"] == 2 and "16 December" in result["mail_sources"][1]["quote"]
+    assert "не подтверждена" in result["text"]
+    assert "Confidential trash" not in str(calls.await_args_list)
+
+
+async def test_mail_only_is_not_a_document_answer(archive, monkeypatch):
+    archive.add(letter(1, "Budget", "Approved"))
+    await archive.commit()
+    model(monkeypatch, ["Budget"])
+    result = await research.research(archive, "Budget", AsyncMock())
+    assert result["outcome"] == "mail_only" and not result["file_sources"]
+
+
 @pytest.mark.asyncio
 async def test_passes_and_document_budget_citations_and_images(archive, monkeypatch):
     names = ["image.png", "legacy.doc", *[f"price{i}.xlsx" for i in range(6)]]
@@ -114,6 +150,8 @@ async def test_passes_and_document_budget_citations_and_images(archive, monkeypa
     assert "[#1]" in result["text"] and "[#4]" not in result["text"]
     assert "Would need" not in str(calls.await_args_list)
     assert result["partial"] and len(result["warnings"]) >= 4
+    assert result["outcome"] == "partial"
+    assert {"file_count", "image", "unsupported"} <= set(result["coverage"]["skipped"])
 
 
 @pytest.mark.asyncio
@@ -167,6 +205,7 @@ async def test_invalid_planner_falls_back_to_question_without_reading_all_files(
     result = await research.research(archive, "Destination", AsyncMock())
     assert calls.await_count == 1 and not reads.await_count
     assert result["partial"] and not result["sources"] and "не найдено" in result["text"]
+    assert result["outcome"] == "no_matches"
 
 
 @pytest.mark.asyncio

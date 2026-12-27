@@ -36,6 +36,8 @@ class ChatRequest(BaseModel):
                     "overview", "explain_selection", "translate_selection", "documents", "research"] | None = None
     files: list[DocumentRef] | None = Field(default=None, min_length=1, max_length=4, exclude=True, repr=False)
     consent: bool = Field(default=False, exclude=True, repr=False)
+    preview_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$", exclude=True, repr=False)
+    _preview_digest: str | None = PrivateAttr(default=None)
     # Deliberately absent from job context, diagnostics and restored conversations.
     fresh_ids: list[ArchiveId] | None = Field(default=None, max_length=128, exclude=True, repr=False)
     selection: str | None = Field(default=None, min_length=1, max_length=6000, exclude=True, repr=False)
@@ -60,6 +62,8 @@ class ChatRequest(BaseModel):
             raise ValueError("File questions require an independent mailbox request")
         if self.files:
             DocumentSelection(files=self.files)
+        elif self.preview_id is not None:
+            raise ValueError("A preview belongs only to a document question")
         if self.fresh_ids is not None and self.preset != "overview":
             raise ValueError("New messages belong only to an overview")
         if (self.preset in ("explain_selection", "translate_selection")) != (self.selection is not None):

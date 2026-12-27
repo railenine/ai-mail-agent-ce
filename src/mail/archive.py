@@ -1,6 +1,7 @@
 """Synchronize full MIME originals into a private persistent volume."""
 
 import asyncio
+import errno
 import hashlib
 import logging
 import os
@@ -21,7 +22,7 @@ from src.config import settings
 from src.db import AsyncSessionLocal
 from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox, LiveMailMark
 from src.mail.mail_work import run_mail_work
-from src.mail.message_marks import account_key
+from src.mail.message_marks import account_key, promote_flag
 from src.db.models import Email
 from src.mail.archive_attachments import attachment_parts, download_ids, payload_is_downloadable
 from src.mail.archive_checkpoints import load_checkpoints, save_checkpoints
@@ -52,7 +53,7 @@ def _save_original(root, raw, digest):
     if not path.exists():
         reserve = read_sync(root).reserve_gb * 1024**3
         if shutil.disk_usage(path.parent).free < len(raw) + reserve:
-            raise OSError("Insufficient free disk space for mail archive")
+            raise OSError(errno.ENOSPC, "Insufficient free disk space for mail archive")
         with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             temporary = Path(temp.name)
             try:
@@ -168,13 +169,15 @@ async def sync_imap_archive(client, session, storage_path):
     for _ in range(2):
         async with archive_folder_lock.scanning() as scan:
             try:
-                if not await _sync_imap_archive(client, session, storage_path, scan):
+                retry, reason = await _sync_imap_archive(client, session, storage_path, scan)
+                if not retry:
                     archive_folder_lock.filing_ready = archive_status["state"] in ("ready", "folder_conflict")
-                    return
+                    return reason
             except ScanConflict:
                 await session.rollback()
                 session.expire_all()
                 logger.info("Archive changed during scan, discarding unverified observations")
+    return "incomplete"
 
 
 async def reconcile_folder_moves(session, folders, coverage, *, scan, verify_earlier, filing_enabled):
@@ -276,6 +279,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
         folders = selection.selected(folders)
     paths = {folder.path for folder in folders if folder.selectable}
     complete = errors = reused_count = 0
+    failure = None
     coverage = {}
     accelerated = set()
     indexed_coverage = {}
@@ -385,8 +389,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                             email.is_important = True
                         if pending.is_favorite:
                             email.is_favorite = True
-                        if pending.follow_up:
-                            email.follow_up = pending.follow_up
+                        await promote_flag(session, email.id, pending)
                         await session.delete(pending)
                     await remember_folder(session, email.id, folder.path, not header.unread)
                     imported.add(uid)
@@ -491,6 +494,11 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             continue
         except Exception as exc:
             await session.rollback()
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                # The reserve can also be crossed between preflight and a MIME write.
+                raise
+            if isinstance(exc, (ConnectionError, TimeoutError)):
+                failure = "imap_unavailable"
             errors += 1
             logger.warning("Archive folder synchronization failed (%s)", type(exc).__name__)
         if not queue and scan.dirty:
@@ -582,29 +590,50 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             logger.info("IMAP incremental scan: %s, %d folders accelerated, %d checkpointed",
                         mode, len(accelerated), len(cache.checkpoints))
     state = "error" if errors else "starting" if complete != len(paths) else "folder_conflict" if conflicts else "ready"
-    archive_status.update(state=state, folders_archived=complete, folders_total=len(paths) + len(conflicts), errors=errors,
-                          last_scan_at=datetime.now(UTC))
+    archive_status.update(state=state, folders_archived=complete, folders_total=len(paths) + len(conflicts), errors=errors)
+    if state == "ready":
+        archive_status["last_scan_at"] = datetime.now(UTC)
     if changed or any(archive_status[k] != value for k, value in before_status.items()):
         mail_events.changed()
     logger.info("IMAP archive scan finished for %d selectable folders, %d headers skipped", len(paths), reused_count)
-    return retry
+    return retry, failure
 
 
-async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None, settings_changed=None):
+def _scan_options(storage_path):
+    preferences = read_sync(storage_path)
+    root = Path(storage_path).resolve()
+    while not root.exists() and root != root.parent:
+        root = root.parent
+    return preferences, shutil.disk_usage(root).free > preferences.reserve_gb * 1024**3
+
+
+async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None, settings_changed=None, checks=None):
     wakeup = wakeup if wakeup is not None else asyncio.Event()
     loop = asyncio.get_running_loop()
     retry_extensions_at = 0.0
+    deadline = 0.0
     while True:
         attempting_changes = False
+        manual = checks is not None and checks.begin()
         wakeup.clear()
         if settings_changed is not None:
+            if settings_changed.is_set():
+                deadline = 0.0
             settings_changed.clear()
         interval = _SCAN_INTERVAL
+        reason = "settings_unavailable"
+        skipped = False
         try:
-            preferences = await to_thread(read_sync, storage_path)
+            preferences, enough_space = await to_thread(_scan_options, storage_path)
             if "interval_seconds" in preferences.model_fields_set:
                 interval = preferences.interval_seconds
-            deadline = loop.time() + interval
+            # A manual pass before the regular deadline should not postpone it.
+            if not manual or deadline <= loop.time():
+                deadline = loop.time() + interval
+            if not enough_space:
+                skipped = True
+                raise OSError(errno.ENOSPC, "Insufficient free disk space for mail archive")
+            reason = "imap_unavailable"
             await client.connect(select_mailbox=False)
             if (preferences.incremental_imap and loop.time() >= retry_extensions_at
                     and hasattr(client, "enable_archive_changes")):
@@ -618,11 +647,18 @@ async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None
                     attempting_changes = False
                     await client.disconnect()
                     await client.connect(select_mailbox=False)
+            reason = "archive_error"
             async with AsyncSessionLocal() as session:
-                await sync_imap_archive(client, session, storage_path)
+                result = await sync_imap_archive(client, session, storage_path)
                 if filing_ready is not None and archive_folder_lock.filing_ready:
                     filing_ready.set()
+            reason = result or {"ready": None, "folder_conflict": "folder_conflict",
+                                "starting": "incomplete"}.get(archive_status["state"], "archive_error")
         except Exception as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                reason = "low_space"
+            elif isinstance(exc, (ConnectionError, TimeoutError)):
+                reason = "imap_unavailable"
             changed = archive_status["state"] != "error" or archive_status["errors"] != 1
             archive_status.update(state="error", errors=1)
             if changed:
@@ -630,6 +666,8 @@ async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None
             logger.warning("Archive synchronization failed (%s)", type(exc).__name__)
         finally:
             await client.disconnect()
+        if checks is not None:
+            checks.finish("skipped" if skipped else "error" if reason else "completed", reason)
         if archive_status["state"] == "error":
             if attempting_changes:
                 retry_extensions_at = loop.time() + 600
@@ -645,6 +683,9 @@ async def archive_worker(client, storage_path, wakeup=None, *, filing_ready=None
             continue
         # Coalesce bursts, including notifications received during this scan.
         await asyncio.sleep(_MIN_SCAN_PAUSE)
+        if manual and deadline <= loop.time():
+            # If it ran across the deadline, this pass already covered that tick.
+            deadline += interval
         remaining = deadline - loop.time()
         if remaining > 0:
             try:

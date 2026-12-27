@@ -79,6 +79,10 @@ def root(tmp_path):
     f"COMPOSE_PROJECT_NAME={PROJECT}\nCOMPOSE_FILE=other.yml",
     f"COMPOSE_PROJECT_NAME={PROJECT}\nAPP_ENV_FILE=other.env",
     f"COMPOSE_PROJECT_NAME={PROJECT}\nDOCKER_CONTEXT=other",
+    f"COMPOSE_PROJECT_NAME={PROJECT}\nPOSTGRES_USER=other",
+    f"COMPOSE_PROJECT_NAME={PROJECT}\n export POSTGRES_DB = other",
+    f"COMPOSE_PROJECT_NAME={PROJECT}\nPOSTGRES_DB=other\nPOSTGRES_DB=mailagent",
+    f"COMPOSE_PROJECT_NAME={PROJECT}\n  APP_ENV_FILE = custom.env",
 ])
 def test_nonstandard_project_rejected_before_cli(root, env):
     (root / ".env").write_text(env, encoding="utf-8")
@@ -441,3 +445,203 @@ def test_recovery_refuses_a_different_local_installation(cli, change):
         (cli.root / change).write_bytes(original)
     cli.restart()
     assert cli.events == ["tag-old", "start-old"] and not cli.agent.journal.exists()
+
+
+def test_reviewed_layout_pinned_and_unknown_files_rejected(root, monkeypatch):
+    host = updater.ROOT
+    migration = "alembic/versions/f4e3b2ca1100_flag_times.py"
+    tracked = {p.relative_to(host).as_posix() for p in (host / "alembic").rglob("*")
+               if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+    files = {path: (host / path).read_bytes().replace(b"\r\n", b"\n")
+             for path in tracked | updater.LOCKED}
+    old = {k: v for k, v in files.items() if k != migration}
+    assert updater.layout_digest(old) == updater.LAYOUT[updater.schema.OLD]
+    assert updater.layout_digest(files) == updater.LAYOUT[updater.schema.NEW]
+    base = root / "install"
+    for name, value in old.items():
+        path = base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value.replace(b"\n", b"\r\n"))
+    plan = updater.update_plan.migration("0.10.0", "0.11.0")
+    verify = Mock(return_value=files)
+    monkeypatch.setattr(updater.trusted, "verify_signed", verify)
+    stage = root / "stage"
+    for path in [migration, "alembic/env.py", "alembic/versions/new.py",
+                 "docker-compose.yml", "scripts/verify_update.py", "alembic.ini"]:
+        verify.return_value = files | {path: b"unreviewed"}
+        with pytest.raises(updater.Stop):
+            updater.verified_stage(None, "0.11.0", stage, base, current="0.10.0", plan=plan)
+        assert not stage.exists()
+    verify.return_value = files
+    with pytest.raises(updater.Stop):
+        updater.verified_stage(None, "0.11.0", stage, base, current="0.10.0")
+    updater.verified_stage(None, "0.11.0", stage, base, current="0.10.0", plan=plan)
+    assert (stage / migration).read_bytes() == files[migration]
+    # The host may still contain the original verified 0.10 layout after a successful update.
+    updater.verified_stage(None, "0.11.1", root / "patch", base, current="0.11.0")
+    verify.return_value = old
+    with pytest.raises(updater.Stop):
+        updater.verified_stage(None, "0.11.1", root / "regression", base, current="0.11.0")
+
+
+@pytest.fixture
+def migrating(cli, monkeypatch):
+    global_current, global_target = "0.10.0", "0.11.0-rc.1"
+    monkeypatch.setitem(globals(), "CURRENT", global_current)
+    monkeypatch.setitem(globals(), "TARGET", global_target)
+    cli.discover.return_value = {"version": TARGET}
+    cli.restart()
+    cli.agent.allow_legacy_migration = True
+    monkeypatch.setattr(updater.trusted, "version", lambda source: TARGET)
+    cli.rev, cli.database = updater.schema.OLD, "cluster-1"
+    cli.trial = Mock()
+    cli.cleanup = Mock()
+    cli.moves = []
+    monkeypatch.setattr(updater.Docker, "database_identity", lambda self, db: cli.database)
+    monkeypatch.setattr(updater, "installed_layout", lambda root: updater.LAYOUT[updater.schema.OLD])
+    monkeypatch.setattr(updater, "layout_digest", lambda files: updater.LAYOUT[updater.schema.NEW])
+    monkeypatch.setattr(updater.schema, "revision", lambda docker, db: cli.rev)
+    monkeypatch.setattr(updater.schema, "preflight", Mock())
+    monkeypatch.setattr(updater.schema, "rehearse", cli.trial)
+    monkeypatch.setattr(updater.schema, "cleanup", cli.cleanup)
+
+    def transition(docker, db, before, after, txid, *, recover=False):
+        assert cli.trial.called and db == DB
+        record = json.loads(cli.agent.journal.read_bytes())
+        assert record["transition_started"] and record["txid"] == txid
+        assert "stop" in cli.events
+        if not recover:
+            assert before == cli.rev
+        cli.rev = before if recover else after
+        cli.moves.append((before, after, recover))
+
+    monkeypatch.setattr(updater.schema, "transition", transition)
+    return cli
+
+
+def test_migration_requires_consent_and_can_return_to_last_image(migrating):
+    cli = migrating
+    cli.agent.allow_legacy_migration = False
+    cli.command()
+    assert cli.status["job"]["phase"] == "failed" and cli.events == []
+    cli.command(id="b"*32, migration=True)
+    assert cli.status["job"]["phase"] == "failed" and cli.events == []
+    cli.agent.allow_legacy_migration = True
+    cli.command(id="a"*32)
+    assert cli.rev == updater.schema.NEW and cli.running == NEW
+    assert cli.status["job"]["phase"] == "completed" and cli.status["job"]["rehearsed"]
+    assert cli.status["migration_supported"] is True
+    assert cli.status["rollback"] == CURRENT
+    assert cli.trial.call_args.args[-1] != "a"*32
+    state = json.loads(cli.agent.state.read_bytes())
+    assert state["previous"] is None and state["migration_previous"]["version"] == CURRENT
+    cli.restart()
+    cli.command(id="f"*32, action="rollback", version=CURRENT)
+    assert cli.rev == updater.schema.NEW and cli.running == NEW
+    assert cli.status["job"]["phase"] == "failed"
+    cli.command(id="5"*32, action="rollback", version=CURRENT, migration=True)
+    assert cli.rev == updater.schema.OLD and cli.running == OLD
+    assert cli.status["job"]["phase"] == "completed" and cli.status["rollback"] is None
+    assert len(cli.moves) == cli.trial.call_count == cli.cleanup.call_count == 2
+    assert len(list((cli.agent.folder / "backups").iterdir())) == 2
+
+
+def test_rollback_refuses_replaced_database_before_stop(migrating):
+    cli = migrating
+    cli.command(migration=True)
+    cli.database = "cluster-2"
+    cli.events.clear()
+    cli.command(action="rollback", version=CURRENT, id="f"*32, migration=True)
+    assert cli.status["job"]["phase"] == "failed" and not cli.events
+    assert cli.running == NEW and cli.rev == updater.schema.NEW
+
+
+def test_legacy_activation_bound_to_exact_helper_once(migrating):
+    cli = migrating
+    cli.command(version="0.11.1", migration=True)
+    assert cli.status["job"]["phase"] == "failed" and cli.events == []
+    cli.trial.side_effect = updater.schema.SchemaError("Пробная миграция не удалась.")
+    cli.command(id="e"*32)
+    assert cli.status["job"]["phase"] == "recovered"
+    assert cli.rev == updater.schema.OLD and cli.running == OLD and not cli.moves
+    assert cli.status["job"]["interrupted_at"] == "rehearsal"
+    assert not cli.agent.allow_legacy_migration
+    cli.command(id="f"*32)
+    assert cli.status["job"]["phase"] == "failed" and cli.trial.call_count == 1
+
+
+def test_invalid_or_tampered_backup_never_touches_schema(migrating, monkeypatch):
+    cli = migrating
+    backup = cli.agent.docker.backup
+
+    def corrupt(db, image, path):
+        backup(db, image, path)
+        (path / "database.dump").write_bytes(b"PGDMP-wrong")
+
+    monkeypatch.setattr(cli.agent.docker, "backup", corrupt)
+    cli.command(migration=True)
+    assert cli.status["job"]["phase"] == "recovered" and cli.rev == updater.schema.OLD
+    cli.trial.assert_not_called()
+    assert not cli.moves and "tag-new" not in cli.events
+
+
+def test_failed_new_image_reverses_schema_before_restarting_previous(migrating):
+    cli = migrating
+    cli.bad_start = True
+    cli.command(migration=True)
+    assert cli.status["job"]["phase"] == "recovered"
+    assert cli.running == OLD and cli.rev == updater.schema.OLD
+    assert [r for _, _, r in cli.moves] == [False, True]
+    assert not cli.agent.journal.exists() and cli.cleanup.call_count == 1
+
+
+def test_failed_rollback_restores_new_schema_and_can_retry(migrating, monkeypatch):
+    cli = migrating
+    cli.command(migration=True)
+    with monkeypatch.context() as patch:
+        check = cli.agent.docker.check
+
+        def fail_old(version, image):
+            if image == OLD:
+                raise updater.Stop()
+            return check(version, image)
+
+        patch.setattr(cli.agent.docker, "check", fail_old)
+        cli.command(action="rollback", version=CURRENT, id="f"*32, migration=True)
+    assert cli.status["job"]["phase"] == "recovered"
+    assert cli.running == NEW and cli.rev == updater.schema.NEW
+    assert cli.moves[-1] == (updater.schema.NEW, updater.schema.OLD, True)
+    assert cli.status["rollback"] == CURRENT
+    cli.command(action="rollback", version=CURRENT, id="9"*32, migration=True)
+    assert cli.running == OLD and cli.rev == updater.schema.OLD
+
+
+def test_restart_refuses_different_database_and_resumes_original(migrating, monkeypatch):
+    cli = migrating
+    with monkeypatch.context() as patch:
+        # Simulate termination after the migration commit, before switching.
+        patch.setattr(cli.agent.docker, "switch", Mock(side_effect=SystemExit))
+        with pytest.raises(SystemExit):
+            cli.command(migration=True)
+    assert cli.rev == updater.schema.NEW and cli.agent.journal.exists()
+    assert json.loads(cli.agent.journal.read_bytes())["identity"] != cli.agent.docker.installation
+    cli.database = "cluster-2"
+    with pytest.raises(updater.Stop):
+        cli.restart()
+    assert cli.rev == updater.schema.NEW and len(cli.moves) == 1
+    cli.database = "cluster-1"
+    cli.restart()
+    assert cli.rev == updater.schema.OLD and cli.running == OLD and len(cli.moves) == 2
+    assert cli.status["job"]["phase"] == "recovered" and not cli.agent.journal.exists()
+
+
+def test_crash_after_terminal_commit_only_retries_cleanup(migrating):
+    cli = migrating
+    cli.cleanup.side_effect = SystemExit
+    with pytest.raises(SystemExit):
+        cli.command(migration=True)
+    assert cli.rev == updater.schema.NEW and cli.agent.journal.exists()
+    cli.cleanup.side_effect = None
+    cli.restart()
+    assert cli.running == NEW and cli.rev == updater.schema.NEW and len(cli.moves) == 1
+    assert cli.cleanup.call_count == 2 and not cli.agent.journal.exists()
