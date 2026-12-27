@@ -237,6 +237,7 @@ window.createMailContext = function(host) {
     phrase.addEventListener('input',edited);
     form.addEventListener('input',edited);
     async function interpret() {
+      if (window.mailSetup?.needsHermes()) return;
       const value=phrase.value.trim();
       if (!value) return phrase.focus();
       const job=loading(progress,'Hermes разбирает запрос…',interpret);

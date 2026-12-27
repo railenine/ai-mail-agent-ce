@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from email.utils import getaddresses
 from typing import NamedTuple
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 
 from src.config import settings
 from src.db import Email
@@ -120,6 +120,19 @@ class LearningMode(NamedTuple):
     revision: int = 0
     since: datetime | None = None
     cursor: int = 0
+    scope: str = "all"
+
+
+SCOPES = ("off", "new", "archive", "all")
+
+
+def browser_setup():
+    return bool(settings.app_setup_key.get_secret_value())
+
+
+def _default_mode():
+    # A missing or newly created private database is never evidence of consent.
+    return LearningMode(scope="off" if browser_setup() else "all")
 
 
 class StaleMode(Exception):
@@ -132,25 +145,66 @@ dispatch_lock = asyncio.Lock()
 
 
 def _mode(db):
+    if browser_setup():
+        # A separate row avoids treating the legacy 'all' default as opt-in.
+        row = db.execute("SELECT revision, boundary, cursor, scope FROM learning_consent WHERE id=1").fetchone()
+        if not row:
+            return _default_mode()
+        revision, boundary, cursor, scope = row
+        if (scope not in SCOPES or not isinstance(revision, int) or revision < 1
+                or not isinstance(cursor, int) or cursor < 0
+                or (scope in ("new", "archive")) != (boundary is not None)):
+            raise ValueError("Invalid learning consent")
+        since = datetime.fromisoformat(boundary) if isinstance(boundary, str) else None
+        if boundary is not None and (since is None or since.tzinfo is None):
+            raise ValueError("Invalid learning consent boundary")
+        return LearningMode(revision, since, cursor, scope)
     row = db.execute("SELECT revision, since, cursor FROM learning_mode WHERE id=1").fetchone()
     if not row:
         raise ValueError("Missing learning mode")
     revision, since, cursor = row
-    return LearningMode(revision, datetime.fromisoformat(since) if since is not None else None, cursor)
+    return LearningMode(revision, datetime.fromisoformat(since) if since is not None else None,
+                        cursor, "new" if since is not None else "all")
 
 
 def read_mode():
     try:
         db = _connect(readonly=True)
     except FileNotFoundError:
-        return LearningMode()
+        return _default_mode()
     with closing(db):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_mode'").fetchone():
-            return LearningMode()  # Existing installations process both lanes.
+        table = "learning_consent" if browser_setup() else "learning_mode"
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            return _default_mode()
+        return _mode(db)
+
+
+def setup_mode(mode: str):
+    """Commit a wizard choice before starting the worker. Never replay it at startup."""
+    return set_consent(None, mode, 0)
+
+
+def set_consent(revision, mode, maximum):
+    if not browser_setup() or mode not in SCOPES:
+        raise ValueError("Unsupported learning scope")
+    _checkpoint(maximum)
+    with closing(_connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = _mode(db)
+        if revision is not None and str(previous.revision) != revision:
+            raise StaleMode()
+        if previous.revision and previous.scope == mode:
+            return previous
+        cutoff = datetime.now(UTC).isoformat() if mode in ("new", "archive") else None
+        db.execute("INSERT OR REPLACE INTO learning_consent (id, revision, boundary, cursor, scope) "
+                   "VALUES (1, ?, ?, ?, ?)", (previous.revision + 1, cutoff, maximum if mode == "new" else 0, mode))
+        db.execute("UPDATE failures SET attempts=0 WHERE id=1")
         return _mode(db)
 
 
 def change_mode(revision, new_only, maximum):
+    if browser_setup():
+        return set_consent(revision, "new" if new_only else "all", maximum)
     _checkpoint(maximum)
     with closing(_connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -186,9 +240,13 @@ def _checkpoint(maximum):
         db.execute("CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, last_started INTEGER, successful INTEGER)")
         db.execute("INSERT OR IGNORE INTO requests VALUES (1,0,0)")
         db.execute("INSERT OR IGNORE INTO progress VALUES (1,?,?)", (maximum+1, maximum))
-        db.execute("CREATE TABLE IF NOT EXISTS learning_mode (id INTEGER PRIMARY KEY, revision INTEGER, "
-                   "since TEXT, cursor INTEGER)")
-        db.execute("INSERT OR IGNORE INTO learning_mode VALUES (1,0,NULL,0)")
+        if browser_setup():
+            db.execute("CREATE TABLE IF NOT EXISTS learning_consent (id INTEGER PRIMARY KEY, revision INTEGER, "
+                       "boundary TEXT, cursor INTEGER, scope TEXT NOT NULL)")
+        else:
+            db.execute("CREATE TABLE IF NOT EXISTS learning_mode (id INTEGER PRIMARY KEY, revision INTEGER, "
+                       "since TEXT, cursor INTEGER)")
+            db.execute("INSERT OR IGNORE INTO learning_mode VALUES (1,0,NULL,0)")
         db.execute("CREATE TABLE IF NOT EXISTS learned_arrivals (id INTEGER PRIMARY KEY)")
         return (*db.execute("SELECT older,newer FROM progress WHERE id=1").fetchone(), _mode(db))
 
@@ -199,6 +257,8 @@ def _already_processed(ids):
 
 
 def _start_request(mode):
+    if mode.scope == "off" or (browser_setup() and not enabled()):
+        return False
     now = int(time.time())
     with closing(_connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -212,11 +272,14 @@ def _advance(db, mode, older, newer, ids):
     if mode.since is not None:
         # Freeze both original cursors so re-enabling history also recovers
         # pending mail and late imports. Remember only local numeric IDs.
-        db.execute("UPDATE learning_mode SET cursor=? WHERE id=1", (newer,))
+        if browser_setup():
+            db.execute("UPDATE learning_consent SET cursor=? WHERE id=1", (newer,))
+        else:
+            db.execute("UPDATE learning_mode SET cursor=? WHERE id=1", (newer,))
         db.executemany("INSERT OR IGNORE INTO learned_arrivals VALUES (?)", ((mid,) for mid in ids))
     else:
         db.execute("UPDATE progress SET older=?, newer=? WHERE id=1", (older,newer))
-        db.execute("DELETE FROM learned_arrivals WHERE id<=?", (newer,))
+        db.execute("DELETE FROM learned_arrivals WHERE id BETWEEN ? AND ?", (older, newer))
 
 
 def _save(older, newer, evidence, provider_called, mode, ids):
@@ -378,6 +441,8 @@ class BatchResult(NamedTuple):
 
 async def learn_batch(sessions, complete):
     """Use separate ID cursors so historical backfill and new arrivals both advance."""
+    if browser_setup() and (not enabled() or (await asyncio.to_thread(read_mode)).scope == "off"):
+        return BatchResult(0,False)
     async with sessions() as db:
         snapshot = workspace_archive.verified_catalog(db)
         if settings.imap_enabled and settings.mail_sync_on_start and snapshot is None:
@@ -386,14 +451,21 @@ async def learn_batch(sessions, complete):
         catalog = {f.path:f for f in snapshot.folders} if snapshot else {}
         maximum = await db.scalar(select(func.max(Email.id))) or 0
         older, newer, mode = await asyncio.to_thread(_checkpoint, maximum)
+        if mode.scope == "off":
+            return BatchResult(0,False)
         plain = func.nullif(Email.body_text,"")
         stmt = select(Email.id,Email.subject,Email.sender,func.substr(plain,1,1600).label("plain"),
                       case((plain.is_(None),func.substr(Email.body_html,1,4096))).label("markup")).where(
                           Email.archive_trashed_at.is_(None),Email.raw_archive_path.is_not(None))
         if mode.since is not None:
             history = []
+            if mode.scope == "archive":
+                # Late imports are history too. Never authorize messages received
+                # after consent just because their local IDs are contiguous.
+                stmt = stmt.where(Email.received_at < mode.since, or_(Email.id < older, Email.id > newer))
+            else:
+                stmt = stmt.where(Email.received_at >= mode.since)
             newer = mode.cursor
-            stmt = stmt.where(Email.received_at >= mode.since)
         else:
             history = (await db.execute(stmt.where(Email.id<older).order_by(Email.id.desc()).limit(BATCH_PER_LANE))).all()
         arrivals = (await db.execute(stmt.where(Email.id>newer).order_by(Email.id).limit(BATCH_PER_LANE))).all()
@@ -405,7 +477,7 @@ async def learn_batch(sessions, complete):
             ArchivedFolderMembership.email_id.in_(folders))
         for mid, folder in (await db.execute(pairs)):
             folders[mid].append(folder)
-    seen = await asyncio.to_thread(_already_processed, [r.id for r in arrivals]) if arrivals and not mode.since else set()
+    seen = await asyncio.to_thread(_already_processed, [r.id for r in rows]) if not mode.since or browser_setup() else set()
     documents = {}
     for row in rows:
         if row.id in seen:

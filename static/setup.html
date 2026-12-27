@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ru" data-design="next">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Первая настройка — Почта Community</title>
+  <link rel="icon" type="image/svg+xml" href="/static/mail-bird.svg">
+  <link rel="stylesheet" href="/static/mail-redesign.css">
+  <link rel="stylesheet" href="/static/setup.css">
+  <script defer src="/static/setup.js"></script>
+</head>
+<body>
+  <p id="loading" role="status">Открываем настройки…</p>
+  <noscript>Для настройки почты включите JavaScript в браузере.</noscript>
+  <main hidden>
+    <aside>
+      <header><img src="/static/mail-logo.svg" width="36" height="36" alt=""><strong>Почта</strong><small>Community</small></header>
+      <ol aria-label="Шаги настройки"></ol>
+    </aside>
+    <form method="post" autocomplete="off" novalidate>
+      <div id="content">
+        <div id="progress"><span></span><progress aria-label="Ход настройки"></progress></div>
+        <section id="step-1" data-title="Добро пожаловать" hidden>
+          <h1 tabindex="-1">Настроим вашу почту</h1>
+          <div class="field">
+            <label for="install">Код установки</label>
+            <input id="install" name="install" type="password" spellcheck="false" autocapitalize="off" aria-describedby="install-help">
+            <small id="install-help">Одноразовый код показан при установке сервера. Это не код из приложения-аутентификатора.</small>
+          </div>
+          <p id="unlocked" class="success" hidden>✓ Код установки подтверждён</p>
+        </section>
+
+        <section id="step-2" hidden>
+          <h1 tabindex="-1">Учётная запись</h1>
+          <small>Используйте эти же данные для входа в aima. Задайте отдельный пароль для панели.</small>
+          <label>Имя<input name="name" autocomplete="name" maxlength="100"></label>
+          <label>Электронная почта для входа в панель<input name="email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+          <div class="field">
+            <label for="password">Пароль</label>
+            <div class="entry"><input type="password" name="password" id="password" autocomplete="new-password" aria-describedby="password-help"><button type="button" class="link" data-fr="eye">Показать</button></div>
+            <small id="password-help">Не менее 16 символов ASCII. Подойдут латинские буквы, цифры и знаки. Пробелы по краям не учитываются.</small>
+          </div>
+          <div class="field">
+            <label for="repeat">Повторите пароль</label>
+            <div class="entry"><input type="password" name="repeat" id="repeat" autocomplete="new-password"><button type="button" class="link" data-fr="eye">Показать</button></div>
+          </div>
+          <label class="check"><input name="two" type="checkbox">Двухфакторная защита</label>
+          <div id="factor" hidden>
+            <div id="enrol" class="stack" hidden>
+              <div class="qr">
+                <img id="qr" width="168" height="168" alt="QR-код для аутентификатора">
+                <div>
+                  <p>Отсканируйте код в приложении-аутентификаторе.</p>
+                  <small>Если вы на телефоне, скопируйте ключ, добавьте его вручную в приложение и вернитесь сюда.</small>
+                  <details>
+                    <summary>Ввести ключ вручную</summary>
+                    <code id="key"></code>
+                    <button class="link" type="button" data-fr="key">Скопировать ключ</button>
+                  </details>
+                </div>
+              </div>
+              <label>Код из приложения<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 цифр"></label>
+              <button type="button" data-fr="verify">Подтвердить код</button>
+            </div>
+            <button type="button" data-fr="totp" hidden>Получить QR-код</button>
+            <p class="success" id="verified" role="status" hidden>✓ Двухфакторная защита подтверждена</p>
+          </div>
+        </section>
+
+        <section id="step-3" hidden>
+          <h1 tabindex="-1">Подключение почты</h1>
+          <label>Адрес ящика<input name="box" type="email" autocapitalize="off" spellcheck="false"></label>
+          <div class="field">
+            <label for="app">Пароль приложения</label>
+            <div class="entry"><input name="app" id="app" type="password" autocomplete="off"><button type="button" class="link" data-fr="eye">Показать</button></div>
+          </div>
+          <button type="button" class="link" data-fr="detect">Определить параметры по адресу</button>
+          <small id="found" role="status"></small>
+          <label class="check" hidden><input name="approved" type="checkbox">Подтверждаю ручные параметры для нового ящика</label>
+          <label class="check"><input name="receiveOnly" type="checkbox">Только получение</label>
+          <div class="connections">
+            <div id="imap" class="conn">
+              <strong>Получение · IMAP</strong>
+              <div class="result"><p id="imapResult" role="status"></p><button hidden type="button" class="link" data-fr="retry-imap">Повторить IMAP</button></div>
+              <div class="pair host">
+                <label>Сервер<input name="imapHost" aria-label="Сервер IMAP" autocapitalize="off" spellcheck="false"></label>
+                <label>Порт<input name="imapPort" aria-label="Порт IMAP" value="993" inputmode="numeric"></label>
+              </div>
+              <label>Защита<select name="imapTLS" aria-label="Защита IMAP" disabled><option>SSL/TLS</option></select></label>
+              <label>Способ входа<select name="imapMethod" aria-label="Способ входа IMAP" disabled><option>Пароль</option></select></label>
+              <label>Логин<input name="imapLogin" aria-label="Логин IMAP" autocapitalize="off" spellcheck="false"></label>
+            </div>
+            <div id="smtp" class="conn">
+              <strong>Отправка · SMTP</strong>
+              <div class="result"><p id="smtpResult" role="status"></p><button hidden type="button" class="link" data-fr="retry-smtp">Повторить SMTP</button></div>
+              <div class="pair host">
+                <label>Сервер<input name="smtpHost" aria-label="Сервер SMTP" autocapitalize="off" spellcheck="false"></label>
+                <label>Порт<input name="smtpPort" aria-label="Порт SMTP" value="465" inputmode="numeric"></label>
+              </div>
+              <label>Защита<select name="smtpTLS" aria-label="Защита SMTP"><option>TLS</option><option>STARTTLS</option></select></label>
+              <label>Способ входа<select name="smtpMethod" aria-label="Способ входа SMTP"><option value="auto">Автоопределение</option><option value="cram-md5">CRAM-MD5</option></select></label>
+              <label class="check"><input name="same" type="checkbox" checked>Использовать данные входящей почты</label>
+              <div id="extra" class="stack" hidden>
+                <label>Логин<input name="smtpLogin" aria-label="Логин SMTP" autocapitalize="off" spellcheck="false"></label>
+                <div class="field">
+                  <label for="smtpPass">Пароль SMTP</label>
+                  <div class="entry"><input name="smtpPass" id="smtpPass" type="password" autocomplete="off"><button type="button" class="link" data-fr="eye">Показать</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <small>Проверьте адреса серверов перед подключением. При проверке SMTP письмо не отправляется.</small>
+          <small id="receiveHelp" hidden>Доступны чтение писем и черновики. Подключить отправку можно позже в настройках.</small>
+          <label class="check"><input type="checkbox" name="allowMove">Разрешить перемещение и удаление писем на IMAP из панели</label>
+        </section>
+
+        <section id="step-4" hidden>
+          <h1 tabindex="-1">Архив и синхронизация</h1>
+          <div id="no-mail" hidden>
+            <p>Почтовый ящик ещё не подключён. Папки появятся после подключения. К архиву можно вернуться в настройках.</p>
+            <button type="button" class="link" data-fr="mail">Подключить почту</button>
+          </div>
+          <div class="stack" id="sync">
+            <fieldset>
+              <legend>Папки для загрузки</legend>
+              <div id="folders"></div>
+              <label class="check"><input type="checkbox" name="drafts" checked>Синхронизировать черновики</label>
+            </fieldset>
+            <div class="pair">
+              <label>За какой период загрузить<select name="period">
+                <option value="week">За неделю</option><option value="month">За месяц</option><option value="quarter" selected>За 3 месяца</option><option value="year">За год</option><option value="all">За всё время</option>
+              </select></label>
+              <label>Проверять почту<select name="interval">
+                <option value="30">30 секунд</option><option value="60">1 минута</option><option value="120">2 минуты</option><option value="300" selected>5 минут</option>
+              </select></label>
+              <label>Резерв на диске, ГиБ<select name="reserve"><option>2</option><option selected>5</option><option>10</option></select></label>
+            </div>
+            <small id="space" role="status"></small>
+            <small>Период первой загрузки не ограничивает хранение. Удалённые с IMAP письма остаются в архиве. С сервера письма автоматически не удаляются.</small>
+          </div>
+        </section>
+
+        <section id="step-5" hidden>
+          <h1 tabindex="-1">Hermes</h1>
+          <div class="row">
+            <img src="/static/hermes-core.svg" width="28" height="28" alt="">
+            <div><p id="hermesStatus"></p><small>Провайдер и подписка настраиваются в Hermes. Ручной чат не включает фоновый анализ.</small></div>
+          </div>
+          <details id="external">
+            <summary>Дополнительные параметры</summary>
+            <label>Адрес отдельного Hermes<input name="assistant" type="url" placeholder="https://…" spellcheck="false" autocapitalize="off"></label>
+            <div class="field">
+              <label for="apiKey">Ключ доступа к отдельному Hermes</label>
+              <div class="entry"><input name="apiKey" id="apiKey" type="password" autocomplete="off"><button type="button" class="link" data-fr="eye">Показать</button></div>
+            </div>
+            <small>Для Hermes на сервере Community оставьте оба поля пустыми.</small>
+          </details>
+          <p id="helper" role="status"></p>
+          <label>Рабочий профиль (необязательно)<input name="bio" maxlength="220" placeholder="Ваша роль и задачи"></label>
+          <small>При включении анализа выбранный провайдер может получить темы, адреса участников, текст писем и рабочий профиль.</small>
+          <label class="check"><input type="checkbox" name="newMail">Анализировать новые письма</label>
+          <label class="check"><input type="checkbox" name="archive">Разобрать накопленный архив</label>
+          <small>При выборе только архива будут обработаны загруженные письма, полученные до завершения настройки.</small>
+        </section>
+
+        <section id="step-6" hidden>
+          <h1 tabindex="-1">Всё готово</h1>
+          <div id="review"></div>
+          <div>
+            <strong id="serverLabel">Адрес для подключения aima</strong>
+            <div class="row address"><span id="server"></span><button type="button" class="link" data-fr="copy">Копировать</button></div>
+            <small id="serverHelp" hidden>Для подключения aima нужен HTTPS-адрес панели с действующим сертификатом.</small>
+          </div>
+        </section>
+        <p id="error" role="alert"></p>
+        <a id="restart" href="/setup" hidden>Повторить вход</a>
+      </div>
+      <footer>
+        <button type="button" data-fr="back" class="link" hidden>Назад</button>
+        <button type="button" data-fr="later" class="link" hidden>Настроить позже</button>
+        <button type="submit">Продолжить</button>
+      </footer>
+    </form>
+  </main>
+</body>
+</html>

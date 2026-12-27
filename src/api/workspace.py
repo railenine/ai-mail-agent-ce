@@ -191,6 +191,7 @@ class FolderCatalog(BaseModel):
     move_enabled: bool
     folders: list[FolderEntry]
     archive: "ArchiveStatus | None" = None
+    archive_selection: Literal["selected", "deferred"] | None = None
     archive_provisional: bool = False
     unread_deferred: bool = False
     catalog_context: str | None = Field(default=None, description="Opaque account and catalog identity; not a capability.")
@@ -412,7 +413,15 @@ def group_archive(by_email, anchors_by_id, by_cargo=False, anchor_key=lambda row
 
 
 async def archive_for_read(db):
-    snapshot = await workspace_archive.for_read(db)
+    if settings.app_setup_key.get_secret_value():
+        # A first scan may still be running, or the owner may have deferred
+        # it. Never fall through to a live mailbox just because the local
+        # archive has no memberships yet. Explicit IMAP reads remain available.
+        snapshot = await workspace_archive.for_read(db, allow_cold=True)
+        if snapshot is None:
+            raise HTTPException(503, detail="Archive folder index is unavailable")
+    else:
+        snapshot = await workspace_archive.for_read(db)
     if snapshot and snapshot.index is None:
         raise HTTPException(503, detail="Archive folder index exceeds its configured capacity")
     return snapshot
@@ -438,6 +447,8 @@ async def verified_imap_unread_counts(db, coverage):
         ).group_by(ExcludedMailbox.folder)
         for path, count in await db.execute(excluded):
             counts[path] += count
+    for path, marker in coverage.items():
+        counts[path] += marker.outside_unread
     return counts
 
 
@@ -453,6 +464,7 @@ async def list_imap_folders(
     known zeroes. `unread_deferred` means a follow-up read may be useful.
     """
     explicit = unread is not None
+    selective = settings.imap_enabled and bool(settings.app_setup_key.get_secret_value())
     local = await local_folders(db) if archive_first else []
     local_paths = {f.path for f in local}
     if not settings.imap_enabled and not local:
@@ -474,6 +486,8 @@ async def list_imap_folders(
             if explicit and settings.imap_enabled:
                 imap_unread = await verified_imap_unread_counts(db, snapshot.coverage)
             archive = ArchiveStatus(**archive_status, messages_archived=len(snapshot.index.locations))
+            if selective and not settings.mail_sync_on_start:
+                archive.state = "disabled"
         elif not settings.imap_enabled:
             folders, move_enabled, unread_counts = local, False, {}
         else:
@@ -502,7 +516,7 @@ async def list_imap_folders(
                 archive = ArchiveStatus(**archive_status, messages_archived=archived_messages)
     if reader_context is not None and reader_context != reader_account_context():
         raise HTTPException(status_code=503, detail="IMAP folder data is unavailable")
-    supplemental = workspace_archive.pending_imap_folders(db) if snapshot and settings.imap_enabled else []
+    supplemental = workspace_archive.pending_imap_folders(db) if snapshot and settings.imap_enabled and not selective else []
     new_live = {f.path for f in supplemental if not snapshot or f.path not in snapshot.coverage}
     combined = {f.path: f for f in folders}
     combined.update({f.path: f for f in supplemental})
@@ -528,6 +542,7 @@ async def list_imap_folders(
     return FolderCatalog(
         enabled=True, move_enabled=move_enabled, folders=entries,
         **({"archive": archive} if archive else {}),
+        **({"archive_selection": "selected" if settings.mail_sync_on_start else "deferred"} if selective else {}),
         **({"archive_provisional": True} if settings.imap_enabled and snapshot and not snapshot.coverage else {}),
         **({
             "unread_deferred": snapshot is None and unread == "deferred" and any(entry.selectable for entry in entries),
@@ -727,7 +742,8 @@ async def list_imap_threads(
     if favorites_only and important_only:
         raise HTTPException(422, detail="Choose a single mark filter")
     marked_only = favorites_only or important_only
-    if not local_archive and marked_only and (live_only or not settings.mail_sync_on_start):
+    use_archive = settings.mail_sync_on_start or (archive_first and bool(settings.app_setup_key.get_secret_value()))
+    if not local_archive and marked_only and (live_only or not use_archive):
         from src.api.mail_marks import annotate_favorite_page, favorite_rows
         rows = await favorite_rows(db, owner=owner, path=path, live=True, query=q, important=important_only)
         async with imap_session() as client:
@@ -743,7 +759,7 @@ async def list_imap_threads(
         return FolderThreads(uid_validity=epoch, grouping_applied=False if custom else None,
                             total=len(rows), scanned=len(page), has_more=offset + len(page) < len(rows),
                             threads=[FolderThread(**row, uids=[row["uid"]]) for row in page])
-    if (settings.mail_sync_on_start or local_archive) and not live_only and (archive_first or order_mode == "received"):
+    if (use_archive or local_archive) and not live_only and (archive_first or order_mode == "received"):
         snapshot = await archive_for_read(db) if archive_first else None
         if (local_archive or custom or (marked_only or unread_only) and archive_first) and not snapshot:
             snapshot = await workspace_archive.for_read(db, allow_cold=True)
@@ -1049,7 +1065,9 @@ async def read_imap_messages(
     try:
         async with asyncio.timeout(_LAZY_READER_TIMEOUT_SECONDS if verify_headers else None):
             identity_unavailable = False
-            if not headers_only and settings.mail_sync_on_start and not live_only and archive_first:
+            if not headers_only and not live_only and archive_first and (
+                settings.mail_sync_on_start or settings.app_setup_key.get_secret_value()
+            ):
                 snapshot = await archive_for_read(db)
                 if snapshot:
                     if path not in snapshot.coverage:

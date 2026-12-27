@@ -166,8 +166,8 @@ def totp_seed():
         print("Код не подошёл. Сверь время и ключ, затем введи их заново.")
 
 
-def installation(*, docker_install=False):
-    print("\n1/5 · Установка")
+def installation(*, docker_install=False, web=False):
+    print("\nУстановка · Настройка в браузере" if web else "\n1/5 · Установка")
     compose = docker_install or pick("1 — Docker Compose и PostgreSQL, 2 — Python и SQLite", ("1", "2"), "1") == "1"
     if compose and (os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_FILE")):
         raise FileExistsError("Обнаружены настройки Compose другого проекта.")
@@ -362,13 +362,57 @@ def run(root, *, docker_install=False):
     return 0
 
 
+def installation_code(key):
+    issued = str(int(time.time() * 1000))
+    mac = hmac.digest(bytes.fromhex(key), ("community-setup/v1:" + issued).encode(), "sha256")
+    return issued + "-" + base64.urlsafe_b64encode(mac[:18]).decode("ascii")
+
+
+def show_code(key):
+    print("Одноразовый код установки на 2 часа. Введи его только в окне первоначальной настройки.")
+    print(installation_code(key))
+
+
+def prepare_web(root, docker_install):
+    require_fresh(root)
+    if os.environ.get("APP_SETUP_KEY"):
+        raise FileExistsError()
+    if docker_install:
+        print("После завершения ввода будут запущены Community и PostgreSQL. Для отмены нажми Ctrl+C.")
+    values = installation(docker_install=docker_install, web=True)
+    values.update(APP_SETUP_KEY=secrets.token_hex(32), APP_AUTH_ENABLED="true",
+                  APP_AUTH_USERNAME="pending", APP_AUTH_PASSWORD=secrets.token_urlsafe(32),
+                  SECRET_KEY=secrets.token_urlsafe(32), DEBUG="false", IMAP_ENABLED="false",
+                  MAIL_SYNC_ON_START="false", SMTP_HOST="", SMTP_USER="", SMTP_PASSWORD="")
+    save_new(root, values)
+    show_code(values["APP_SETUP_KEY"])
+    print("После запуска открой http://127.0.0.1:" + values["APP_PORT"] + "/")
+    if not docker_install:
+        print("Запусти приложение по инструкции в README для выбранного способа установки.")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Первая настройка AI Mail Agent в новой папке проекта")
     parser.add_argument("--docker-install", action="store_true", help=argparse.SUPPRESS)
+    web = parser.add_mutually_exclusive_group()
+    web.add_argument("--web", action="store_true", help="Завершить настройку в браузере")
+    web.add_argument("--show-code", action="store_true", help="Повторно показать код до создания владельца")
     args = parser.parse_args()
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
+            if args.web:
+                return prepare_web(ROOT, args.docker_install)
+            if args.show_code:
+                path = ROOT / ".env"
+                if path.is_file() and not path.is_symlink():
+                    for line in path.read_text("utf-8").splitlines():
+                        if re.fullmatch(r"APP_SETUP_KEY=[a-f0-9]{64}", line):
+                            show_code(line.partition("=")[2])
+                            return 0
+                print("Установка через браузер не настроена.", file=sys.stderr)
+                return 1
             return run(ROOT, docker_install=args.docker_install)
     except FileExistsError:
         print("Обнаружены .env, настройки окружения или данные установки. Мастер ничего не заменяет.",

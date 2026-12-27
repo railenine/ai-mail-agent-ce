@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic
 
-from src.api import panel_login
+from src.api import panel_login, setup
 from src.config import settings
 
 CONTENT_SECURITY_POLICY = (
@@ -54,6 +54,22 @@ async def protect_panel(request: Request, call_next):
     request.state.panel_cookie_authenticated = False
     if settings.app_auth_enabled:
         path = request.scope["path"]
+        wizard = getattr(request.app.state, "wizard", None)
+        if settings.app_setup_key.get_secret_value() and not wizard:
+            return with_headers(request, JSONResponse({"detail": "Service not ready"}, status_code=503))
+        if wizard and (not wizard.owner or path == "/setup" or path.startswith("/api/setup/")):
+            if request.url.scheme != "https" and request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+                return with_headers(request, JSONResponse({"detail": "Для настройки требуется HTTPS."}, status_code=403))
+            if not wizard.owner:
+                if request.method == "GET" and path in {"/", "/login", "/workspace"}:
+                    return with_headers(request, RedirectResponse("/setup", status_code=303))
+                safe = request.method == "GET" and path in setup.ASSETS | {"/setup", "/api/setup/status"}
+                post = (request.method == "POST" and path in {"/api/setup/" + a for a in setup.ACTIONS}
+                        and allowed_write(request))
+                if not safe and not post:
+                    return with_headers(request, JSONResponse({"detail": "Требуется настройка Community.",
+                                                               "setup_required": True}, status_code=403))
+                return with_headers(request, await call_next(request))
         if path in {"/static/mail-logo.svg", "/static/mail-bird.svg"} and request.method in {"GET", "HEAD"}:
             return with_headers(request, await call_next(request))
         if path in {"/login", "/logout"}:
@@ -74,10 +90,10 @@ async def protect_panel(request: Request, call_next):
                 credentials = await basic_auth(request)
             except HTTPException:
                 credentials = None
-            authenticated = credentials is not None and panel_login.valid_credentials(credentials.username, credentials.password)
+            authenticated = credentials is not None and await panel_login.check_credentials(credentials.username, credentials.password)
         if not authenticated:
             target = panel_login.destination(path)
-            browser_page = path in {"/", "/workspace"} or target != "/"
+            browser_page = path in {"/", "/workspace", "/setup"} or target != "/"
             if browser_page and request.method == "GET" and "text/html" in request.headers.get("accept", ""):
                 query = "?" + urlencode({"next": target}) if target != "/" else ""
                 return with_headers(request, RedirectResponse("/login" + query, status_code=303))

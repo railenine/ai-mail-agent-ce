@@ -426,6 +426,7 @@ function createSmartFiling({byId, text, icon, plural, shortTime, loadJSON}) {
     const view = session;
     if (!view || view.loading || view.saving || view.paging) return;
     const recheck = cards.childElementCount > 0;
+    if (!recheck && window.mailSetup?.needsHermes()) return;
     const rules = editor.read();
     const invalid = rules.findIndex(rule => !rule.name || !rule.destination || !rule.filters.length ||
       rule.filters.some(filter => !filter.value));

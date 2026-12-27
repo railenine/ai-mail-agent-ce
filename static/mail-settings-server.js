@@ -390,15 +390,24 @@
       <p class="settings-help">Для изучения рабочих терминов Hermes передаёт фрагменты писем выбранной модели. Режим действует для всего ящика.</p>
       <label class="settings-row">Письма для анализа
         <select id="settingsLearningMode">
+          <option value="off" disabled hidden>Фоновый анализ выключен</option>
           <option value="new">Только новые</option>
+          <option value="archive" disabled hidden>Только накопившаяся почта</option>
           <option value="all">Новые и накопившиеся</option>
         </select>
       </label>
       <p data-server-info id="settingsLearningState"></p>
-      <p class="settings-help">В режиме «Только новые» обрабатываются письма, полученные после переключения. Начатый запрос может завершиться. Изученные термины сохраняются. Ручной перевод и чат доступны в обоих режимах.</p>`,
+      <p class="settings-help">«Только новые» охватывает письма, полученные с момента переключения. <span id="settingsArchiveConsentHelp" hidden>«Только накопившаяся почта» охватывает письма, полученные до переключения, включая загруженные позже.</span> Начатый запрос может завершиться. Изученные термины сохраняются. Ручной перевод и чат не зависят от фонового анализа.</p>`,
     fill(data) {
-      byId('settingsLearningMode').value = data.mode;
-      byId('settingsLearningState').textContent = !data.enabled ? 'Фоновый анализ отключён на сервере. Сохранение его не включит.' :
+      const modes = data.modes || ['new', 'all'];
+      const control = byId('settingsLearningMode');
+      for (const option of control.options) option.hidden = option.disabled = !modes.includes(option.value);
+      control.value = data.mode;
+      byId('settingsArchiveConsentHelp').hidden = !modes.includes('archive');
+      byId('settingsLearningState').textContent = !(data.available ?? data.enabled) ?
+        'Фоновый анализ отключён на сервере. Сохранение его не включит.' :
+        data.mode === 'off' ? 'Hermes не обрабатывает письма в фоне.' :
+        data.mode === 'archive' ? 'Только письма, полученные до ' + date(data.since) :
         data.mode === 'new' ? 'Только новые с ' + date(data.since) : 'Сейчас учитывается и накопившаяся почта.';
     },
     read:() => ({mode:byId('settingsLearningMode').value}),

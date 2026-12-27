@@ -627,6 +627,7 @@ const mailAssistant = (() => {
     }
     async function send(action) {
       const saving = action === 'save';
+      if (!saving && window.mailSetup?.needsHermes()) return;
       if (pending || feedback !== editor || (saving ? confirm : suggest).disabled) return;
       const request = pending = new AbortController();
       cancel.textContent = saving ? 'Скрыть' : 'Отмена';
@@ -766,7 +767,7 @@ const mailAssistant = (() => {
     panel.dataset.busy = String(busy);
     const researching = context === mailbox && preset === 'research';
     researchNotice.hidden = !researching;
-    run.disabled = busy || waiting || ((!preset || researching) && !instruction.value.trim());
+    run.disabled = Boolean(window.mailSetup?.hermesOff) || busy || waiting || ((!preset || researching) && !instruction.value.trim());
     stop.disabled = !busy || Boolean(current?.stopping);
     for (const action of log.querySelectorAll('[data-assistant-retry],[data-repeat-partial],[data-assistant-confirm-related]')) {
       action.disabled = busy || waiting;
@@ -936,6 +937,7 @@ const mailAssistant = (() => {
     conversations.get(turn.threadKey).push(turn);
   }
   function startTurn(related) {
+    if (window.mailSetup?.needsHermes()) return;
     if (!context || active.has(context.threadKey) || restoring || reveal) return;
     if (historyView?.loading || clearing.has(context.threadKey)) return;
     const prompt = related ? '' : instruction.value.trim();
@@ -1055,6 +1057,7 @@ const mailAssistant = (() => {
     }
   }
   async function submit(turn, owner = context) {
+    if (window.mailSetup?.needsHermes()) return;
     if (owner?.threadKey !== turn.threadKey || active.has(turn.threadKey) || restoring) return;
     if (reveal?.turn.threadKey === turn.threadKey) endReveal();
     const focusStop = document.activeElement === run || document.activeElement?.hasAttribute('data-assistant-retry');
@@ -1456,6 +1459,7 @@ const mailAssistant = (() => {
 
   // These jobs never participate in draft saving, chat history or job restoration.
   async function privateJob(payload,signal,progress,kind,isCurrent=()=>true) {
+    if (window.mailSetup?.needsHermes()) throw Error('Hermes не подключён.');
     const check=()=>{
       if (signal.aborted || !isCurrent()) throw new DOMException('Запрос остановлен.','AbortError');
     };
@@ -1521,6 +1525,7 @@ const mailAssistant = (() => {
   }
   window.mailPersonalHermes = {
     async suggest(anchor, signal) {
+      if (window.mailSetup?.needsHermes()) throw Error('Hermes не подключён.');
       requireAnchor(anchor);
       if (signal?.aborted) throw new DOMException('Запрос остановлен.', 'AbortError');
       const controller = new AbortController();
@@ -1553,6 +1558,7 @@ const mailAssistant = (() => {
       }
     },
     async share(anchor, text) {
+      if (window.mailSetup?.needsHermes()) throw Error('Hermes не подключён.');
       requireAnchor(anchor);
       if (typeof text !== 'string' || !text.trim() || Array.from(text).length > 16000) {
         throw Error('Можно передать одну заметку длиной до 16 000 символов.');

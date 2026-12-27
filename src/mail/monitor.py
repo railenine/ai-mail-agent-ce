@@ -8,10 +8,12 @@ from typing import Any, Dict, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.db import AsyncSessionLocal, EmailReaderHeaders
 from src.db.models import Email, Thread
 from src.mail.archive_purge import is_excluded, purge_lock
 from src.mail.imap_client import IMAPClient
+from src.mail.import_policy import read_import_policy
 from src.mail.events import mail_events
 from src.mail.folder_browse import topic_key
 from src.mail.reader_headers import mail_date
@@ -114,6 +116,12 @@ class EmailMonitor:
 
     async def _check_new_messages(self) -> None:
         """Fetch and process new messages."""
+        if await asyncio.to_thread(read_import_policy, settings.mail_storage_path) is not None:
+            # IDLE must not download every unseen INBOX message independently of
+            # the selected folders, start date or a postponed first download.
+            if self._inbox_changed:
+                self._wake_archive()
+            return
         messages = await self.imap.fetch_new_messages()
         for index, msg_data in enumerate(messages):
             # Give the monitor its normal first chance to persist the batch.

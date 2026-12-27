@@ -20,6 +20,7 @@ from src.api.community_updates import background_checks
 from src.api.compose import close_deliveries
 from src.api.router import api_router
 from src.api.security import protect_panel, validate_panel_auth
+from src.api.setup import Wizard, router as setup_router
 from src.config import settings
 from src.db import AsyncSessionLocal, init_db, close_db_connection, engine
 from src.mail.imap_client import IMAPClient
@@ -74,6 +75,12 @@ async def lifespan(app: FastAPI):
         await init_db()
         logger.info("Local database initialized")
 
+    app.state.wizard = None
+    if settings.app_setup_key.get_secret_value():
+        wizard = Wizard()
+        await wizard.load()
+        app.state.wizard = wizard
+        app.state.archive_wakeup = asyncio.Event()
     email_monitor = None
     archive_task = None
     filing_task = None
@@ -82,12 +89,14 @@ async def lifespan(app: FastAPI):
     delivery_stop = asyncio.Event()
     learning_task = None
     update_task = None
-    try:
-        if settings.app_auth_enabled:
+    async def start_mail_services():
+        global email_monitor
+        nonlocal archive_task, filing_task, draft_task, learning_task, update_task, delivery_task
+        if settings.app_auth_enabled and update_task is None:
             update_task = asyncio.create_task(background_checks())
-        if learning_enabled():
+        if learning_enabled() and learning_task is None:
             learning_task = asyncio.create_task(learning_worker(AsyncSessionLocal, hermes_complete))
-        if settings.imap_enabled:
+        if settings.imap_enabled and not email_monitor and (not app.state.wizard or settings.mail_sync_on_start):
             imap_client = IMAPClient(
                 host=settings.imap_host,
                 port=settings.imap_port,
@@ -96,7 +105,9 @@ async def lifespan(app: FastAPI):
                 use_ssl=True,
             )
 
-            archive_wakeup = asyncio.Event() if settings.mail_sync_on_start else None
+            archive_wakeup = app.state.archive_wakeup if app.state.wizard else (
+                asyncio.Event() if settings.mail_sync_on_start else None
+            )
             app.state.archive_wakeup = archive_wakeup
             email_monitor = EmailMonitor(imap_client, archive_wakeup=archive_wakeup)
             app.state.mail_monitor = email_monitor
@@ -112,13 +123,19 @@ async def lifespan(app: FastAPI):
                 ))
             await email_monitor.start()
             draft_task = asyncio.create_task(draft_worker(AsyncSessionLocal, settings.mail_storage_path))
-        else:
+        elif not settings.imap_enabled:
             logger.info("IMAP monitor is disabled")
 
-        app.state.delivery_wakeup = asyncio.Event()
-        delivery_task = asyncio.create_task(delivery_worker(
-            AsyncSessionLocal, app.state.delivery_wakeup, getattr(app.state, "archive_wakeup", None), stop=delivery_stop,
-        ))
+        if delivery_task is None:
+            app.state.delivery_wakeup = asyncio.Event()
+            delivery_task = asyncio.create_task(delivery_worker(
+                AsyncSessionLocal, app.state.delivery_wakeup, getattr(app.state, "archive_wakeup", None), stop=delivery_stop,
+            ))
+
+    app.state.start_mail_services = start_mail_services
+    try:
+        if not app.state.wizard or app.state.wizard.owner:
+            await start_mail_services()
         yield
     finally:
         try:
@@ -156,6 +173,7 @@ app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.app_trusted_pr
 
 # Include API routes
 app.include_router(api_router)
+app.include_router(setup_router)
 
 # Keep bookmarks to the retired panel working behind the normal sign-in.
 @app.get("/static/index.html", include_in_schema=False)
@@ -182,6 +200,30 @@ async def root(request: Request):
         meta += '<meta name="mail-updates" content="enabled">'
         meta += '<meta name="mail-delivery" content="enabled"><meta name="mail-saved-searches" content="enabled">'
         html = _workspace_html.replace("<!-- session-controls -->", logout)
+        if getattr(request.app.state, "wizard", None):
+            stages = []
+            if not settings.imap_enabled:
+                stages.append("mail")
+            elif not settings.mail_sync_on_start:
+                stages.append("sync")
+            if not settings.smtp_host:
+                stages.append("smtp")
+            if not settings.hermes_api_url or not settings.hermes_api_key.get_secret_value():
+                stages.append("hermes")
+            meta += '<meta name="mail-setup" content="' + " ".join(stages) + '">'
+            meta += '<script defer src="/static/mail-setup.js"></script>'
+            links = []
+            if stages and stages[0] in {"mail", "sync"}:
+                text = "Подключить почту" if stages[0] == "mail" else "Настроить синхронизацию"
+                link = f'<a class="button" href="/setup">{text}</a>'
+                html = html.replace("<!-- setup-inbox -->", '<div class="grouping-notice">' + link + '</div>')
+                links.append(link)
+            if "smtp" in stages and "mail" not in stages:
+                links.append('<a class="button" href="/setup?part=smtp">Подключить отправку</a>')
+            html = html.replace("<!-- setup-sync -->", " ".join(links))
+            if "hermes" in stages:
+                html = html.replace("<!-- setup-hermes -->",
+                                    '<a class="button" href="/setup?part=hermes">Подключить Hermes</a>')
         return HTMLResponse(html.replace("</head>", meta + "</head>", 1))
     return FileResponse(_workspace_path, media_type="text/html")
 

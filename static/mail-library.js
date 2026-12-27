@@ -558,6 +558,7 @@ export function createLibrary(host) {
             }
             const help=node('div',null,'lib-help'), answer=feedback();
             const ask=button('Объяснить с Hermes',async()=>{
+              if (window.mailSetup?.needsHermes()) return;
               const task=explanation=new AbortController();
               ask.disabled=true;
               stop.hidden=false;

@@ -40,13 +40,13 @@ function docker {
         }
     }
 }
-& './new checkout/install.ps1'
+& './new checkout/install.ps1' -Web:($env:CASE -eq 'web')
 exit $LASTEXITCODE
 """
 
 
 @pytest.mark.parametrize("kind", ["sh", "pwsh"])
-@pytest.mark.parametrize("case", ["fresh", "cancel", "existing", "override", "duplicate", "up_error"])
+@pytest.mark.parametrize("case", ["fresh", "web", "cancel", "existing", "override", "duplicate", "up_error"])
 def test_launcher(kind, case, tmp_path):
     root = tmp_path / "new checkout"
     root.mkdir()
@@ -71,6 +71,11 @@ def test_launcher(kind, case, tmp_path):
         else:
             env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
             command = ["sh", "new checkout/install.sh"]
+        if case == "web":
+            if os.name == "nt":
+                command[-1] += " --web"
+            else:
+                command.append("--web")
     else:
         shutil.copyfile(ROOT / "install.ps1", root / "install.ps1")
         command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", PS_DRIVER]
@@ -95,6 +100,7 @@ def test_launcher(kind, case, tmp_path):
         return
     wizard, = [line for line in calls if line.startswith("run ")]
     assert "--network none" in wizard and "--docker-install" in wizard and "docker.sock" not in wizard
+    assert ("--web" in wizard.split()) == (case == "web")
     if case in {"cancel", "duplicate"}:
         assert not up and result.returncode != 0
         if case == "cancel":
@@ -102,5 +108,5 @@ def test_launcher(kind, case, tmp_path):
         return
     assert up == [f"compose --env-file .env -f docker-compose.yml -p {PROJECT} up -d --build --wait"]
     assert (root / ".env").read_text() == fixture
-    assert (result.returncode == 0) == (case == "fresh")
-    assert (b"http://127.0.0.1:8123/" in output) == (case == "fresh")
+    assert (result.returncode == 0) == (case in {"fresh", "web"})
+    assert (b"http://127.0.0.1:8123/" in output) == (case in {"fresh", "web"})

@@ -90,7 +90,7 @@
     try { localStorage.setItem(agentCollapsedKey, JSON.stringify([...collapsedAgentFolders])); } catch {}
   }
   const isInbox = item => item?.path.toUpperCase() === 'INBOX';
-  let preferImap = false;
+  let preferImap = false, archiveSelection;
   const folderArchiveReady = path => catalogByPath.get(path)?.archive_ready === true;
   const folderReadLiveOnly = path => !catalogByPath.get(path)?.archive_only &&
     (liveFolders.has(path) || preferImap || (moveEnabled && !folderArchiveReady(path)));
@@ -156,6 +156,9 @@
     if (value === currentReadSource()) return;
     releaseHeldReader();
     conversationTabs?.detach();
+    // A selected archive and the complete server mailbox have different
+    // trees. Keep the current one usable until its replacement arrives.
+    if (archiveSelection) return loadFolderCatalog(false, undefined, value);
     if (globalFavorites()) {
       preferImap = value === 'server';
       refreshImportant();
@@ -297,7 +300,7 @@
   }
 
   async function fetchCatalogUnread(request) {
-    const read = () => fetch('/api/workspace/folders?unread=full&archive_first=true', {signal: request.signal, cache: 'no-store'});
+    const read = () => fetch('/api/workspace/folders?unread=full&archive_first=' + !(archiveSelection && preferImap), {signal: request.signal, cache: 'no-store'});
     let response = await read();
     if (response.status === 503) {
       const error = await response.json();
@@ -343,7 +346,7 @@
     }
   }
 
-  async function loadFolderCatalog(initial = false, readerGeneration) {
+  async function loadFolderCatalog(initial = false, readerGeneration, source, route) {
     const readStamp = readRevision;
     if (readerPageSuspended) return;
     catalogRequest?.abort();
@@ -357,10 +360,12 @@
     refresh.disabled = true;
     if (!list.children.length) note.textContent = 'Загружаем папки…';
     try {
-      const catalog = await loadJSON('/api/workspace/folders?unread=deferred&archive_first=true', {
+      const live = Boolean(archiveSelection && (source ? source === 'server' : preferImap));
+      const catalog = await loadJSON('/api/workspace/folders?unread=deferred&archive_first=' + !live, {
         signal: request.signal, cache: 'no-store',
       });
       if (request !== catalogRequest || (readerGeneration !== undefined && readerGeneration !== historyGeneration)) return;
+      if (route && (!route.valid() || !catalog.folders.some(item => item.selectable && item.path === route.path))) return false;
       const nextReaderAccount = catalogContext(catalog.reader_account_context);
       const accountChanged = needsAccountCatalog || (nextReaderAccount !== readerAccountContext &&
         (readerAccountContext !== undefined || serverPage?.archived === false));
@@ -375,6 +380,12 @@
       const previouslyEnabled = moveEnabled;
       const previouslyLive = serverFolder && folderReadLiveOnly(serverFolder.path);
       const previouslyReady = serverFolder && folderArchiveReady(serverFolder.path);
+      if (live && !catalog.folders.some(item => item.selectable)) {
+        note.textContent = 'На сервере нет доступных папок.';
+        return false;
+      }
+      archiveSelection = catalog.archive_selection;
+      if (archiveSelection) preferImap = live;
       archiveEnabled = Boolean(catalog.archive);
       for (const id of ['mailLibraryOpen','mailContactsOpen','mailProjectsOpen']) byId(id).hidden=!archiveEnabled;
       updateArchiveBadge(catalog.archive);
@@ -430,15 +441,21 @@
       moveEnabled = catalog.move_enabled === true;
       moveCatalogAvailable = true;
       offlineInbox = false;
-      note.textContent = !catalog.enabled ? 'IMAP отключён в настройках.' : catalog.folders.length
-        ? ''
+      note.textContent = !catalog.enabled ? 'IMAP отключён в настройках.' : catalog.folders.length ? ''
+        : archiveSelection === 'deferred' ? 'Загрузка писем в архив отложена.'
+        : archiveSelection ? 'Выбранные папки появятся после синхронизации.'
         : 'Сервер не вернул папок.';
 
-      const inbox = serverInbox();
+      const inbox = serverInbox() || (archiveSelection && catalogItems.find(item => item.selectable));
       const active = catalogItems.find(item => item.selectable && item.path === serverFolder?.path);
-      if (active) {
+      // A route will open its exact folder. Navigating here too would
+      // detach a pending tab and briefly load the wrong folder.
+      if (!route && source && globalFavorites()) {
+        selected = undefined;
+        void loadThreads();
+      } else if (!route && active) {
         serverFolder = active;
-        if (accountChanged) {
+        if (accountChanged || source) {
           void loadServerThreads(false, false, {reset: true});
         } else if (previouslyReady !== folderArchiveReady(active.path) && !liveFolders.has(active.path) &&
             !preferImap) {
@@ -453,9 +470,9 @@
           clearTimeout(searchTimer);
           loadServerThreads(false, false, {reset: true});
         }
-      } else if (!liveFolders.has(serverFolder?.path)) {
+      } else if (!route && (source || !liveFolders.has(serverFolder?.path))) {
         // Do not switch a live-only view to a local copy if the folder disappears.
-        if (inbox && !agentFolder && (serverFolder || folder === 'inbox')) selectServerFolder(inbox);
+        if (inbox && (source || (!agentFolder && (serverFolder || folder === 'inbox')))) selectServerFolder(inbox);
         else if (serverFolder) selectAgentFolder('inbox');
         else if (accountChanged) void loadThreads();
       }
@@ -481,6 +498,7 @@
       clearTimeout(deadline);
       if (request === catalogRequest) {
         refresh.disabled = false;
+        if (source) byId('sourcePicker').value = currentReadSource();
         syncMoveRows();
         if (initial && !listRequest) loadThreads();
       }
@@ -2725,7 +2743,7 @@
 
   function renderFolders() {
     byId('folders').innerHTML = folderList.map(([id, label, glyph], index) => {
-      if (id === 'inbox' && serverInbox()) return '';
+      if (id === 'inbox' && (serverInbox() || (archiveSelection && catalogItems.some(item => item.selectable)))) return '';
       const special = id === 'archive-drafts' ? ' data-new-mail-drafts' :
         id === 'outbox' ? ' id="mailDeliveryOpen" data-delivery="queue"' :
         id === 'archive-trash' ? ` id="archiveTrashOpen"${currentReadSource() === 'server' ? ' hidden' : ''}` : '';
@@ -2754,7 +2772,7 @@
     if (trashLink) trashLink.hidden = activeSource === 'server';
     document.querySelector('.trash-selection-actions').hidden = !inArchiveTrash();
     document.querySelector('.list-menu').hidden = inArchiveTrash() || outgoingFolder();
-    const switchable = Boolean((globalFavorites() ? serverInbox() || preferImap : path && !serverFolder.archive_only ?
+    const switchable = Boolean(archiveSelection || (globalFavorites() ? serverInbox() || preferImap : path && !serverFolder.archive_only ?
       folderArchiveReady(path) && !liveFolders.has(path) : serverInbox() && !serverInbox().archive_only));
     byId('workspaceSource').hidden = Boolean(mailSearch);
     byId('searchClose').hidden = !mailSearch;
@@ -3980,6 +3998,11 @@
   }
 
   async function openRelated(result, proposal) {
+    if (archiveSelection && preferImap && !await loadFolderCatalog(false, undefined, 'archive',
+        {path: result.path, valid: () => true})) {
+      showToast('Папка недоступна в архиве.', 'error');
+      return;
+    }
     const target = catalogByPath.get(result.path);
     if (!target || !positiveMailId(result.anchor_id)) {
       showToast('Не удалось открыть папку сохранённого правила. Обновите список папок.', 'error');
@@ -8607,9 +8630,15 @@
     }
     if (!row) {
       if (route.kind === 'folder') {
+        const switching = archiveSelection && preferImap !== imap;
+        if (switching) {
+          if (automatic && imap) return false;
+          if (!await loadFolderCatalog(false, undefined, imap ? 'server' : 'archive', {path: route.folder, valid}) ||
+              !valid()) return false;
+        }
         const next = catalogByPath.get(route.folder);
         if (!next?.selectable || (imap && next.archive_only)) { clearTabReader(); return false; }
-        if (mailSearch || serverFolder?.path !== next.path || folderReadLiveOnly(next.path) !== imap) {
+        if (switching || mailSearch || serverFolder?.path !== next.path || folderReadLiveOnly(next.path) !== imap) {
           preferImap = imap;
           // Render a recently verified archive tab in the same frame. The
           // refreshed list will reattach it or resolve a changed revision.

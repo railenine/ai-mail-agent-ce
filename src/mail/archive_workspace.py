@@ -41,6 +41,8 @@ class FolderCoverage:
     total: int
     unread: int
     digest: bytes
+    # Older, deliberately unindexed messages still count in the server view.
+    outside_unread: int = 0
 
     @classmethod
     def from_headers(cls, validity, headers):
@@ -553,6 +555,7 @@ class WorkspaceArchive:
                         ExcludedMailbox.account == account_key(), ExcludedMailbox.folder == path,
                         ExcludedMailbox.uid_validity == epoch))
                     marker = FolderCoverage.from_unread_flags(epoch, [*flags, *excluded])
+                    marker = replace(marker, outside_unread=coverage[path].outside_unread)
                     # Rebuild with the scanner's authoritative dates and IDs later.
                     coverage[path] = replace(marker, digest=b"") if path in self.pending_coverage else marker
                 # Filing or changing visibility affects locations, not the

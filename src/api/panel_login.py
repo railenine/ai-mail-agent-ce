@@ -1,4 +1,5 @@
 """Owner sign-in for the mail workspace."""
+import asyncio
 import hmac
 import re
 import secrets
@@ -36,8 +37,21 @@ def destination(value: str) -> str:
 
 def valid_credentials(username: str, password: str) -> bool:
     valid_user = hmac.compare_digest(username.encode(), settings.app_auth_username.encode())
+    if settings.app_setup_key.get_secret_value():
+        from src.mail.setup_owner import matches
+        return matches(password, settings.app_auth_password.get_secret_value()) and valid_user
     valid_password = hmac.compare_digest(password.encode(), settings.app_auth_password.get_secret_value().encode())
     return valid_user and valid_password
+
+
+_password_slots = asyncio.Semaphore(2)
+
+
+async def check_credentials(username: str, password: str) -> bool:
+    if not settings.app_setup_key.get_secret_value():
+        return valid_credentials(username, password)
+    async with _password_slots:
+        return await asyncio.to_thread(valid_credentials, username, password)
 
 
 def session_digest(request: Request) -> str | None:
@@ -107,7 +121,7 @@ async def login(request: Request):
     if set(fields) != {"username", "password", "next"}:
         return Response(status_code=400)
     target = destination(fields["next"][0])
-    if not valid_credentials(fields["username"][0], fields["password"][0]):
+    if not await check_credentials(fields["username"][0], fields["password"][0]):
         return login_page(target, "Неверный логин или пароль. Попробуйте ещё раз.", 401)
     now = int(time.time())
     async with AsyncSessionLocal.begin() as db:

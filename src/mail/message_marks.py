@@ -32,6 +32,11 @@ def unlinked_mark():
 
 
 def owner_key():
+    if settings.app_setup_key.get_secret_value():
+        # A browser installation has one immutable owner. Attaching the first mailbox
+        # later must not orphan drafts, the work profile or prior learning consent.
+        name = "community-owner/v1:" + settings.app_auth_username
+        return hashlib.sha256((name + ":" + settings.app_setup_key.get_secret_value()).encode()).hexdigest()
     identity = [settings.app_auth_username, settings.imap_host.casefold(), settings.imap_port, settings.imap_user]
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 

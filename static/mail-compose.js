@@ -269,7 +269,7 @@ const mailCompose = (() => {
     rec.body.contentEditable = locked ? 'false' : rec.plain ? 'plaintext-only' : 'true';
     rec.body.setAttribute('aria-readonly', String(locked));
     rec.pickButton.hidden = receipt;
-    rec.send.disabled = locked || Boolean(rec.conflict || rec.unconfirmed);
+    rec.send.disabled = locked || Boolean(rec.conflict || rec.unconfirmed || window.mailSetup?.receiveOnly);
     rec.send.hidden = receipt;
     if (useQueue) {
       rec.send.disabled ||= !outbox;
@@ -726,6 +726,7 @@ const mailCompose = (() => {
   };
   const editorTools = useQueue && window.createEditorTools?.(editorHost);
   function checkDraft(rec) {
+    if (window.mailSetup?.needsHermes()) return;
     return window.mailDraftReview.open(rec,{...editorHost,group:sources.has(rec.key) ? readerGroup : undefined});
   }
   function build(rec) {
@@ -846,6 +847,7 @@ const mailCompose = (() => {
     }
     rec.wait = waitFields(rec);
     rec.fields.append(rec.files, attachmentPicker(rec), rec.compare, rec.wait.box);
+    if (window.mailSetup?.receiveOnly) rec.fields.append(window.mailSetup.deliveryNote());
     rec.status = node('small', 'compose-status');
     rec.status.setAttribute('role', 'status');
     rec.preview = node('div', 'compose-outgoing');
@@ -874,6 +876,7 @@ const mailCompose = (() => {
     rec.ack = button('Закрыть после проверки', () => acknowledge(rec));
     rec.retrySave = button('Повторить сохранение', () => save(rec));
     rec.help = button('Hermes', async () => {
+      if (window.mailSetup?.needsHermes()) return;
       if (!inWindow(rec) || await closeNewMail()) assist?.(Number(rec.el.dataset.anchor), dto.id);
     });
     rec.help.classList.add('compose-help');
@@ -975,6 +978,7 @@ const mailCompose = (() => {
     } finally { rec.busy = false; paint(rec); }
   }
   async function deliver(rec, copyOnly, plan) {
+    if (!copyOnly && window.mailSetup?.receiveOnly) return;
     if (useQueue && !copyOnly && !plan) return;
     if (rec.busy || rec.unconfirmed || rec.conflict || rec.dto.status !== (copyOnly ? 'copy_pending' : 'draft')) return;
     if (!copyOnly && !rec.wait.valid()) return;

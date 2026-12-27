@@ -195,7 +195,7 @@ async def change_memory(value: hermes_memory.Change):
 
 class LearningUpdate(Input):
     revision: Revision
-    mode: Literal["new", "all"]
+    mode: Literal["off", "new", "archive", "all"]
 
 
 async def _learning(operation, *args):
@@ -205,8 +205,12 @@ async def _learning(operation, *args):
         raise HTTPException(409, "Режим изменился в другом окне.") from None
     except (OSError, sqlite3.Error, ValueError):
         raise HTTPException(503, "Режим анализа недоступен.") from None
-    return dict(revision=str(mode.revision), mode="new" if mode.since else "all",
-                since=mode.since, enabled=learning.enabled())
+    result = dict(revision=str(mode.revision), mode=mode.scope,
+                  since=mode.since, enabled=learning.enabled())
+    if learning.browser_setup():
+        result.update(modes=learning.SCOPES, available=result["enabled"],
+                      enabled=result["enabled"] and mode.scope != "off")
+    return result
 
 
 @router.get("/learning")
@@ -217,7 +221,11 @@ async def get_learning():
 @router.put("/learning")
 async def set_learning(value: LearningUpdate, db: AsyncSession = Depends(get_db)):
     async with learning.dispatch_lock:
+        if not learning.browser_setup() and value.mode not in ("new", "all"):
+            raise HTTPException(422, "Режим анализа не поддерживается.")
         maximum = await db.scalar(select(func.max(Email.id))) or 0
+        if learning.browser_setup():
+            return await _learning(learning.set_consent, value.revision, value.mode, maximum)
         return await _learning(learning.change_mode, value.revision, value.mode == "new", maximum)
 
 

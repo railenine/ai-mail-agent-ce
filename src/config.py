@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     
     # App
     app_auth_enabled: bool = False
+    app_setup_key: SecretStr = SecretStr("")
     app_auth_username: str = "admin"
     app_auth_password: SecretStr = SecretStr("")
     app_totp_secret: SecretStr = SecretStr("")
@@ -54,6 +55,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_configuration(self):
+        setup = self.app_setup_key.get_secret_value()
+        if setup and (not self.app_auth_enabled or not re.fullmatch(r"[a-f0-9]{64}", setup) or self.debug):
+            raise ValueError("Browser setup requires a fresh authenticated installation with debug disabled")
         if self.database_use_postgres:
             # The DSN property raises for an invalid PostgreSQL password. Keep
             # Settings constructible for config inspection and test tooling.
