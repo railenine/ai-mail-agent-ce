@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Сервер — Почта Community</title>
+  <link rel="icon" href="/app.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/manager.css">
+  <script defer src="/manager.js"></script>
+</head>
+<body>
+  <main>
+    <aside aria-label="Расположение сервера">
+      <header>
+        <img src="/logo.svg" alt="" width="40" height="40">
+        <div><strong>Почта</strong><small>Community</small></div>
+      </header>
+      <svg class="art" viewBox="0 0 220 160" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x1="0" x2="1" y1="1" y2="0">
+            <stop stop-color="#4359dd"/><stop offset=".52" stop-color="#1b7beb"/><stop offset="1" stop-color="#61caff"/>
+          </linearGradient>
+          <pattern id="grid" patternUnits="userSpaceOnUse" width="13" height="13">
+            <circle cx="2" cy="2" r="1" fill="currentColor" opacity=".22"/>
+          </pattern>
+        </defs>
+        <rect x="17" y="12" width="187" height="136" fill="url(#grid)"/>
+        <g stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M56 126H25a8 8 0 0 1-8-8V93M163 82h30a8 8 0 0 0 8-8V48" stroke-dasharray="3 5"/>
+          <circle cx="17" cy="88" r="3"/><circle cx="201" cy="43" r="3"/>
+          <rect x="53" y="110" width="114" height="30" rx="7" class="rack"/>
+          <rect x="53" y="73" width="114" height="30" rx="7" class="rack"/>
+          <path d="M67 125h30m-30-37h30m38 37h.5m7 0h.5m-8-37h.5m7 0h.5" stroke-width="2.5"/>
+          <path d="M152 125h.5M152 88h.5" stroke-width="4" class="lamp"/>
+          <path d="M74 81l25-17m47 17-25-17" opacity=".42"/>
+        </g>
+        <g transform="rotate(-9 110 43)">
+          <rect x="72" y="15" width="76" height="53" rx="8" fill="url(#sky)"/>
+          <path d="M74 63l28-23h16l28 23" stroke="white" opacity=".6" stroke-width="1.7"/>
+          <path d="M74 20l31 25q5 4 10 0l31-25" stroke="white" stroke-width="2" fill="url(#sky)"/>
+        </g>
+      </svg>
+      <div class="location" hidden>
+        <small>Папка сервера</small>
+        <div class="folder">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"/></svg>
+          <bdi id="folder"></bdi>
+        </div>
+        <button data-action="choose" class="link" hidden>Выбрать установленный сервер</button>
+      </div>
+    </aside>
+    <section class="workspace" aria-labelledby="heading">
+      <div class="bar">
+        <span class="badge" id="status" role="status">Проверка</span>
+        <span id="version"></span>
+        <button class="icon" id="refresh" title="Проверить состояние" aria-label="Проверить состояние" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M4.6 9a8 8 0 0 1 15.3 1M4.1 14a8 8 0 0 0 15.3 1"/></svg>
+        </button>
+        <button class="icon" id="close" title="Закрыть менеджер" aria-label="Закрыть менеджер" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <div class="content">
+        <div>
+          <h1 id="heading" tabindex="-1">Почтовый сервер</h1>
+          <p id="message" aria-live="polite"></p>
+        </div>
+        <noscript>Для управления сервером включите JavaScript в браузере.</noscript>
+        <p id="error" role="alert"></p>
+        <div id="progress" hidden>
+          <progress aria-label="Выполнение операции"></progress>
+          <p id="waiting"></p>
+        </div>
+        <section id="requirements" hidden>
+          <h2>Что понадобится</h2>
+          <p>Запустите Docker с Linux-контейнерами и Compose. При первой установке потребуется интернет для загрузки компонентов.</p>
+          <a href="https://docs.docker.com/get-started/get-docker/" target="_blank" rel="noopener noreferrer">Как установить Docker ↗</a>
+        </section>
+        <section id="signature" hidden>
+          <h2>Подпись выпуска</h2>
+          <p>Для проверки выберите ZIP. Рядом с ним нужны SHA256SUMS и SHA256SUMS.sig.</p>
+          <button data-action="verify" hidden>Проверить подпись</button>
+        </section>
+        <form id="install" autocomplete="off" hidden>
+          <label for="port">Порт панели</label>
+          <div class="address">
+            <input id="port" inputmode="numeric" pattern="[0-9]{4,5}" maxlength="5" required value="8000" aria-describedby="range invalid">
+            <output for="port"></output>
+          </div>
+          <small id="range">От 1024 до 65535. Панель доступна только на этом компьютере.</small>
+          <small id="invalid" role="alert"></small>
+        </form>
+        <section id="setup" hidden>
+          <h2>Первая настройка</h2>
+          <p>Скопируйте одноразовый код и введите его в мастере настройки. Код действует два часа.</p>
+          <button data-action="code" hidden>Показать код установки</button>
+          <div id="secret" hidden>
+            <input readonly id="code" aria-label="Код установки" autocomplete="off" spellcheck="false">
+            <button id="copy">Скопировать</button>
+            <button id="hide" class="link">Скрыть</button>
+            <small id="feedback" role="status"></small>
+          </div>
+        </section>
+        <section id="updates" hidden>
+          <h2>Обновления</h2>
+          <p id="updateHelp"></p>
+          <button data-action="updates_on" hidden>Запустить компонент обновлений</button>
+          <button data-action="updates_off" hidden>Остановить компонент</button>
+        </section>
+        <div id="server" hidden>
+          <small>Адрес панели на этом компьютере</small>
+          <bdi id="address"></bdi>
+        </div>
+      </div>
+      <footer hidden>
+        <button data-action="stop" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Остановить
+        </button>
+        <button data-action="restart" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.4 8.4 0 1 1 .8 6"/></svg>Перезапустить
+        </button>
+        <button data-action="start" class="primary" hidden>Запустить сервер</button>
+        <button type="submit" form="install" data-action="install" class="primary" hidden>Установить сервер</button>
+        <a id="open" class="primary" target="_blank" rel="noopener noreferrer" hidden>
+          <span>Открыть почту</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 5H5v14h14v-5M14 4h6v6m0-6L10 14"/></svg>
+        </a>
+      </footer>
+    </section>
+  </main>
+  <dialog aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <form method="dialog">
+      <button value="cancel" autofocus>Отмена</button>
+      <button value="confirm" class="primary" id="confirm"></button>
+    </form>
+  </dialog>
+</body>
+</html>
