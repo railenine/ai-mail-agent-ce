@@ -163,6 +163,10 @@ class EmailMonitor:
                 # Create email record
                 email = Email(
                     message_id=message_id,
+                    # Preserve explicit reply links while the archive worker has
+                    # not yet replaced this provisional row's headers and MIME.
+                    imap_identifiers=list(dict.fromkeys(
+                        ref for ref in (msg_data.get("parents") or ()) if isinstance(ref, str) and "\x00" not in ref)),
                     thread_id=thread.id if thread else None,
                     subject=msg_data.get("subject", ""),
                     sender=msg_data.get("sender", ""),

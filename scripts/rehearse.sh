@@ -47,12 +47,15 @@ upgrade() {
     local queue=alembic/versions/d47c6849a209_delivery_queue.py
     local library=alembic/versions/e813ac50fd67_compose_library.py
     local history=alembic/versions/a6c881f20ed3_chat_history.py
-    local delta additions baseline_revision=a6c881f20ed3
+    local flags=alembic/versions/f4e3b2ca1100_flag_times.py
+    local delta additions baseline_revision=f4e3b2ca1100
     delta=$(git diff --name-status "$baseline" HEAD -- alembic/ alembic.ini)
-    # git diff sorts paths lexically. The chat migration sorts first.
-    additions=$(printf 'A\t%s\n' "$planner" "$queue" "$library")
+    # git diff sorts paths lexically. History sorts first, flag times last.
+    additions=$(printf 'A\t%s\n' "$planner" "$queue" "$library" "$flags")
     if [[ -n "$delta" ]]; then
-        if [[ "$delta" == $'A\t'"$history" ]]; then
+        if [[ "$delta" == $'A\t'"$flags" ]]; then
+            baseline_revision=a6c881f20ed3
+        elif [[ "$delta" == $'A\t'"$history"$'\nA\t'"$flags" ]]; then
             baseline_revision=e813ac50fd67
         elif [[ "$delta" == $'A\t'"$history"$'\n'"$additions" ]]; then
             baseline_revision=b560a3cd12ff
@@ -66,7 +69,8 @@ upgrade() {
            "$(git rev-parse "HEAD:$planner")" == cda892810d469bd7b305e6b8d93aede53e6d8936 &&
            "$(git rev-parse "HEAD:$queue")" == 2847331d89cd7e763d7ed8ca313fa843377c3cf0 &&
            "$(git rev-parse "HEAD:$library")" == defe6e9f9e0e205b4ec74f27012825ee7858966d &&
-           "$(git rev-parse "HEAD:$history")" == 2ca78c54afecc17b53da23402a30f7773ef842d2 ]] || {
+           "$(git rev-parse "HEAD:$history")" == 2ca78c54afecc17b53da23402a30f7773ef842d2 &&
+           "$(git rev-parse "HEAD:$flags")" == e40b516bb67ccb63ae9ac1f2e84fd374ef73cdac ]] || {
             echo 'Migration content differs from the reviewed version.'
             exit 1
         }

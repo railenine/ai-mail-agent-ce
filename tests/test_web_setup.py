@@ -192,6 +192,9 @@ def test_skip_then_attach_only_drafts(installation):
     with browser() as client:
         unlock(client)
         assert client.post("/api/setup/finish", json={"owner":OWNER}).status_code == 200
+        check_path = "/api/workspace/settings/sync/check"
+        disabled = client.post(check_path).json()
+        assert disabled["state"] == "skipped" and disabled["reason"] == "imap_disabled"
         assert "Подключить почту" in client.get("/").text
         assert client.get("/api/setup/status").json()["mode"] == "mail"
         assert not settings.hermes_api_url and not settings.imap_enabled
@@ -205,6 +208,8 @@ def test_skip_then_attach_only_drafts(installation):
         assert learning.read_mode().since == boundary
         setup.check_outgoing.assert_not_called()
         assert client.get("/api/setup/status").json()["mode"] == "sync"
+        assert client.get(check_path + "/" + disabled["id"]).status_code == 404
+        assert client.post(check_path).json()["reason"] == "sync_disabled"
         main.archive_worker.assert_not_called()
         assert client.post("/api/setup/finish", json={"sync":dict(SYNC,folders=[])}).status_code == 200
         assert read_import_policy(settings.mail_storage_path).folders == []
@@ -218,6 +223,7 @@ def test_skip_then_attach_only_drafts(installation):
         assert client.post("/api/setup/finish?part=smtp", json={"mail":MAIL}).status_code == 200
         assert settings.smtp_host == MAIL["smtpHost"]
         main.archive_worker.assert_called_once()
+        assert main.archive_worker.call_args.kwargs["checks"] is main.app.state.sync_checks
 
 
 @pytest.mark.parametrize("bio", ["", "Brief", "New preference"])

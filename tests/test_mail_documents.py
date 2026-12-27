@@ -4,6 +4,7 @@ from email.message import EmailMessage
 from hashlib import sha256
 import io
 import json
+import httpx
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -58,6 +59,136 @@ async def catalog(panel, tmp_path, monkeypatch):
 
 def question(files):
     return {"scope": "mailbox", "consent": True, "preset": "documents", "files": files, "instruction": "Total?"}
+
+
+async def finished(http, request):
+    response = await http.post("mail-chat/jobs", json=request)
+    assert response.status_code == 202
+    job = jobs._jobs[UUID(response.json()["id"])]
+    if job.task:
+        await job.task
+    return (await http.get("mail-chat/jobs/" + str(job.id))).json()
+
+
+async def test_preview_identity_consent_and_expiry(catalog, monkeypatch):
+    http, sessions, refs, provider = catalog
+    files = [refs[1], refs[3]]
+    preview = (await http.post("mail-chat/documents/preview", json={"files": files})).json()
+    token = preview["preview_id"]
+    assert token and preview["expires_in"] == 600
+    assert {f["type"] for f in preview["files"]} == {"txt"}
+    assert all(f["state"] == "ready" and f["reason"] is None for f in preview["files"])
+    data = dict(question(files), preview_id=token)
+    for changed in [dict(files=files[::-1]), dict(files=files[:1]), dict(preview_id="f"*32)]:
+        assert (await http.post("mail-chat/jobs", json=data | changed)).status_code == 409
+    assert (await http.post("mail-chat/jobs", json=data | {"consent": False})).status_code == 422
+    http.cookies.set(COOKIE, "b" * 43)
+    assert (await http.post("mail-chat/jobs", json=data)).status_code == 409
+    assert (await finished(http, question(files)))["status"] == "error"
+    http.cookies.set(COOKIE, "a" * 43)
+    monkeypatch.setattr(jobs, "PREVIEW_LIFETIME", 0)
+    expired = (await http.post("mail-chat/documents/preview", json={"files": files})).json()
+    assert (await http.post("mail-chat/jobs", json=dict(data, preview_id=expired["preview_id"]))).status_code == 409
+    async with sessions() as db:
+        (await db.get(Email, 3)).archive_trashed_at = datetime.now(timezone.utc)
+        await db.commit()
+    assert (await finished(http, data))["error_code"] == "source_changed"
+    provider.assert_not_awaited()
+
+
+async def test_question_rechecks_exact_rendered_content_and_can_be_retried(catalog, monkeypatch):
+    http, _, refs, provider = catalog
+    files = [refs[1]]
+    token = (await http.post("mail-chat/documents/preview", json={"files": files})).json()["preview_id"]
+    data = dict(question(files), preview_id=token)
+    with monkeypatch.context() as patch:
+        patch.setattr(docs, "_extract", AsyncMock(return_value=dict(text="Changed", partial=False, image=None)))
+        assert (await finished(http, data))["status"] == "error"
+    provider.assert_not_awaited()
+    provider.return_value = (f'126 [#1:{refs[1]["part_id"]}:1]', False)
+    job = await finished(http, data)
+    assert job["status"] == "done" and token not in json.dumps(job)
+    assert job["result"]["outcome"] == "ok" and job["result"]["text"] == "126 [#1]"
+    source, = job["result"]["file_sources"]
+    assert source["source_ref"] == refs[1]["source_ref"] and source["quote"] == "Total: 126"
+    assert source["cited"] and source["location"] == {"line": 1}
+    assert token not in str(provider.await_args)
+
+
+async def test_stop_wins_even_if_provider_ignores_cancellation(catalog):
+    http, _, refs, provider = catalog
+    files = [refs[1]]
+    token = (await http.post("mail-chat/documents/preview", json={"files": files})).json()["preview_id"]
+    started = asyncio.Event()
+
+    async def ignores_stop(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late answer", False
+
+    provider.side_effect = ignores_stop
+    submitted = await http.post("mail-chat/jobs", json=dict(question(files), preview_id=token))
+    key = submitted.json()["id"]
+    await asyncio.wait_for(started.wait(), 6)
+    task = jobs._jobs[UUID(key)].task
+    assert (await http.delete("mail-chat/jobs/" + key)).json()["status"] == "cancelled"
+    await task
+    view = (await http.get("mail-chat/jobs/" + key)).json()
+    assert view["status"] == "cancelled" and view["result"] is None
+
+
+async def test_same_name_in_two_messages_and_foreign_part(catalog, tmp_path):
+    http, sessions, refs, provider = catalog
+    mail = EmailMessage()
+    mail.set_content("Not selected")
+    mail.add_attachment(b"Total: 7", maintype="text", subtype="plain", filename="order.txt")
+    data = mail.as_bytes()
+    digest = sha256(data).hexdigest()
+    path = tmp_path / digest[:2] / (digest + ".eml")
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(data)
+    async with sessions() as db:
+        row = await db.get(Email, 3)
+        row.raw_archive_path = str(path)
+        row.attachments_metadata = save_attachment_index(mail, data, tmp_path, 3)
+        await db.commit()
+    other = next(f for f in (await http.post("file-library", json={})).json()["items"] if f["id"] == 3)
+    files = [refs[1], {k: other[k] for k in ("id", "part_id", "source_ref")}]
+    token = (await http.post("mail-chat/documents/preview", json={"files": files})).json()["preview_id"]
+    provider.return_value = ("126 [#1:0:1], 7 [#3:0:1], bad [#3:999:1], [#1:0:22]", False)
+    result = (await finished(http, dict(question(files), preview_id=token)))["result"]
+    first, second = result["file_sources"]
+    assert first["filename"] == second["filename"] == "order.txt"
+    assert first["source_ref"] != second["source_ref"]
+    for source, expected in [(first, b"Total: 126"), (second, b"Total: 7")]:
+        path = f'archive/{source["id"]}/attachments/{source["part_id"]}'
+        opened = await http.get(path, params={"original_sha256": source["original_sha256"]})
+        assert opened.status_code == 200 and opened.content == expected
+        assert source["original_sha256"] not in str(provider.await_args)
+    assert [s["quote"] for s in result["citations"]] == ["Total: 126", "Total: 7"]
+    assert result["partial"] and result["text"].count("не подтверждён") == 2
+    for citation in result["citations"]:
+        assert result["text"][citation["offset"]:].startswith(f'[#{citation["id"]}]')
+
+
+async def test_image_rejection_is_explicit_and_never_resubmitted_as_text(monkeypatch):
+    from fastapi import HTTPException
+
+    calls = []
+
+    def reject(request):
+        calls.append(request.method)
+        return httpx.Response(415, text="provider-private-error")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(settings, "hermes_api_url", "http://hermes.test")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(reject), **kw))
+    with pytest.raises(HTTPException) as exc:
+        await archive_assist.complete([{"role": "user", "content": [{"type": "image_url"}]}])
+    assert calls == ["POST"] and exc.value.status_code == 415
+    assert "изображен" in exc.value.detail and "private" not in exc.value.detail
 
 
 @pytest.mark.asyncio

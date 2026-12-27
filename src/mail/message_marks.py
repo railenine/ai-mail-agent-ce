@@ -3,14 +3,56 @@ import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import and_, or_, select, tuple_, update
 
 from src.config import settings
 from src.db import Email, EmailMailbox
 from src.db.archive_models import LiveMailMark
 from src.db.compose import ComposeDraft
+from src.db.models import FollowUp
+
+
+def flag_values(previous: FollowUp | None, status: FollowUp | None):
+    """Only real transitions advance the clock and invalidate outstanding proposals."""
+    if previous == status:
+        return {}
+    now = datetime.now(UTC)
+    if status is None:
+        # A later import of a previously marked copy must respect this removal.
+        return dict(follow_up=None, flagged_at=None, changed_at=now, flag_version=None)
+    values = dict(follow_up=status, changed_at=now, flag_version=uuid4().hex)
+    if previous is None:
+        values["flagged_at"] = now
+    return values
+
+
+def change_flag(row: Email | LiveMailMark, status: FollowUp | None) -> bool:
+    changes = flag_values(row.follow_up, status)
+    for field_name, value in changes.items():
+        setattr(row, field_name, value)
+    return bool(changes)
+
+
+async def promote_flag(db, email_id: int, pending: LiveMailMark):
+    """Reconcile the UID with the archived original under the same conditional write."""
+    if pending.follow_up is None and pending.changed_at is None:
+        return  # Only a favorite/importance mark. No flag decision was made.
+    older = Email.changed_at.is_(None)
+    if pending.changed_at is not None:
+        # Prefer an explicit removal on tied clocks, in either direction.
+        older |= (Email.changed_at <= pending.changed_at if pending.follow_up is None
+                  else Email.changed_at < pending.changed_at)
+    if pending.follow_up is not None:
+        # Discovering a second copy with the same status isn't a new flag event.
+        older &= Email.follow_up.is_distinct_from(pending.follow_up)
+    await db.execute(update(Email).where(Email.id == email_id, older).values(
+        follow_up=pending.follow_up, flagged_at=pending.flagged_at,
+        changed_at=pending.changed_at, flag_version=pending.flag_version,
+    ).execution_options(synchronize_session=False))
 
 
 def batches(values):
@@ -94,7 +136,10 @@ async def load_marks(db, *, owner=False, live=False):
             for row in await db.execute(select(EmailMailbox.email_id, EmailMailbox.folder, EmailMailbox.uid_validity,
                                                EmailMailbox.uid).where(EmailMailbox.email_id.in_(batch))):
                 marks.aliases[row.folder, row.uid_validity, row.uid] = row.email_id
-        marks.pending = (await db.scalars(select(LiveMailMark).where(unlinked_mark()))).all()
+        mark = LiveMailMark
+        marks.pending = (await db.scalars(select(mark).where(
+            unlinked_mark(), or_(mark.is_favorite, mark.is_important, mark.follow_up.is_not(None)),
+        ))).all()
         for row in marks.pending:
             key = row.folder, row.epoch, row.uid
             if row.is_favorite:

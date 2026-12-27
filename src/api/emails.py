@@ -13,6 +13,7 @@ from src.db import get_db
 from src.db.models import Email, FollowUp
 from src.mail.archive_workspace import workspace_archive
 from src.mail.events import mail_events
+from src.mail.message_marks import change_flag
 
 router = APIRouter()
 
@@ -188,9 +189,7 @@ async def update_follow_up(email_id: ArchiveEmailId, update: FollowUpUpdate, db:
     )
     if email is None:
         raise HTTPException(status_code=404, detail="Email not found")
-    changed = email.follow_up != update.follow_up
-    if changed:
-        email.follow_up = update.follow_up
+    changed = change_flag(email, update.follow_up)
     await db.commit()
     if changed:
         workspace_archive.follow_up_changed(email_id)

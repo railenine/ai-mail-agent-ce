@@ -14,7 +14,7 @@ from src.mail.archive_attachments import ArchiveLimitExceeded, ArchiveUnavailabl
 from src.mail.archive_workspace import workspace_archive
 from src.mail.events import mail_events
 from src.mail.mail_work import run_mail_work
-from src.mail.message_marks import batches, owner_key
+from src.mail.message_marks import batches, flag_values, owner_key
 
 
 def validate_wait(row):
@@ -95,8 +95,8 @@ async def _link_sent(db, pending):
             ).values(email_id=email_id).returning(ReplyWait.message_id))
             if attached:
                 await db.execute(update(Email).where(
-                    Email.id == email_id, Email.follow_up.is_(None),
-                ).values(follow_up="todo"))
+                    Email.id == email_id, Email.follow_up.is_(None), Email.changed_at.is_(None),
+                ).values(**flag_values(None, "todo")))
                 changed.append(email_id)
     return changed
 

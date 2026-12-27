@@ -27,7 +27,24 @@
     padding:14px 16px; margin-block:12px; border:1px solid var(--line); border-radius:10px;
   }
   & #updatesRelease, & #updatesConfirmation { background:color-mix(in srgb,var(--accent-bg) 55%,transparent); border-color:var(--accent-border); }
+  & #updatesConfirmation { scroll-margin-block-start:16px; }
   & #updatesVersion, & #updatesQuestion { font-size:1rem; }
+  & .updates-plan { font-size:var(--font-xs); color:var(--brand); }
+  & #updatesPlan {
+    display:grid; gap:8px; padding:12px; border-radius:8px;
+    background:var(--panel); font-size:var(--font-sm);
+  }
+  & #updatesPlan ol { display:grid; gap:6px; padding-inline-start:1.5em; margin:0; }
+  & #updatesPlan li::marker { color:var(--brand); font-weight:600; }
+  & #updatesPlan details { font-size:var(--font-xs); }
+  & #updatesPlan summary { color:var(--brand); cursor:pointer; padding:4px 0; }
+  & #updatesRevisions { user-select:text; color:var(--muted); }
+  & #updatesConsent {
+    display:flex; align-items:center; gap:10px; min-height:40px;
+    border-block-start:1px solid var(--accent-border); padding-top:8px;
+    font-weight:600; cursor:pointer;
+  }
+  & #updatesConfirmation[data-direction=downgrade] #updatesExplanation { font-weight:600; }
   & #updatesNotes {
     white-space:pre-wrap; overflow:auto; max-height:min(28dvh,15rem);
     font-size:var(--font-sm); line-height:1.55; user-select:text;
@@ -49,7 +66,7 @@
   #updatesNotice .updates-actions button { min-height:40px; }
   #settingsPanel-updates {
     & .updates-card { padding:12px; }
-    & #updatesCheck, & #updatesChannel { width:100%; }
+    & #updatesCheck, & #updatesChannel, & #updatesRollback { width:100%; }
     & .updates-actions .button { flex:1 1 auto; }
     & #updatesConfirmation .button { flex-basis:100%; }
   }

@@ -342,7 +342,7 @@
 <link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-assistant.css?v=ce-060">
 <link rel="stylesheet" href="/static/mail-settings.css?v=ce-060">
-<link rel="stylesheet" href="/static/mail-updates.css?v=ce-090">
+<link rel="stylesheet" href="/static/mail-updates.css?v=ce-0110">
 <link rel="stylesheet" href="/static/mail-redesign.css?v=ce-070">
 <link rel="stylesheet" href="/static/mail-library.css?v=ce-080">
 <link rel="stylesheet" href="/static/mail-directory.css?v=ce-070">
@@ -687,11 +687,13 @@
           <strong id="updatesPhase"></strong>
           <progress id="updatesProgress" aria-labelledby="updatesPhase"></progress>
           <span id="updatesMessage"></span>
+          <small id="updatesResult" hidden></small>
           <small id="updatesReconnect"></small>
         </div>
         <div class="updates-card" id="updatesRelease" hidden>
           <div class="updates-line"><strong id="updatesVersion"></strong><small id="updatesPublished"></small></div>
           <div id="updatesNotes" dir="auto" tabindex="0" role="region" aria-label="Что нового"></div>
+          <strong id="updatesInstallPlan" class="updates-plan" hidden>Требуется обновление базы данных</strong>
           <div class="updates-actions">
             <button type="button" class="button primary" id="updatesInstall">Установить</button>
             <button type="button" class="button" id="updatesDefer">Напомнить завтра</button>
@@ -701,20 +703,35 @@
         <div id="updatesWorker" class="updates-card" hidden>
           <strong id="updatesWorkerTitle"></strong>
           <span id="updatesWorkerHelp"></span>
-          <code>python -I -B scripts/community_updater.py</code>
+          <code id="updatesWorkerCommand">python -I -B scripts/community_updater.py</code>
           <a target="_blank" rel="noopener noreferrer" href="https://github.com/railenine/ai-mail-agent-ce/blob/master/docs/operations.md#community-updater">Как подключить службу обновлений ↗</a>
         </div>
         <div class="updates-card" id="updatesConfirmation" role="group" aria-labelledby="updatesQuestion" hidden>
           <strong id="updatesQuestion"></strong>
           <span id="updatesExplanation"></span>
-          <span>Сохраните изменения. Во время перезапуска почта будет ненадолго недоступна.</span>
+          <div id="updatesPlan" hidden>
+            <ol>
+              <li>Сервер создаст резервную копию базы, архива и настроек.</li>
+              <li>Проверит восстановление и смену схемы на копии базы.</li>
+              <li id="updatesPlanAction"></li>
+            </ol>
+            <details>
+              <summary>Версии схемы PostgreSQL</summary>
+              <code id="updatesRevisions"></code>
+            </details>
+          </div>
+          <span id="updatesDowntime">Сохраните изменения. Во время перезапуска почта будет ненадолго недоступна.</span>
+          <label id="updatesConsent" hidden>
+            <input id="updatesMigration" type="checkbox" autocomplete="off" aria-describedby="updatesExplanation updatesDowntime">
+            <span id="updatesConsentLabel"></span>
+          </label>
           <div class="updates-actions">
             <button type="button" class="button" id="updatesCancel">Отмена</button>
             <button type="button" class="button primary" id="updatesConfirm">Подтвердить</button>
           </div>
         </div>
         <div class="settings-row" id="updatesPrevious" hidden>
-          <span>Предыдущая версия<small class="settings-help">Откат приложения с сохранением новых писем.</small></span>
+          <span>Предыдущая версия<small class="settings-help" id="updatesRollbackHelp">Откат приложения с сохранением новых писем.</small></span>
           <button type="button" class="button" id="updatesRollback">Вернуть версию</button>
         </div>
         <label class="settings-row"><span>Канал обновлений<small class="settings-help" id="updatesChannelHelp"></small></span>
@@ -1119,7 +1136,7 @@
 <script src="/static/mail-settings.js?v=a6-1"></script>
 <script src="/static/mail-settings-compose.js?v=ce-050"></script>
 <script src="/static/mail-settings-server.js?v=ce-060"></script>
-<script src="/static/mail-updates.js?v=ce-090"></script>
+<script src="/static/mail-updates.js?v=ce-0110"></script>
 <script src="/static/mail-panel-alignment.js?v=ce-050"></script>
 </body>
 </html>

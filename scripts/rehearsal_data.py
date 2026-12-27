@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 
 from src.config import settings
 from src.db import AsyncSessionLocal, ArchivedFolderMembership, ComposeDraft, Email, Thread, engine
+from src.db.archive_models import LiveMailMark
 from src.db.compose_signature import ComposeSignature
 from src.db.draft_attachments import ComposeDraftFile
 
@@ -22,7 +23,9 @@ ATTACHMENT = bytes(range(256)) * 16
 PRE_IMPORTANCE = "a6c14239e8bd"
 IMPORTANCE = "b560a3cd12ff"
 PLANNER = "e813ac50fd67"
-CURRENT = "a6c881f20ed3"
+HISTORY = "a6c881f20ed3"
+CURRENT = "f4e3b2ca1100"
+FLAG_FIELDS = ("flagged_at", "changed_at", "flag_version")
 DRAFT_FIELDS = ("wait_email", "wait_date", "wait_timezone", "scheduled_at", "timezone", "delivery_identity")
 
 
@@ -65,6 +68,9 @@ async def seed(db, baseline):
                                 uploads=[ComposeDraftFile(id="file", position=0, name="demo.bin",
                                                           size=len(ATTACHMENT), payload=ATTACHMENT)]))
     db.add(ComposeSignature(owner="fixture", text="Тестовая подпись", enabled=True, version=2))
+    db.add(LiveMailMark(account="fixture", folder="INBOX", epoch=77, uid=5, follow_up="todo",
+                        sender="sender@example.test", subject="Pending", unread=True,
+                        received_at=datetime.now(timezone.utc)))
     if baseline != PRE_IMPORTANCE:
         await db.execute(text("UPDATE emails SET is_important=true WHERE id=1"))
     await db.commit()
@@ -72,12 +78,17 @@ async def seed(db, baseline):
 
 async def check_schema(db, revision):
     important = revision != PRE_IMPORTANCE
-    planned = revision in (PLANNER, CURRENT)
+    planned = revision in (PLANNER, HISTORY, CURRENT)
     for table in ("emails", "live_mail_marks"):
         present = await db.scalar(text(
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
             f"AND table_name='{table}' AND column_name='is_important'"))
         assert present == int(important), table
+        columns = dict((await db.execute(text(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' "
+            f"AND table_name='{table}' AND column_name IN ('flagged_at','changed_at','flag_version')"))).all())
+        assert columns == ({"flagged_at": "timestamp with time zone", "changed_at": "timestamp with time zone",
+                           "flag_version": "character varying"} if revision == CURRENT else {}), table
     assert await db.scalar(text("SELECT to_regclass('public.ix_emails_important') IS NOT NULL")) == important
     for name in ("mail_plans", "reply_waits", "compose_libraries", "ix_mail_plans_email_id",
                  "ix_reply_waits_owner", "ix_reply_waits_email_id", "ix_compose_queue"):
@@ -87,7 +98,29 @@ async def check_schema(db, revision):
         "WHERE table_schema='public' AND table_name='compose_drafts'")))
     assert fields.intersection(DRAFT_FIELDS) == (set(DRAFT_FIELDS) if planned else set())
     for name in ("chat_exchanges", "ix_chat_exchanges_owner_email_id"):
-        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision == CURRENT), name
+        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision in (HISTORY, CURRENT)), name
+
+
+async def exercise_flags(db):
+    from src.mail.message_marks import change_flag
+
+    try:
+        for model in (Email, LiveMailMark):
+            row = await db.scalar(select(model).where(model.follow_up == "todo").limit(1))
+            assert row and all(getattr(row, field) is None for field in FLAG_FIELDS)
+            assert change_flag(row, "in_progress")
+            await db.flush()
+            await db.refresh(row)
+            assert row.flagged_at is None and row.changed_at.utcoffset().total_seconds() == 0
+            previous = row.flag_version
+            assert previous and change_flag(row, None) and change_flag(row, "todo")
+            await db.flush()
+            await db.refresh(row)
+            assert row.flagged_at == row.changed_at and row.flagged_at.utcoffset().total_seconds() == 0
+            assert row.flag_version and row.flag_version != previous
+            assert not change_flag(row, "todo")
+    finally:
+        await db.rollback()
 
 
 async def exercise_planner(db):
@@ -179,7 +212,7 @@ async def exercise_catalog(db):
 
 async def probe(action, baseline):
     assert action in ("seed", "upgraded", "rolled-back", "restored")
-    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, CURRENT)
+    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, HISTORY, CURRENT)
     assert settings.database_use_postgres and settings.postgres_host == "db"
     assert settings.postgres_db == "fixture" and not settings.imap_enabled
     assert settings.mail_storage_path in ("./mail-storage", "/app/mail-storage")
@@ -208,22 +241,23 @@ async def probe(action, baseline):
             await check_schema(db, revision)
             if action == "seed":
                 await seed(db, baseline)
-                if baseline in (PLANNER, CURRENT):
+                if baseline in (PLANNER, HISTORY, CURRENT):
                     await exercise_planner(db)
-                if baseline == CURRENT:
+                if baseline in (HISTORY, CURRENT):
                     await exercise_history(db)
-            counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144,
+            counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144, live_mail_marks=1,
                           compose_drafts=1, compose_draft_files=1, compose_signatures=1)
             # Compare every original field, excluding only columns added during this upgrade.
             added = {}
-            if baseline == CURRENT:
+            if baseline in (HISTORY, CURRENT):
                 counts["chat_exchanges"] = 2
-            if baseline in (PLANNER, CURRENT):
+            if baseline in (PLANNER, HISTORY, CURRENT):
                 counts.update(mail_plans=1, reply_waits=1, compose_libraries=1)
             elif revision != baseline:
                 added["compose_drafts"] = DRAFT_FIELDS
-                if baseline == PRE_IMPORTANCE:
-                    added["emails"] = ("is_important",)
+            if revision != baseline:
+                for table in ("emails", "live_mail_marks"):
+                    added[table] = FLAG_FIELDS + (("is_important",) if baseline == PRE_IMPORTANCE else ())
             fingerprint = sha256()
             for table, count in counts.items():
                 projection = "(to_jsonb(t)" + "".join(f" - '{key}'" for key in added.get(table, ())) + ")"
@@ -237,17 +271,18 @@ async def probe(action, baseline):
                 data = (ROOT / f"{i}.eml").read_bytes()
                 assert data == eml(i).as_bytes(policy=SMTP)
                 fingerprint.update(data)
-            if "emails" in added:
+            if "is_important" in added.get("emails", ()):
                 assert await db.scalar(text("SELECT count(*) FROM emails WHERE is_important IS FALSE")) == COUNT
                 await db.execute(text("UPDATE emails SET is_important=true WHERE id=1"))
                 await db.commit()
             if revision != PRE_IMPORTANCE:
                 assert await db.scalar(text("SELECT is_important FROM emails WHERE id=1"))
-            if added:
+            if "compose_drafts" in added:
                 await exercise_planner(db)
-            if revision != baseline:
+            if revision != baseline and baseline != HISTORY:
                 await exercise_history(db)
             if action == "upgraded":
+                await exercise_flags(db)
                 await exercise_catalog(db)
         assert panel.get("/api/emails/").json()["total"] == 115
         assert panel.get("/api/emails/1").json()["is_favorite"]

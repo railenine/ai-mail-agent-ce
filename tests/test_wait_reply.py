@@ -14,6 +14,7 @@ from src.config import settings
 from src.db import Email, ReplyWait
 from src.mail import wait_reply
 from src.mail.compose_service import prepare_outgoing
+from src.mail.message_marks import change_flag
 from src.mail.wait_reply import reconcile_waits
 from test_compose_api import panel  # noqa: F401
 from test_new_compose import new
@@ -153,7 +154,8 @@ async def test_only_selected_person_and_verified_reference_end_wait(panel, tmp_p
         await db.refresh(original)
         await db.refresh(outgoing)
         assert original.email_id == outgoing.id and outgoing.follow_up == "todo"
-        outgoing.follow_up = None
+        assert outgoing.flagged_at and outgoing.flagged_at == outgoing.changed_at and outgoing.flag_version
+        change_flag(outgoing, None)
         await db.commit()
         await reconcile_waits(db)
         await db.refresh(outgoing)
@@ -192,7 +194,8 @@ async def test_late_import_and_no_rescan_of_older_messages(panel, tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_background_send_wait_and_racing_reconciliation(panel, tmp_path):
+@pytest.mark.parametrize("manual", ["in_progress", None])
+async def test_background_send_wait_and_racing_reconciliation(panel, tmp_path, manual):
     draft = await save(panel, wait_email="other@example.test")
     response = await panel.http.post(draft["id"] + "/send?background=true", json={"version": draft["version"]})
     assert response.status_code == 202
@@ -203,7 +206,8 @@ async def test_background_send_wait_and_racing_reconciliation(panel, tmp_path):
     mid = receipt["message_id"]
     async with panel.sessions() as db:
         outgoing = await imported(db, tmp_path, "owner@example.test", {}, mid=mid)
-        outgoing.follow_up = "in_progress"
+        change_flag(outgoing, "todo")
+        change_flag(outgoing, manual)
         reply = await imported(db, tmp_path, "other@example.test", {"In-Reply-To": mid})
 
     async def refresh():
@@ -214,7 +218,7 @@ async def test_background_send_wait_and_racing_reconciliation(panel, tmp_path):
     async with panel.sessions() as db:
         wait = (await db.scalars(select(ReplyWait))).one()
         assert wait.email_id == outgoing.id and wait.reply_id == reply.id
-        assert (await db.get(Email, outgoing.id)).follow_up == "in_progress"
+        assert (await db.get(Email, outgoing.id)).follow_up == manual
 
 
 @pytest.mark.asyncio

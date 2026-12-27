@@ -1,5 +1,6 @@
 """Owner-only task board over the same archive/live flags as the reader."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -7,14 +8,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from src.api import panel_login, workspace
+from src.api import emails, flag_tasks, panel_login, workspace
 from src.config import settings
-from src.db import ArchivedFolderMembership, Email, EmailMailbox
+from src.db import ArchivedFolderMembership, Email, EmailMailbox, get_engine, init_db
 from src.db.archive_models import LiveMailMark
 from src.db.models import Thread
 from src.mail.archive_workspace import workspace_archive
 from src.mail.folders import MailboxFolder
+from src.mail import message_marks
 from src.mail.message_marks import account_key
 from test_folder_threading import panel  # noqa: F401
 
@@ -40,6 +43,95 @@ async def active(http):
     response = await http.get("flag-tasks/count")
     assert response.status_code == 200
     return response.json()["active"]
+
+
+@pytest.mark.asyncio
+async def test_flag_clocks_survive_restart_and_concurrent_completion(tmp_path, monkeypatch):
+    # Bulk actions use the same per-original mutations as individual cards.
+    clock = iter(STAMP + timedelta(days=d) for d in range(10, 30))
+    monkeypatch.setattr(message_marks, "datetime", SimpleNamespace(now=lambda tz: next(clock)))
+    monkeypatch.setattr(settings, "imap_enabled", False)
+    url = f"sqlite+aiosqlite:///{tmp_path / 'clock.db'}"
+    engine = get_engine(url)
+
+    async def board():
+        async with sessions() as db:
+            return (await flag_tasks.flag_tasks(db))["items"]
+
+    try:
+        await init_db(engine)
+        sessions = async_sessionmaker(engine)
+        async with sessions() as db:
+            for i in range(1, 4):
+                db.add(Email(id=i, message_id=f"<{i}@example.test>", sender="s@example.test",
+                             received_at=STAMP + timedelta(days=i)))
+            await db.commit()
+            for status, ids in (("todo", (2, 3, 1)), ("in_progress", (3, 1, 2))):
+                for i in ids:
+                    await emails.update_follow_up(i, emails.FollowUpUpdate(follow_up=status), db)
+        first = await board()
+        async with sessions() as db:
+            await emails.update_follow_up(3, emails.FollowUpUpdate(follow_up="in_progress"), db)
+        assert await board() == first
+    finally:
+        await engine.dispose()
+
+    engine = get_engine(url)
+    try:
+        await init_db(engine)
+        sessions = async_sessionmaker(engine)
+        rows = await board()
+        assert rows == first
+        for field, expected in (("received_at", [1, 2, 3]), ("flagged_at", [2, 3, 1]),
+                                ("changed_at", [3, 1, 2])):
+            assert [r["archive_id"] for r in sorted(rows, key=lambda x: x[field])] == expected
+            assert all(r[field].tzinfo == UTC for r in rows)
+        target = rows[0]
+
+        async def finish():
+            async with sessions() as db:
+                return await flag_tasks.complete_if_current(db, target, target["version"])
+
+        assert sorted(await asyncio.gather(finish(), finish())) == [False, True]
+        completed = (await board())[0]
+        assert completed["follow_up"] == "done" and completed["version"] != target["version"]
+        assert completed["flagged_at"] == target["flagged_at"] and completed["changed_at"] > target["changed_at"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_legacy_version_and_reassignment_with_identical_clocks(panel, monkeypatch):
+    http, sessions = panel
+    monkeypatch.setattr(message_marks, "datetime", SimpleNamespace(now=lambda tz: STAMP))
+    async with sessions() as db:
+        db.add_all(Email(id=i, message_id=f"<{i}@example.test>", sender="s@example.test",
+                         received_at=STAMP, follow_up="todo") for i in (1, 2))
+        await db.commit()
+    a, b = await items(http)
+    assert a["version"] != b["version"] and a["flagged_at"] is a["changed_at"] is None
+    assert await items(http) == [a, b]
+    async with sessions() as db:
+        assert await flag_tasks.complete_if_current(db, a, a["version"])
+        assert not await flag_tasks.complete_if_current(db, a, a["version"])
+    done, _ = await items(http)
+    assert done["flagged_at"] is None and done["changed_at"] == STAMP.isoformat()
+    url = f"https://localhost/api/emails/{b['archive_id']}/follow-up"
+    old = b
+    for _ in range(2):
+        assert (await http.patch(url, json={"follow_up":None})).status_code == 200
+        assert await items(http) == [done]
+        assert (await http.patch(url, json={"follow_up":"todo"})).status_code == 200
+        _, current = await items(http)
+        assert current["flagged_at"] == current["changed_at"] == STAMP.isoformat()
+        assert current["version"] != old["version"]
+        async with sessions() as db:
+            assert not await flag_tasks.complete_if_current(db, old, old["version"])
+        old = current
+    response = await http.post("https://localhost/api/emails/archive-trash", json={"email_ids":[b["archive_id"]]})
+    assert response.status_code == 200
+    async with sessions() as db:
+        assert not await flag_tasks.complete_if_current(db, old, old["version"])
 
 
 @pytest.mark.asyncio
@@ -150,15 +242,26 @@ async def test_pending_flag_rechecks_folder_epoch_and_uid_without_mutating_imap(
     client.browse_folder_uid_headers.return_value = [SimpleNamespace(uid=31)]
     response = await http.patch("flag-tasks", json=payload)
     assert response.json() == {"id":None, "follow_up":"in_progress", "is_favorite":favorite}
-    assert (await items(http))[0]["follow_up"] == "in_progress"
+    updated, = await items(http)
+    assert updated["follow_up"] == "in_progress" and updated["flagged_at"] is None
+    assert updated["changed_at"].endswith("+00:00") and updated["version"] != row["version"]
+    assert (await http.patch("flag-tasks", json=payload)).status_code == 200
+    assert (await items(http))[0] == updated
+    async with sessions() as db:
+        assert not await flag_tasks.complete_if_current(db, row, row["version"])
+        assert await flag_tasks.complete_if_current(db, updated, updated["version"])
+        assert not await flag_tasks.complete_if_current(db, updated, updated["version"])
+    assert (await items(http))[0]["follow_up"] == "done"
     assert (await http.patch("flag-tasks", json=dict(payload, follow_up=None))).status_code == 200
     assert (await http.patch("flag-tasks", json=payload)).status_code == 409
     assert await items(http) == []
     async with sessions() as db:
         record = await db.get(LiveMailMark, (account_key(), "INBOX", 9, 31))
-        assert (record is not None) is favorite
-        if record:
-            assert record.is_favorite and record.follow_up is None
+        # Keep the removal until import, but exclude it from both the board and live marks.
+        assert record.is_favorite is favorite and record.follow_up is None
+        assert record.flagged_at is record.flag_version is None and record.changed_at is not None
+        marks = await message_marks.load_marks(db, live=True)
+        assert bool(marks.pending) is favorite and not marks.tasks
 
 
 @pytest.mark.asyncio
@@ -195,6 +298,8 @@ async def test_stale_epoch_is_not_counted_and_promotion_invalidates_the_old_acti
 
     monkeypatch.setattr(workspace, "imap_session", session)
     assert (await http.patch("flag-tasks", json=payload)).status_code == 409
+    async with sessions() as db:
+        assert not await flag_tasks.complete_if_current(db, pending, pending["version"])
     updated, = await items(http)
     assert updated["archive_id"] == 2 and updated["follow_up"] == "in_progress"
     assert await active(http) == 1

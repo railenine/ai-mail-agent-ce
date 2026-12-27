@@ -206,6 +206,12 @@ async def complete(messages, *, max_tokens: int | None = None, timeout: int = 85
                                    headers=headers, json=body) as reply:
                 if reply.status_code == 429:
                     raise HTTPException(429, detail="Hermes занят. Повторите запрос позже.")
+                if reply.status_code in {400, 415, 422} and any(
+                    isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
+                    for m in messages
+                ):
+                    raise HTTPException(415, detail="Hermes отклонил запрос с изображением. "
+                                        "Проверьте поддержку изображений у выбранной модели.")
                 if reply.status_code != 200:
                     raise HTTPException(503, detail="Hermes не смог ответить. Проверьте подключение и выбор провайдера на VPS.")
                 raw = bytearray()

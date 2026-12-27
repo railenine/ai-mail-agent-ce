@@ -1,5 +1,6 @@
 """Independent importance marks on archive copies and not-yet-imported IMAP UIDs."""
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -22,7 +23,7 @@ from src.db.models import Thread
 from src.mail.archive_workspace import workspace_archive
 from src.mail.folders import MailboxFolder
 from src.mail.imap_search import live_page
-from src.mail.message_marks import account_key
+from src.mail.message_marks import account_key, change_flag
 from test_archive_first_workspace import panel as archive_panel  # noqa: F401
 from test_workspace_marks import marked_panel  # noqa: F401
 from test_workspace_search import SearchSession
@@ -142,6 +143,15 @@ async def test_server_only_click_then_linked_uid_and_search(marked_panel, monkey
         for change in ({"is_important":True}, {"is_favorite":True}, {"is_favorite":False}, {"follow_up":None}):
             result = await http.patch(url, json=dict(read_binding=binding, **change))
             assert result.status_code == 200 and result.json()["is_important"]
+        flagged = []
+        for _ in range(2):
+            assert (await http.patch(url, json=dict(read_binding=binding, follow_up="todo"))).status_code == 200
+            row, = (await http.get("/api/workspace/flag-tasks")).json()["items"]
+            assert row["archive_id"] is None and row["flagged_at"] == row["changed_at"]
+            assert row["flagged_at"].endswith("+00:00")
+            flagged.append(row)
+        assert flagged[0] == flagged[1]
+        assert (await http.patch(url, json=dict(read_binding=binding, follow_up=None))).status_code == 200
         assert (await http.get("/api/workspace/important/count")).json()["important_count"] == 0
         assert (await http.get("/api/workspace/important?live_only=true")).json()["important_count"] == 1
         with monkeypatch.context() as context:
@@ -163,6 +173,9 @@ async def test_server_only_click_then_linked_uid_and_search(marked_panel, monkey
         client.browse_folder_uid_headers.return_value = [SimpleNamespace(uid=6)]
         result = await http.patch(url, json=dict(read_binding=linked, is_important=False))
         assert result.json()["id"] == 1 and not result.json()["is_important"] and result.json()["is_favorite"]
+        assert (await http.patch(url, json=dict(read_binding=linked, follow_up="todo"))).status_code == 200
+        row, = (await http.get("/api/workspace/flag-tasks")).json()["items"]
+        assert row["archive_id"] == 1 and row["flagged_at"] and row["flagged_at"] == row["changed_at"]
         current = (await http.get("/api/workspace/important?live_only=true")).json()
         assert current["important_count"] == 1 and [r["uid"] for r in current["threads"]] == [5]
         client.examine_reader_folder.return_value = (89, 2)
@@ -175,14 +188,65 @@ async def test_import_only_promotes_exact_epoch_and_uid(archive_panel):
     sessions = async_sessionmaker(engine)
     mail.add("INBOX", 3, "old", 1)
     mail.add("INBOX", 4, "current", 2)
+    current = pending(4)
+    change_flag(current, "todo")
+    current.flagged_at = datetime(2026, 1, 3, tzinfo=UTC)
+    change_flag(current, "in_progress")
+    current.changed_at = datetime(2026, 1, 4, tzinfo=UTC)
+    expected = (current.follow_up, current.flagged_at, current.changed_at, current.flag_version)
     async with sessions() as db:
-        db.add_all([pending(3, epoch=14), pending(4)])
+        db.add_all([pending(3, epoch=14), current])
         await db.commit()
+    await sync()
+    # The server moved this exact original into another folder.
+    header, wire = mail.messages["INBOX"].pop(4)
+    mail.messages["Filed"][8] = replace(header, uid=8), wire
     await sync()
     async with sessions() as db:
         assert (await db.scalars(select(Email.message_id).where(Email.is_important.is_(True)))).all() == [
             "<current@example.test>"]
+        row = (await db.scalars(select(Email).where(Email.follow_up.is_not(None)))).one()
+        assert (row.follow_up, row.flagged_at.replace(tzinfo=UTC),
+                row.changed_at.replace(tzinfo=UTC), row.flag_version) == expected
+        assert await db.scalar(select(EmailMailbox.email_id).where(EmailMailbox.folder == "Filed")) == row.id
         assert not (await db.scalars(select(LiveMailMark))).all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleared_in_archive, clear_offset, expected", [
+    (True, 1, None), (False, 1, None),  # The latest action was to clear the flag.
+    (True, 0, None), (False, 0, None),  # A tie must not resurrect a removed flag.
+    (True, -1, "todo"), (False, -1, "todo"),  # Later, the owner explicitly set it again.
+])
+async def test_import_of_another_copy_preserves_latest_decision(archive_panel, cleared_in_archive, clear_offset, expected):
+    mail, sync, _, _, _, engine = archive_panel
+    sessions = async_sessionmaker(engine)
+    mail.add("INBOX", 4, "shared", 1)
+    await sync()
+    header, wire = mail.messages["INBOX"][4]
+    mail.messages["Filed"][8] = replace(header, uid=8), wire
+    async with sessions() as db:
+        original = (await db.scalars(select(Email))).one()
+        copy = pending(8)
+        copy.folder = "Filed"
+        copy.is_important = False
+        db.add(copy)
+        removed, active = (original, copy) if cleared_in_archive else (copy, original)
+        for row in (active, removed):
+            change_flag(row, "todo")
+            row.flagged_at = row.changed_at = datetime(2026, 1, 5, tzinfo=UTC)
+        change_flag(removed, None)
+        removed.changed_at = datetime(2026, 1, 5 + clear_offset, tzinfo=UTC)
+        winner = active if expected else removed
+        stamp, version = winner.changed_at, winner.flag_version
+        await db.commit()
+    await sync()
+    async with sessions() as db:
+        original = (await db.scalars(select(Email))).one()
+        assert original.follow_up == expected and original.flag_version == version
+        assert original.changed_at.replace(tzinfo=UTC) == stamp
+        assert (original.flagged_at is None) is (expected is None)
+        assert not await db.scalar(select(LiveMailMark))
 
 
 @pytest.mark.parametrize("local", [False, True])

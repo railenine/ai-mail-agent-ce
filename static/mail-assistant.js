@@ -1578,8 +1578,8 @@ const mailAssistant = (() => {
   };
   return {
     keyFor, attachDesk,
-    askDocuments(files,instruction,signal,progress) {
-      return privateJob({scope:'mailbox',preset:'documents',files,instruction,consent:true},signal,progress,'chat');
+    askDocuments(files,instruction,signal,progress,preview_id) {
+      return privateJob({scope:'mailbox',preset:'documents',files,instruction,consent:true,preview_id},signal,progress,'chat');
     },
     translationJob(anchor) {
       const turn=translations.get(JSON.stringify([anchor.threadKey,anchor.id]));

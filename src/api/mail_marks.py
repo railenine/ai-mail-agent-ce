@@ -20,7 +20,7 @@ from src.mail.archive import archive_folder_lock
 from src.mail.archive_workspace import archived_read_state, workspace_archive
 from src.mail.events import mail_events
 from src.mail.imap_move import listed_mailbox, IMAPMoveError
-from src.mail.message_marks import account_key, batches, load_marks, unlinked_mark
+from src.mail.message_marks import account_key, batches, change_flag, load_marks, unlinked_mark
 from src.mail.attachment_indicators import attachment_ids, attachment_messages, live_members
 
 router = APIRouter(route_class=workspace.MoveRoute)
@@ -81,10 +81,11 @@ async def set_live_mark(change: Change, db: AsyncSession = Depends(get_db)):
         elif "is_important" in change.model_fields_set:
             row.is_important = change.is_important
         else:
-            row.follow_up = change.follow_up
+            change_flag(row, change.follow_up)
         result = {"id": email_id, "is_favorite": row.is_favorite, "is_important": row.is_important,
                   "follow_up": row.follow_up}
-        if email_id is None and not row.is_favorite and not row.is_important and not row.follow_up:
+        if (email_id is None and not row.is_favorite and not row.is_important
+                and not row.follow_up and row.changed_at is None):
             if row in db.new:
                 db.expunge(row)
             else:

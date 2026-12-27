@@ -1,6 +1,6 @@
 """Opt-in local Docker Compose supervisor. Run with python -I -B scripts/community_updater.py.
 
-Only a version and an action cross from the panel to the supervisor. The panel
+Only a version, action and confirmation cross from the panel to the supervisor. The panel
 never receives a Docker socket, host mount, credential, or executable command.
 """
 import contextlib
@@ -22,8 +22,18 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import verify_update as trusted  # noqa: E402
+import update_schema as schema  # noqa: E402
 sys.path.insert(0, str(ROOT / "src/api"))
 import update_catalog as catalog  # noqa: E402
+import update_plan  # noqa: E402
+
+# These are digests of the entire reviewed Compose, verifier and Alembic
+# layouts. A signed but unknown migration is still a manual upgrade.
+LAYOUT = {
+    update_plan.OLD: "85acc4f12b9c9c3853ef373fc7e4ddd54e22d631119420674b7f667f2f7fc858",
+    update_plan.NEW: "188e43b4a59c8d2eeb2a1e7c589776fb766092771a3fa7322207b71c8a47bf34",
+}
+MANUAL = "Для этого выпуска нужна ручная установка. Проверьте инструкции и резервную копию."
 
 
 class Stop(Exception):
@@ -54,6 +64,12 @@ def save(path, data):
         out.flush()
         os.fsync(out.fileno())
     os.replace(out.name, path)
+    if os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 @contextlib.contextmanager
@@ -69,18 +85,38 @@ def exclusive(folder):
         yield
 
 
-def verified_stage(archive, target, folder, root):
+LOCKED = {"alembic.ini", "docker-compose.yml", "scripts/verify_update.py"}
+
+
+def layout_digest(files):
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        if name in LOCKED or name.startswith("alembic/"):
+            digest.update(name.encode() + b"\0" + hashlib.sha256(files[name]).digest())
+    return digest.hexdigest()
+
+
+def installed_layout(root):
+    paths = [root / name for name in LOCKED]
+    paths.extend(p for p in (root / "alembic").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    require(not any(p.is_symlink() for p in paths), MANUAL)
+    return layout_digest({p.relative_to(root).as_posix(): p.read_bytes().replace(b"\r\n", b"\n") for p in paths})
+
+
+def verified_stage(archive, target, folder, root, *, current=None, plan=None):
     files = trusted.verify_signed(archive, target)
-    # This updater swaps the panel image only. Never implicitly migrate data,
-    # execute a downloaded Compose file, or change the trusted verifier.
-    def locked(name):
-        return name in {"alembic.ini", "docker-compose.yml", "scripts/verify_update.py"} or name.startswith("alembic/")
-    expected = {"alembic.ini", "docker-compose.yml", "scripts/verify_update.py"}
-    expected.update(p.relative_to(root).as_posix() for p in (root / "alembic").rglob("*")
-                    if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
-    require(expected == {name for name in files if locked(name)}
-            and all(files[name] == (root / name).read_bytes().replace(b"\r\n", b"\n") for name in expected),
-            "Для этого выпуска нужна ручная установка. Проверьте инструкции и резервную копию.")
+    installed, candidate = installed_layout(root), layout_digest(files)
+    if plan:
+        require(plan == update_plan.migration(current, target)
+                and installed in LAYOUT.values() and candidate == LAYOUT[plan["to_revision"]], MANUAL)
+    elif current and installed in LAYOUT.values():
+        # A previous image upgrade preserves the original host directory.
+        # Match the running schema even when the host still contains 0.10.
+        active = LAYOUT.get(update_plan.expected(current), installed)
+        require(candidate == active and not update_plan.migration(current, target), MANUAL)
+    else:
+        require(candidate == installed, MANUAL)
     folder.mkdir(mode=0o700)
     for name, data in files.items():
         dest = folder / name
@@ -112,9 +148,14 @@ except FileNotFoundError:
 HEALTH = """
 import urllib.request
 from src import __version__
+from src.config import settings
+if not (settings.database_use_postgres and settings.postgres_host == 'db' and settings.postgres_port == 5432
+        and settings.postgres_db == 'mailagent' and settings.postgres_user == 'mailuser'):
+    raise SystemExit(1)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 with opener.open('http://127.0.0.1:8000/login', timeout=5) as r:
-    assert r.status==200
+    if r.status != 200:
+        raise SystemExit(1)
 print(__version__)
 """
 
@@ -129,7 +170,15 @@ class Docker:
         names = re.findall(r"^COMPOSE_PROJECT_NAME=([^\r\n]*)", content.decode("utf8"), re.M)
         require(len(names) == 1 and re.fullmatch("mail-[a-f0-9]{16}", names[0]),
                 "Нужна стандартная установка из мастера Community с файлом .env.")
-        require(not re.search(rb"^(?:DOCKER_|BUILDX_|COMPOSE_(?!PROJECT_NAME=)|APP_ENV_FILE=)", content, re.M))
+        lines = [line.strip() for line in content.decode("utf8").splitlines()]
+        for line in lines:
+            require(not re.match(r"(?:export\s+)?(?:DOCKER_|BUILDX_|COMPOSE_(?!PROJECT_NAME=)|APP_ENV_FILE\b)", line))
+        # Compose reads these again when switching images. A live container
+        # alone does not establish which database the next image will open.
+        for name, value in (("POSTGRES_USER", "mailuser"), ("POSTGRES_DB", "mailagent")):
+            found = [line for line in lines if re.match(rf"(?:export\s+)?{name}\b", line)]
+            require(not found or found == [f"{name}={value}"],
+                    "Нужны стандартные имя базы и пользователь PostgreSQL из мастера Community.")
         self.env_hash = hashlib.sha256(content).digest()
         self.project = names[0]
         self.image = self.project + "-app"
@@ -140,7 +189,8 @@ class Docker:
                                                     "BUILDX_BUILDER", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")))
         self.env = {k: v for k, v in os.environ.items()
                     if k.upper() in {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "APPDATA",
-                                     "LOCALAPPDATA", "TMP", "TEMP", "LANG", "XDG_RUNTIME_DIR", "USER", "COMSPEC"}}
+                                     "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMDATA", "TMP", "TEMP",
+                                     "LANG", "XDG_RUNTIME_DIR", "USER", "COMSPEC"}}
         endpoint = self.run("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").strip()
         require(endpoint.startswith((b"unix:///", b"npipe:////./pipe/")))
         self.env["DOCKER_HOST"] = endpoint.decode()
@@ -158,8 +208,9 @@ class Docker:
                  engine, self.config.read_bytes(), compose.read_bytes())
         return hashlib.sha256(b"".join(hashlib.sha256(part).digest() for part in parts)).hexdigest()
 
-    def run(self, *args, data=b"", timeout=45, output=None):
-        result = subprocess.run([self.exe, *args], input=data, stdout=output or subprocess.PIPE,
+    def run(self, *args, data=b"", timeout=45, output=None, stdin=None):
+        result = subprocess.run([self.exe, *args], input=data if stdin is None else None, stdin=stdin,
+                                stdout=output if output is not None else subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=self.env, cwd=self.root, timeout=timeout, check=True)
         return result.stdout
 
@@ -207,20 +258,44 @@ class Docker:
                 "Недостаточно места для резервной копии и обновления.")
         return db
 
-    def backup(self, db, image, path):
+    def database_identity(self, db):
+        require(self.identity() == self.installation and db == self.container("db"))
+        labels = self.inspect(db, "Config.Labels")
+        mounts = self.inspect(db, "Mounts")
+        require(labels.get("com.docker.compose.project") == self.project
+                and labels.get("com.docker.compose.service") == "db"
+                and not self.inspect(db, "HostConfig.Privileged")
+                and len(mounts) == 1 and mounts[0]["Type"] == "volume"
+                and mounts[0]["Name"] == self.project + "_postgres_data"
+                and mounts[0]["Destination"] == "/var/lib/postgresql/data")
+        value = self.run("exec", db, "psql", "-X", "-w", "-U", "mailuser", "-d", "mailagent", "-Atc",
+                         "SELECT system_identifier, oid FROM pg_catalog.pg_control_system(), pg_catalog.pg_database "
+                         "WHERE datname=current_database()").strip()
+        require(re.fullmatch(rb"[0-9]+\|[0-9]+", value))
+        return hashlib.sha256(value).hexdigest()
+
+    def stop_app(self):
         require(self.identity() == self.installation)
         self.run(*self.compose, "stop", "-t", "90", "app", timeout=120)
+
+    def backup(self, db, image, path):
+        require(self.identity() == self.installation)
+        self.stop_app()
         require(hashlib.sha256(self.config.read_bytes()).digest() == self.env_hash)
         with (path / ".env").open("xb") as out:
             out.write(self.config.read_bytes())
+            out.flush()
+            os.fsync(out.fileno())
         with (path / "database.dump").open("xb") as out:
             self.run("exec", db, "pg_dump", "-Fc", "-U", "mailuser", "mailagent", output=out, timeout=3600)
+            os.fsync(out.fileno())
         with (path / "database.dump").open("rb") as dump:
             require(dump.read(5) == b"PGDMP")
         with (path / "archive.tar").open("xb") as out:
             self.run("run", "--rm", "--network=none", "--read-only", "--mount",
                      "type=volume,source=" + self.volume + ",target=/archive,readonly",
                      "--entrypoint", "tar", image, "-C", "/archive", "-cf", "-", ".", output=out, timeout=7200)
+            os.fsync(out.fileno())
         require((path / "archive.tar").stat().st_size >= 1024)
         checks = {}
         for item in path.iterdir():
@@ -241,14 +316,29 @@ class Docker:
         return cid
 
 
+def verify_backup(path, env_hash):
+    error = "Не удалось подтвердить целостность резервной копии."
+    expected = json.loads((path / "checksums.json").read_bytes())
+    require(set(expected) == {".env", "database.dump", "archive.tar"}
+            and expected[".env"] == env_hash.hex(), error)
+    for name in expected:
+        item = path / name
+        require(item.is_file() and not item.is_symlink(), error)
+        with item.open("rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == expected[name], error)
+
+
 def valid_request(raw, current, lease, accepted):
     if not raw or len(raw) > 1024:
         return None
     try:
         job = json.loads(raw)
-        if not isinstance(job, dict) or set(job) != {"action", "current", "version", "channel", "lease", "id", "updated_at"}:
+        if not isinstance(job, dict):
             return None
-        if not all(isinstance(value, str) for value in job.values()):
+        keys = {"action", "current", "version", "channel", "lease", "id", "updated_at"}
+        if set(job) != keys and not (set(job) == keys | {"migration"} and job["migration"] is True):
+            return None
+        if not all(isinstance(job[key], str) for key in keys):
             return None
         age = time.time() - datetime.fromisoformat(job["updated_at"]).timestamp()
         if (job["lease"] != lease or job["current"] != current or not 0 <= age < 120
@@ -262,8 +352,9 @@ def valid_request(raw, current, lease, accepted):
 
 
 class Supervisor:
-    def __init__(self, docker, folder):
+    def __init__(self, docker, folder, *, allow_legacy_migration=False):
         self.docker = docker
+        self.allow_legacy_migration = allow_legacy_migration
         self.folder = folder
         self.state = folder / "state.json"
         self.journal = folder / "transaction.json"
@@ -271,9 +362,20 @@ class Supervisor:
         self.lease = uuid.uuid4().hex
         self.cid = None
 
+    def previous(self):
+        return self.data.get("migration_previous") or self.data.get("previous")
+
+    def remember(self, previous, image):
+        # A legacy helper must never offer an image-only rollback across revisions.
+        self.data.pop("migration_previous", None)
+        if previous and "revision" in previous:
+            self.data["migration_previous"] = previous
+            previous = None
+        self.data.update(previous=previous, running_image=image)
+
     def publish(self):
-        previous = self.data.get("previous")
-        payload = dict(current=self.current, lease=self.lease, heartbeat=now(),
+        previous = self.previous()
+        payload = dict(current=self.current, lease=self.lease, heartbeat=now(), migration_supported=True,
                        accepted=self.data.get("accepted"), job=self.data.get("job"),
                        history=self.data["history"], rollback=previous["version"] if previous else None)
         return self.docker.exchange(self.cid, payload)
@@ -289,34 +391,69 @@ class Supervisor:
         if self.cid:
             self.publish()
 
+    def migration_db(self, record):
+        db = self.docker.container("db")
+        require(self.docker.database_identity(db) == record["database"],
+                "База данных изменилась. Проверьте проект и том PostgreSQL перед продолжением.")
+        return db
+
+    def finalize(self, record):
+        if record.get("migration"):
+            schema.cleanup(self.docker, self.migration_db(record), record["txid"])
+        self.journal.unlink()
+
     def recover(self):
         old = json.loads(self.journal.read_bytes())
-        require(old["identity"] == self.docker.identity() == self.docker.installation,
+        prefix = "schema-v1:" if old.get("migration") else ""
+        require(old["identity"] == prefix + self.docker.identity() == prefix + self.docker.installation,
                 "Изменился проект, конфигурация или Docker. Проверьте прежнюю установку перед восстановлением.")
         self.data = json.loads(self.state.read_bytes())
         if self.data.get("active") != old["id"]:
             # The terminal state was durably recorded before interruption.
             require(self.data.get("accepted") == old["id"] and self.data["job"]["phase"] in ("completed", "recovered"))
-            self.journal.unlink()
+            self.finalize(old)
             return
         self.cid = None
+        if old.get("migration"):
+            self.data["job"].setdefault("interrupted_at", self.data["job"].get("phase"))
         # An interrupted backup may have filled the disk. Logging must not
         # prevent the previous service from being started.
         with contextlib.suppress(OSError):
             self.report("restore", "Восстанавливаем прежнюю версию…")
+        plan = old.get("migration")
+        if plan:
+            require(plan == update_plan.migration(old["version"], self.data["job"]["version"]), MANUAL)
+            db = self.migration_db(old)
+            if old.get("transition_started"):
+                self.docker.stop_app()
+                with contextlib.suppress(OSError):
+                    self.report("restore", "Возвращаем прежнюю структуру базы и версию приложения…")
+                schema.transition(self.docker, db, plan["from_revision"], plan["to_revision"],
+                                  old["txid"], recover=True)
+            require(schema.revision(self.docker, db) == plan["from_revision"], MANUAL)
         self.docker.switch(old["image"])
         self.cid = self.docker.check(old["version"], old["image"])
         self.current = old["version"]
-        self.data.update(previous=old["previous"], running_image=old["image"])
-        self.report("recovered", "Обновление прервано. Восстановлена версия " + self.current + ".", terminal=True)
-        self.journal.unlink()
+        self.remember(old["previous"], old["image"])
+        message = "Обновление прервано. Восстановлена версия " + self.current + "."
+        if plan:
+            stage = {"backup": "Не завершено резервное копирование.", "rehearsal": "Не пройдена проверка копии.",
+                     "migrate": "Миграция прервана.", "rollback_schema": "Откат базы прерван.",
+                     "switch": "Не завершено переключение.", "health": "Не подтверждён запуск новой версии."}
+            why = stage.get(self.data["job"].get("interrupted_at"), "Операция прервана.")
+            message = why + " Восстановлена версия " + self.current + " с прежней схемой базы."
+        self.report("recovered", message, terminal=True)
+        self.finalize(old)
 
     def connect(self):
         if self.journal.exists():
             self.recover()
         self.cid, self.current, image = self.docker.live()
+        if self.current not in ("0.9.0", "0.10.0"):
+            self.allow_legacy_migration = False
         if self.data.get("running_image") != image:
             self.data.pop("previous", None)
+            self.data.pop("migration_previous", None)
         if self.data.get("active"):
             self.report("failed", "Подготовка была прервана. Повторите действие.", terminal=True)
         self.publish()
@@ -334,7 +471,7 @@ class Supervisor:
             if self.journal.exists():
                 self.recover()
             else:
-                message = str(exc) if isinstance(exc, (Stop, catalog.CatalogError)) else {
+                message = str(exc) if isinstance(exc, (Stop, catalog.CatalogError, schema.SchemaError)) else {
                     "verify": "Проверка подписи или архива не пройдена. Установка отменена.",
                     "build": "Не удалось собрать новый образ. Проверьте Docker и место на диске.",
                     "backup": "Не удалось подготовить резервную копию.",
@@ -348,7 +485,24 @@ class Supervisor:
         self.report("verify", "Проверяем установленную версию…")
         cid, current, old_image = self.docker.live()
         require((cid, current) == (self.cid, self.current))
-        previous = self.data.get("previous")
+        previous = self.previous()
+        plan = update_plan.migration(current, target)
+        if plan:
+            require((job["action"] == "install") == (plan["direction"] == "upgrade"), MANUAL)
+            # 0.9 and 0.10 can only confirm the target. That old intent is
+            # accepted once with a local opt-in for this exact helper release.
+            if current in ("0.9.0", "0.10.0"):
+                # The old panel cannot grant migration consent, even if a
+                # newer-looking request appears on the shared volume.
+                require(self.allow_legacy_migration and job["action"] == "install"
+                        and target == trusted.version((ROOT / "src/__init__.py").read_bytes()),
+                        "Для первого перехода запустите новый компонент с разрешением на миграцию.")
+                self.allow_legacy_migration = False
+            else:
+                require(job.get("migration") is True, "Подтвердите изменение структуры базы в панели.")
+            self.data["job"]["migration"] = plan
+        else:
+            require("migration" not in job, MANUAL)
         if job["action"] == "install":
             require(trusted.release_order(target) > trusted.release_order(current))
             self.report("download", "Получаем подписанный выпуск Community…")
@@ -359,7 +513,7 @@ class Supervisor:
                 archive = catalog.download(target, Path(temp) / "download")
                 self.report("verify", "Проверяем подпись, содержимое и совместимость…")
                 stage = Path(temp) / "stage"
-                verified_stage(archive, target, stage, self.docker.root)
+                verified_stage(archive, target, stage, self.docker.root, current=current, plan=plan)
                 self.report("build", "Собираем новый образ. Почта пока доступна…")
                 image = self.docker.build(stage, self.docker.project + "-candidate:" + job["id"])
         else:
@@ -367,38 +521,82 @@ class Supervisor:
                     and self.data.get("running_image") == old_image, "Копия этой версии недоступна.")
             image = previous["image"]
             require(self.docker.inspect(image, "Id") == image)
+            if plan:
+                require(previous.get("revision") == plan["to_revision"]
+                        and installed_layout(self.docker.root) in LAYOUT.values(), MANUAL)
         self.report("backup", "Проверяем свободное место перед резервным копированием…")
         db = self.docker.preflight(cid)
+        record = dict(id=job["id"], image=old_image, version=current, previous=previous,
+                      identity=self.docker.installation)
+        if plan:
+            # A pre-migration helper compares the identity literally. It must
+            # refuse this journal, even if launched in the same project.
+            record.update(migration=plan, database=self.docker.database_identity(db), txid=uuid.uuid4().hex,
+                          identity="schema-v1:" + self.docker.installation)
+            if job["action"] == "rollback":
+                require(previous.get("database") == record["database"],
+                        "Резервная версия связана с другой базой. Проверьте проект PostgreSQL.")
+            require(schema.revision(self.docker, db) == plan["from_revision"], MANUAL)
+            schema.preflight(self.docker, db)
         require(self.docker.live() == (cid, current, old_image))
         backup = private(self.folder / "backups") / uuid.uuid4().hex
         backup.mkdir(mode=0o700)
         self.docker.run("image", "tag", old_image, self.docker.project + "-previous:" + backup.name)
         self.report("backup", "Сохраняем базу, архив и настройки. Панель временно отключится…")
         require(self.docker.identity() == self.docker.installation)
-        save(self.journal, dict(id=job["id"], image=old_image, version=current, previous=previous,
-                                identity=self.docker.installation))
+        save(self.journal, record)
         self.cid = None
         self.docker.backup(db, old_image, backup)
+        if plan:
+            self.report("rehearsal", "Восстанавливаем копию отдельно и проверяем переход в обе стороны…")
+            verify_backup(backup, self.docker.env_hash)
+            db = self.migration_db(record)
+            before, after = plan["from_revision"], plan["to_revision"]
+            schema.rehearse(self.docker, db, backup, before, after, record["txid"])
+            self.data["job"]["rehearsed"] = True
+            self.report("migrate" if plan["direction"] == "upgrade" else "rollback_schema",
+                        "Применяем проверенное изменение базы…")
+            db = self.migration_db(record)
+            require(schema.revision(self.docker, db) == before, MANUAL)
+            record.update(transition_started=True)
+            save(self.journal, record)
+            schema.transition(self.docker, db, before, after, record["txid"])
+            require(schema.revision(self.docker, db) == after, MANUAL)
         self.report("switch", "Запускаем версию " + target + "…")
         self.docker.switch(image)
         self.report("health", "Проверяем запуск и версию панели…")
         self.cid = self.docker.check(target, image)
+        if plan:
+            require(schema.revision(self.docker, self.migration_db(record)) == plan["to_revision"], MANUAL)
         self.current = target
-        self.data.update(previous={"version": current, "image": old_image}, running_image=image)
+        prior = {"version": current, "image": old_image}
+        if plan:
+            # Returning to the new schema requires another signed install.
+            prior = (dict(prior, revision=plan["from_revision"], database=record["database"])
+                     if plan["direction"] == "upgrade" else None)
+        self.remember(prior, image)
         self.report("completed", "Запущена версия " + target + ".", terminal=True)
-        self.journal.unlink()
+        self.finalize(record)
 
 
 def main():
-    if not sys.flags.isolated or sys.version_info < (3, 11) or len(sys.argv) != 1:
+    args = sys.argv[1:]
+    if (not sys.flags.isolated or sys.version_info < (3, 11)
+            or args not in ([], ["--project-here"], ["--project-here", "--allow-flag-migration"])):
         raise SystemExit("Используйте Python 3.11+ и команду python -I -B scripts/community_updater.py")
     if os.name == "posix":
         os.umask(0o077)
     try:
-        folder = private(ROOT / ".community-updater")
+        root = Path.cwd().resolve() if args else ROOT
+        if args:
+            require(installed_layout(root) in LAYOUT.values(), MANUAL)
+        folder = private(root / ".community-updater")
         with exclusive(folder):
-            agent = Supervisor(Docker(ROOT), folder)
+            agent = Supervisor(Docker(root), folder, allow_legacy_migration="--allow-flag-migration" in args)
             agent.connect()
+            if agent.allow_legacy_migration:
+                target = trusted.version((ROOT / "src/__init__.py").read_bytes())
+                print("Разрешён один переход базы для версии " + target + ". Подтвердите установку в панели.", flush=True)
             print("Компонент обновления запущен. Для выхода нажмите Ctrl+C.", flush=True)
             while True:
                 time.sleep(8)
@@ -406,7 +604,7 @@ def main():
     except KeyboardInterrupt:
         return
     except (Exception, SystemExit) as exc:
-        message = str(exc) if isinstance(exc, Stop) else (
+        message = str(exc) if isinstance(exc, (Stop, schema.SchemaError)) else (
             "Компонент остановлен. Проверьте локальный Docker, права и наличие другого процесса. "
             "Для восстановления повторите запуск из прежнего каталога.")
         raise SystemExit(message) from None

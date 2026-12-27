@@ -23,6 +23,11 @@ FEATURES = {
     "hermes.documents.jobs.v1": ["POST /mail-chat/documents/preview", "POST /mail-chat/jobs"],
     "hermes.research.consent.v1": ["POST /mail-chat/jobs"],
     "updates": ["GET /updates", "POST /updates/check"],
+    "tasks.flag_dates.v1": ["GET /flag-tasks"],
+    "imap.sync.check.v1": ["POST /settings/sync/check", "GET /settings/sync/check/{check_id}"],
+    "hermes.tasks.jobs.v1": ["POST /flag-tasks/assistant/jobs", "POST /flag-tasks/assistant/complete"],
+    "hermes.documents.preview.v2": ["POST /mail-chat/documents/preview", "POST /mail-chat/jobs"],
+    "hermes.sources.v1": ["GET /mail-chat/jobs/{job_id}"],
 }
 
 
