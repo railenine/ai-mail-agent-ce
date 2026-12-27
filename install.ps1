@@ -1,6 +1,6 @@
 ﻿# Windows PowerShell 5.1 / PowerShell 7. A new install only, never an update.
 [CmdletBinding()]
-param()
+param([switch]$Web)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -18,7 +18,7 @@ try {
         }
     }
     foreach ($name in @(
-        'APP_ENV_FILE', 'COMPOSE_FILE', 'COMPOSE_PROJECT_NAME', 'COMPOSE_ENV_FILES',
+        'APP_ENV_FILE', 'APP_SETUP_KEY', 'COMPOSE_FILE', 'COMPOSE_PROJECT_NAME', 'COMPOSE_ENV_FILES',
         'APP_PORT', 'APP_AUTH_USERNAME', 'APP_AUTH_PASSWORD', 'APP_TOTP_SECRET', 'APP_TOTP_REQUIRED',
         'APP_ALLOWED_HOSTS', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'DOCKER_HOST', 'DOCKER_CONTEXT'
     )) {
@@ -41,9 +41,11 @@ try {
     docker info | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Запусти Docker Desktop и дождись готовности.' }
 
+    $wizardOptions = @()
+    if ($Web) { $wizardOptions += '--web' }
     docker run --rm -it --network none --read-only --log-driver none --cap-drop ALL --security-opt no-new-privileges `
         --mount "type=bind,source=$PSScriptRoot,target=/setup" python:3.11-slim `
-        python -I -B /setup/scripts/setup_env.py --docker-install
+        python -I -B /setup/scripts/setup_env.py --docker-install @wizardOptions
     if ($LASTEXITCODE -eq 2) { exit 2 }
     if ($LASTEXITCODE -ne 0) { throw 'Мастер завершился с ошибкой. Панель не запускалась.' }
 

@@ -8,6 +8,7 @@ import shutil
 import re
 from asyncio import to_thread
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
@@ -25,12 +26,13 @@ from src.db.models import Email
 from src.mail.archive_attachments import attachment_parts, download_ids, payload_is_downloadable
 from src.mail.archive_checkpoints import load_checkpoints, save_checkpoints
 from src.mail.archive_guard import ScanConflict, archive_folder_lock
-from src.mail.archive_headers import ArchiveHeaders, scan_headers
+from src.mail.archive_headers import ArchiveHeaders, outside_period, scan_headers
 from src.mail.archive_purge import is_excluded, retry_purge_cleanup
 from src.mail.archive_workspace import MAX_LOCATIONS, FolderCoverage, account, workspace_archive
 from src.mail.events import mail_events
 from src.mail.filing_filters import filed_inbox_copies
 from src.mail.folders import is_observed_filing_folder
+from src.mail.import_policy import read_import_policy
 from src.mail.sync_preferences import read_sync
 
 logger = logging.getLogger(__name__)
@@ -236,16 +238,18 @@ async def reconcile_folder_moves(session, folders, coverage, *, scan, verify_ear
 
 async def _sync_imap_archive(client, session, storage_path, scan):
     identity = account(session, storage_path, client)
+    selection = await asyncio.to_thread(read_import_policy, storage_path)
+    since = selection.since if selection else None
     # The worker reconnects each pass using the same client. Keep only the
     # last successful set of folder observations for this exact account.
     mode = getattr(client, "archive_resync", None)
     previous = getattr(client, "_archive_headers", None)
-    if not isinstance(previous, ArchiveHeaders) or previous.identity != identity:
+    if not isinstance(previous, ArchiveHeaders) or previous.identity != identity or previous.since != since:
         try:
             previous = await run_mail_work(load_checkpoints, identity) if mode else None
         except ConnectionError:
             previous = None
-    cache = ArchiveHeaders(identity) if hasattr(client, "archive_uid_flags") else None
+    cache = ArchiveHeaders(identity, since) if hasattr(client, "archive_uid_flags") else None
     before_status = {k: v for k, v in archive_status.items() if k != "last_scan_at"}
     changed = False
     if settings.imap_move_enabled:
@@ -265,11 +269,16 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             LiveMailMark.account == owner).distinct()))
         await session.commit()
     folders = [folder for folder in folders if folder.path not in conflicts]
+    listed_paths = {folder.path for folder in folders if folder.selectable}
+    if selection is not None:
+        # Reconcile physical folder names against the entire catalog, but
+        # never EXAMINE or download an unselected folder in the archive worker.
+        folders = selection.selected(folders)
     paths = {folder.path for folder in folders if folder.selectable}
     complete = errors = reused_count = 0
     coverage = {}
     accelerated = set()
-    indexed_drafts = {}
+    indexed_coverage = {}
     late_imports = set()
     next_uids = {}
     reported = {}
@@ -290,6 +299,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             scan.check(path)
             next_uids[folder.path] = getattr(client, "last_examine_uidnext", None)
             saved = 0
+            outside = outside_period(since, headers, links, excluded, validity)
             # The editor owns these transient versions. Archiving each autosave
             # would keep old drafts indefinitely after replacement or discard.
             mirrored = set()
@@ -301,7 +311,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             # Stream one new original at a time. Never hold a transaction or
             # the writer slot across IMAP. Finish all flag changes together.
             imported = set()
-            for uid in sorted(headers.keys() - links.keys() - mirrored, reverse=True):
+            for uid in sorted(headers.keys() - links.keys() - mirrored - outside, reverse=True):
                 if (validity, uid) in excluded:
                     continue
                 scan.check(path)
@@ -396,7 +406,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                         await asyncio.sleep(0)
                     if uid in imported:
                         continue
-                    if uid in mirrored:
+                    if uid in mirrored or uid in outside:
                         saved += 1
                         continue
                     # Count the live IMAP copy for coverage, but never fetch it
@@ -455,16 +465,20 @@ async def _sync_imap_archive(client, session, storage_path, scan):
                 reused_count += reused
                 if cache is not None and getattr(client, "archive_selection_intact", True):
                     marker = getattr(client, "archive_checkpoint", None) if mode else None
-                    cache.remember(folder, validity, headers, links, marker, rounds)
+                    cache.remember(folder, validity, headers, links, marker, rounds, outside=outside)
                     if rounds:
                         accelerated.add(path)
                 complete += 1
                 coverage[folder.path] = FolderCoverage.from_headers(validity, headers)
-                if mirrored:
+                if mirrored or outside:
                     # Reconcile moves against the full IMAP scan. The index covers only
                     # persisted UIDs, so replacing an editor copy must not rebuild it.
-                    indexed_drafts[folder.path] = FolderCoverage.from_unread_flags(
-                        validity, ((uid, h.unread) for uid, h in headers.items() if uid not in mirrored),
+                    indexed = FolderCoverage.from_unread_flags(
+                        validity, ((uid, h.unread) for uid, h in headers.items()
+                                   if uid not in mirrored and uid not in outside),
+                    )
+                    indexed_coverage[path] = replace(
+                        indexed, outside_unread=sum(headers[uid].unread for uid in outside - mirrored),
                     )
             logger.info("Archived folder %s: %d/%d messages", folder.path, saved, total)
         except ScanConflict:
@@ -489,15 +503,17 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             for stale_path in scan.dirty:
                 if coverage.pop(stale_path, None) is not None:
                     complete -= 1
-                indexed_drafts.pop(stale_path, None)
+                indexed_coverage.pop(stale_path, None)
         if archive_status["last_scan_at"] is None:
             archive_status.update(folders_archived=complete, folders_total=len(paths), errors=errors)
     async with scan.writing():
         if not errors and complete == len(paths):
-            if excluded_paths - paths:
+            if excluded_paths - listed_paths:
                 removed = await session.execute(delete(ExcludedMailbox).where(
-                    ExcludedMailbox.account == owner, ExcludedMailbox.folder.not_in(paths)))
+                    ExcludedMailbox.account == owner, ExcludedMailbox.folder.not_in(listed_paths)))
                 changed |= removed.rowcount > 0
+            # Stop trusting IMAP locators for unobserved folders. Durable
+            # ArchivedFolderMembership rows and saved originals remain intact.
             removed_folders = await session.execute(delete(EmailMailbox).where(EmailMailbox.folder.not_in(paths)))
             changed |= removed_folders.rowcount > 0
         await session.commit()
@@ -549,7 +565,7 @@ async def _sync_imap_archive(client, session, storage_path, scan):
             complete -= 1
         else:
             changed |= moved
-            coverage.update(indexed_drafts)
+            coverage.update(indexed_coverage)
             changed |= await workspace_archive.publish(session, identity, generation, folders, move_enabled, coverage,
                                                        reported, membership_changed=moved)
     if cache is not None and not retry:

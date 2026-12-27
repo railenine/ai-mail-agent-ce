@@ -18,6 +18,7 @@ from src.config import settings
 from src.db.compose import ComposeDraft
 from src.mail import compose_service, draft_imap
 from src.mail.compose_signature import signed_body
+from src.mail.import_policy import read_import_policy
 from src.mail.message_marks import owner_key
 from src.mail.owner_work_profile import read_private, write_private
 
@@ -212,6 +213,10 @@ async def _sync_one(db, path, entry, version):
 
 
 async def sync_drafts(sessions, root):
+    policy = await asyncio.to_thread(read_import_policy, root)
+    if policy is not None and not policy.drafts:
+        # Leave existing server copies and receipts untouched while disabled.
+        return
     with _exclusive(root) as locked:
         if not locked:
             return

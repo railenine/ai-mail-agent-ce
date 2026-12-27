@@ -109,6 +109,7 @@ window.createEditorTools = ({node, button, save, update, current, clear}) => {
     return bar;
   }
   function open(rec, kind) {
+    if (kind === 'translate' && window.mailSetup?.needsHermes()) return;
     if (active || !current(rec)) return;
     const controller = new AbortController();
     const box = node('dialog'), form = node('div','form'), title = node('h2');

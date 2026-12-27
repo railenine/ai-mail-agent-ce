@@ -16,7 +16,7 @@ for path in .env mailagent.db mailagent.db-shm mailagent.db-wal mail-storage; do
     fi
 done
 # Shell overrides take precedence over the wizard's fresh project and credentials.
-if [ -n "${APP_ENV_FILE+x}${COMPOSE_FILE+x}${COMPOSE_PROJECT_NAME+x}\
+if [ -n "${APP_ENV_FILE+x}${APP_SETUP_KEY+x}${COMPOSE_FILE+x}${COMPOSE_PROJECT_NAME+x}\
 ${APP_PORT+x}${APP_AUTH_USERNAME+x}${APP_AUTH_PASSWORD+x}\
 ${APP_TOTP_SECRET+x}${APP_TOTP_REQUIRED+x}${APP_ALLOWED_HOSTS+x}\
 ${POSTGRES_DB+x}${POSTGRES_USER+x}${POSTGRES_PASSWORD+x}\
@@ -38,11 +38,14 @@ case "$security" in
     *) owner="$(id -u):$(id -g)" ;;
 esac
 
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--web" ]; }; then
+    fail "Допустимый параметр — --web"
+fi
 # Only this temporary container needs Python. It cannot reach the mail server.
 docker run --rm -it --network none --read-only --log-driver none --cap-drop ALL \
     --security-opt no-new-privileges --user "$owner" \
     --mount "type=bind,source=$root,target=/setup" \
-    python:3.11-slim python -I -B /setup/scripts/setup_env.py --docker-install || exit $?
+    python:3.11-slim python -I -B /setup/scripts/setup_env.py --docker-install "$@" || exit $?
 
 [ -f .env ] && [ ! -L .env ] || fail "Мастер не создал обычный файл .env. Запуск остановлен."
 [ "$(head -n 1 .env)" = '# Created by scripts/setup_env.py. Private file. Do not commit or share.' ] ||

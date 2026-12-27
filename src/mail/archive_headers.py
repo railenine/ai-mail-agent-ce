@@ -1,5 +1,5 @@
 """Reuse immutable IMAP metadata only for previously verified UID mappings."""
-from datetime import datetime
+from datetime import UTC, datetime
 import logging
 from functools import partial
 from typing import NamedTuple
@@ -22,11 +22,37 @@ class _Known(NamedTuple):
     email_id: int
 
 
+class _OutsidePeriod(NamedTuple):
+    """Only keep the stable UID and its latest flags, never the older header."""
+    unread: bool
+    message_id: None = None
+
+
+def outside_period(since, headers, links, excluded, validity):
+    if since is None:
+        return set()
+    skipped = set()
+    for uid, header in headers.items():
+        # A narrower import window must never detach an existing original.
+        if uid in links or (validity, uid) in excluded:
+            continue
+        if isinstance(header, _OutsidePeriod) or header.received_at is None:
+            skipped.add(uid)
+            continue
+        received = header.received_at
+        if received.tzinfo:
+            received = received.astimezone(UTC)
+        if received.date() < since:
+            skipped.add(uid)
+    return skipped
+
+
 class ArchiveHeaders:
     """One bounded generation per archive worker. Never cache bodies or subjects."""
 
-    def __init__(self, identity):
+    def __init__(self, identity, since=None):
         self.identity = identity
+        self.since = since
         self.folders = {}
         self.checkpoints = {}
         self.rounds = {}
@@ -39,14 +65,18 @@ class ArchiveHeaders:
             self.checkpoints.pop(key, None)
             self.rounds.pop(key, None)
 
-    def remember(self, folder, validity, headers, links, checkpoint=None, rounds=0):
+    def remember(self, folder, validity, headers, links, checkpoint=None, rounds=0, *, outside=()):
         if len(headers) > self.remaining or not headers and checkpoint is None:
             return
         # Keep neither transient drafts nor excluded messages in memory.
         # Oversized identifiers must be read again, never truncated or guessed.
         saved = {}
         for uid, h in headers.items():
-            if uid in links and len(h.message_id or "") <= 512:
+            if uid in outside:
+                # Restart checkpoints only contain verified DB mappings.
+                # Reuse an old UID in memory for the same cutoff and epoch.
+                saved[uid] = _OutsidePeriod(h.unread)
+            elif uid in links and len(h.message_id or "") <= 512:
                 saved[uid] = h if isinstance(h, _Known) else _Known(
                     h.message_id, h.sent_at, h.unread, links[uid].email_id,
                 )
@@ -54,7 +84,7 @@ class ArchiveHeaders:
         self.folders[key] = saved
         self.remaining -= len(saved)
         # Excluded, transient or truncated records cannot establish a full UID set.
-        if (checkpoint and len(saved) == len(headers) and all(0 < uid < checkpoint[0] for uid in saved)):
+        if (checkpoint and not outside and len(saved) == len(headers) and all(0 < uid < checkpoint[0] for uid in saved)):
             self.checkpoints[key] = checkpoint
             self.rounds[key] = rounds
 
@@ -95,6 +125,11 @@ async def _incremental(client, known, flags, links, excluded, validity):
         # Revalidate the exact persisted link before using its compact fields.
         if (validity, uid) in excluded:
             headers[uid] = _Known(None, None, unread, 0)
+        elif isinstance(prior, _OutsidePeriod):
+            if uid in links:
+                missing.append(uid)
+            else:
+                headers[uid] = _OutsidePeriod(unread)
         elif prior is None or uid not in links or links[uid].email_id != prior.email_id:
             missing.append(uid)
         else:

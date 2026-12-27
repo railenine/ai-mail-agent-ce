@@ -48,6 +48,7 @@ window.mailToday = (() => {
       return 'Не удалось загрузить данные. Повторите попытку.';
     }
     async function request(target,params,done,summary=false) {
+      if (summary && window.mailSetup?.needsHermes()) return;
       if (signal.aborted) return;
       current?.abort();
       const controller = current = new AbortController();

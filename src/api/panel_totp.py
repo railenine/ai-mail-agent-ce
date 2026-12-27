@@ -34,6 +34,20 @@ async def issue(db, target, digest, now):
     return raw
 
 
+def _counter_id(seed: bytes) -> str:
+    return hmac.digest(seed, b"panel-totp-counter/v1", "sha256").hex()
+
+
+async def record_enrollment(db, seed_text: str, step: int, now: int):
+    """Reserve the verified step before enabling sign-in, even on a setup retry."""
+    await db.execute(text(
+        "INSERT INTO panel_totp_counters (key_id, last_step, window_start, attempts) "
+        "VALUES (:key_id, :step, :now, 0) ON CONFLICT (key_id) DO UPDATE "
+        "SET last_step = excluded.last_step "
+        "WHERE panel_totp_counters.last_step < excluded.last_step"),
+        {"key_id": _counter_id(base64.b32decode(seed_text)), "step": step, "now": now})
+
+
 async def verify(db, challenge_digest: str, seed_text: str, code: str, now: int):
     # The first statement locks the live challenge before any reads. This also
     # avoids a deferred SQLite read transaction trying to upgrade to a writer.
@@ -43,7 +57,7 @@ async def verify(db, challenge_digest: str, seed_text: str, code: str, now: int)
     if target is None:
         return None, 410
     seed = base64.b32decode(seed_text)
-    key_id = hmac.digest(seed, b"panel-totp-counter/v1", "sha256").hex()
+    key_id = _counter_id(seed)
     await db.execute(text(
         "INSERT INTO panel_totp_counters (key_id, last_step, window_start, attempts) "
         "VALUES (:key_id, -1, :now, 0) ON CONFLICT (key_id) DO NOTHING"),

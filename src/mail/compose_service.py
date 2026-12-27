@@ -179,6 +179,28 @@ def sender_address():
         raise DeliveryRejected("Настройте корректный SMTP_FROM_ADDRESS.") from exc
 
 
+def _smtp_sender() -> str:
+    """Validate local delivery settings without connecting or changing a draft."""
+    if (settings.smtp_host.strip() in {"", "smtp.example.com"} or
+            settings.smtp_user.strip() in {"", "user@example.com"} or
+            settings.smtp_password in {"", "changeme"}):
+        raise DeliveryRejected("Настройте исходящий SMTP на сервере.")
+    return sender_address()
+
+
+def outgoing_configured() -> bool:
+    # Treat incomplete setup as unavailable in discovery only. Do not normalize
+    # credentials or narrow the set of passwords accepted by the SMTP transport.
+    if (not 1 <= settings.smtp_port <= 65535 or not settings.smtp_password.strip()
+            or settings.smtp_password == "your-mail-app-password"):
+        return False
+    try:
+        _smtp_sender()
+    except DeliveryRejected:
+        return False
+    return True
+
+
 def _header_addresses(message, field):
     result = []
     for header in message.get_all(field, []):
@@ -450,11 +472,7 @@ async def deliver(raw: bytes, recipients: list[str]) -> None:
     import aiosmtplib
     from aiosmtplib.errors import SMTPDataError
 
-    if (settings.smtp_host.strip() in {"", "smtp.example.com"} or
-        settings.smtp_user.strip() in {"", "user@example.com"} or
-        settings.smtp_password in {"", "changeme"}):
-        raise DeliveryRejected("Настройте исходящий SMTP на сервере.")
-    sender = sender_address()
+    sender = _smtp_sender()
     smtp = aiosmtplib.SMTP(hostname=settings.smtp_host, port=settings.smtp_port,
                            use_tls=settings.smtp_port == 465, start_tls=settings.smtp_port != 465,
                            validate_certs=True, timeout=30)

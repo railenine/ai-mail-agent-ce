@@ -111,10 +111,10 @@
     const dirty = sections.filter(s => s.tab.dataset.dirty === 'true');
     if (!dirty.length) { dialog.close(); return; }
     const filing = dirty.some(s => s.name === 'filing');
-    const backlog = byId('settingsLearningMode')?.value === 'all' &&
+    const backlog = ['archive', 'all'].includes(byId('settingsLearningMode')?.value) &&
       forms.some(f => f.element.contains(byId('settingsLearningMode')) && f.dirty());
     byId('settingsExitChanges').textContent = dirty.map(s => s.tab.textContent.trim()).join(' · ') +
-      (backlog && !filing ? '. Hermes будет анализировать также накопившуюся почту, если фоновый анализ включён на сервере.' : '') +
+      (backlog && !filing ? '. Hermes будет анализировать накопившуюся почту, если фоновый анализ включён на сервере.' : '') +
       (filing ? '. Подтвердите автоперенос отдельно в его разделе. Это действие перемещает письма.' : '');
     commit.textContent = filing ? 'Проверить фильтры' : 'Сохранить и закрыть';
     exit.showModal();
