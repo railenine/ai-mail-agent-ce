@@ -14,7 +14,7 @@ def expected(version):
         return None
     if re.fullmatch(r"0\.(9|10)\.0", version):
         return OLD
-    if re.fullmatch(r"0\.11\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?", version):
+    if re.fullmatch(r"0\.(11|12)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?", version):
         return NEW
     return None
 

@@ -166,6 +166,13 @@ def totp_seed():
         print("Код не подошёл. Сверь время и ключ, затем введи их заново.")
 
 
+def docker_settings():
+    # Compose would otherwise share volumes between checkouts with the same directory name.
+    return dict(COMPOSE_PROJECT_NAME="mail-" + secrets.token_hex(8),
+                DATABASE_USE_POSTGRES="true", POSTGRES_HOST="db", POSTGRES_PORT="5432",
+                POSTGRES_DB="mailagent", POSTGRES_USER="mailuser", POSTGRES_PASSWORD=secrets.token_urlsafe(32))
+
+
 def installation(*, docker_install=False, web=False):
     print("\nУстановка · Настройка в браузере" if web else "\n1/5 · Установка")
     compose = docker_install or pick("1 — Docker Compose и PostgreSQL, 2 — Python и SQLite", ("1", "2"), "1") == "1"
@@ -173,10 +180,7 @@ def installation(*, docker_install=False, web=False):
         raise FileExistsError("Обнаружены настройки Compose другого проекта.")
     values = {"APP_PORT": field("Локальный порт панели", "8000", check=port)}
     if compose:
-        # Compose would otherwise share volumes between checkouts with the same directory name.
-        values.update(COMPOSE_PROJECT_NAME="mail-" + secrets.token_hex(8),
-                      DATABASE_USE_POSTGRES="true", POSTGRES_HOST="db", POSTGRES_PORT="5432",
-                      POSTGRES_DB="mailagent", POSTGRES_USER="mailuser", POSTGRES_PASSWORD=secrets.token_urlsafe(32))
+        values.update(docker_settings())
     else:
         values.update(DATABASE_USE_POSTGRES="false", DATABASE_URL="sqlite+aiosqlite:///./mailagent.db")
     hosts = ["127.0.0.1", "localhost"]
@@ -373,17 +377,21 @@ def show_code(key):
     print(installation_code(key))
 
 
+def web_settings(values):
+    values.update(APP_SETUP_KEY=secrets.token_hex(32), APP_AUTH_ENABLED="true",
+                  APP_AUTH_USERNAME="pending", APP_AUTH_PASSWORD=secrets.token_urlsafe(32),
+                  SECRET_KEY=secrets.token_urlsafe(32), DEBUG="false", IMAP_ENABLED="false",
+                  MAIL_SYNC_ON_START="false", SMTP_HOST="", SMTP_USER="", SMTP_PASSWORD="")
+    return values
+
+
 def prepare_web(root, docker_install):
     require_fresh(root)
     if os.environ.get("APP_SETUP_KEY"):
         raise FileExistsError()
     if docker_install:
         print("После завершения ввода будут запущены Community и PostgreSQL. Для отмены нажми Ctrl+C.")
-    values = installation(docker_install=docker_install, web=True)
-    values.update(APP_SETUP_KEY=secrets.token_hex(32), APP_AUTH_ENABLED="true",
-                  APP_AUTH_USERNAME="pending", APP_AUTH_PASSWORD=secrets.token_urlsafe(32),
-                  SECRET_KEY=secrets.token_urlsafe(32), DEBUG="false", IMAP_ENABLED="false",
-                  MAIL_SYNC_ON_START="false", SMTP_HOST="", SMTP_USER="", SMTP_PASSWORD="")
+    values = web_settings(installation(docker_install=docker_install, web=True))
     save_new(root, values)
     show_code(values["APP_SETUP_KEY"])
     print("После запуска открой http://127.0.0.1:" + values["APP_PORT"] + "/")

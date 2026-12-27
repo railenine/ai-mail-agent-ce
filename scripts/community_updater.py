@@ -210,6 +210,7 @@ class Docker:
 
     def run(self, *args, data=b"", timeout=45, output=None, stdin=None):
         result = subprocess.run([self.exe, *args], input=data if stdin is None else None, stdin=stdin,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                 stdout=output if output is not None else subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=self.env, cwd=self.root, timeout=timeout, check=True)
         return result.stdout
