@@ -40,7 +40,7 @@ htmlcov/
 
 # Local assistant configuration and private project notes
 /.opencode/
-/.community-updater/
+**/.community-updater/
 /AGENTS.md
 /opencode.jsonc
 /docs/ai-context/
@@ -57,6 +57,7 @@ htmlcov/
 docker-compose.override.yml
 
 # Database
+**/Community-backups-*/
 *.db
 *.sqlite
 *.sqlite3

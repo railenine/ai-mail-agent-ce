@@ -247,3 +247,128 @@ dialog form { justify-content: end; margin-top: 22px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   progress { visibility: hidden; }
 }
+
+/* The backup view shares navigation and the same session as the server. */
+#backupOpen {
+  justify-content: start;
+  gap: 12px;
+  padding: 14px;
+  text-align: left;
+  background: var(--canvas);
+}
+#backupOpen strong { font-size: .9375rem; font-weight: 600; }
+#backupOpen small { font-weight: 400; margin-top: 2px; }
+#backupOpen svg:first-child { width: 22px; height: 22px; color: var(--accent); }
+#backupOpen svg:last-child { margin-left: auto; color: var(--muted); }
+@media (hover: hover) {
+  #backupOpen:hover { background: var(--hover); border-color: var(--control); }
+}
+main[data-backup] :is(footer, .content > section, #server, #install) { display: none; }
+main[data-backup] .content { gap: 14px; padding-top: 6px; }
+#backupBack { justify-self: start; margin-bottom: -10px; }
+#backupPanel > div { display: grid; gap: 16px; }
+#backupPanel section { border-top: 1px solid var(--divider); padding-top: 14px; }
+#backupResult, #restoredNote {
+  font-size: .875rem;
+  color: var(--success);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 0 0 14px;
+}
+#backupResult:empty, #lastBackup:empty, #restoreInvalid:empty { display: none; }
+#backupSummary.failed, #backupResult.failed, #lastBackup.failed, #restoreInvalid, [data-valid="false"] { color: var(--danger); }
+.backupRow, .backupButtons, .backupPath, #schedule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backupRow { justify-content: space-between; flex-wrap: wrap; }
+.backupIntro { color: var(--muted); gap: 14px; }
+.backupIntro span { flex: 1 1 235px; }
+.backupIntro button { flex: none; }
+#backupStopped { color: var(--warning); margin-top: -6px; }
+.backupPath {
+  margin: 8px 0;
+  padding: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  font-size: .8125rem;
+}
+.backupPath svg { color: var(--accent); }
+#schedule { flex-wrap: wrap; align-items: end; margin: 10px 0; }
+#schedule label {
+  display: grid;
+  flex: 1 1 auto;
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 500;
+  gap: 4px;
+}
+#schedule select, #schedule input {
+  height: 36px;
+  border-radius: 6px;
+  border: 1px solid var(--control);
+  padding: 0 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: normal .875rem "Segoe UI", system-ui, sans-serif;
+}
+#schedule select { cursor: pointer; }
+#schedule button { flex: 0 0 auto; min-width: max-content; white-space: nowrap; }
+#scheduleState, #lastBackup { color: var(--accent); font-size: .8125rem; }
+#scheduleState.unsaved { color: var(--warning); }
+#lastBackup { margin-top: 6px; color: var(--muted); }
+#backupHistory { list-style: none; padding: 0; margin: 0; }
+#backupHistory li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  gap: 6px 16px;
+  padding: 10px 0;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+#backupHistory li + li { border-top: 1px solid var(--divider); }
+#backupHistory li > span { font-size: .8125rem; color: var(--muted); }
+#backupHistory [data-valid="true"] { color: var(--success); }
+#backupHistory summary { font-weight: 550; }
+#backupHistory summary::marker { color: var(--muted); font-size: .75rem; }
+#backupHistory details > small { margin: 5px 0; }
+#backupPanel summary { cursor: pointer; }
+#recoverySteps summary {
+  color: var(--accent);
+  font-weight: 550;
+  font-size: .8125rem;
+}
+#recoverySteps ol { margin: 6px 0; padding-left: 1.5em; color: var(--muted); }
+#recoverySteps li + li { margin-top: 6px; }
+#exportNote, #backupFresh section p { margin-bottom: 12px; }
+#recoverySteps { margin-top: 14px; }
+#restorePreview h2 { color: var(--success); }
+#restorePort { width: 6em; flex: none; }
+.backupButtons { flex-wrap: wrap; justify-content: end; margin-top: 16px; }
+:is(summary, select):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 640px) {
+  #backupPanel section { padding-top: 12px; }
+  #schedule :is(input, select) { height: 42px; font-size: 1rem; }
+  #schedule label { flex-basis: 44%; }
+  #schedule button { flex-basis: 100%; }
+  #schedule:has(#weekdayField:not([hidden])) > :first-child { flex-basis: 100%; }
+  #restorePort { width: 5em; }
+  #backupOpen { padding: 12px; gap: 10px; }
+  .backupIntro { gap: 10px; }
+  .backupIntro button { flex: 1 1 auto; }
+}
+@media (max-width: 490px) {
+  #backupHistory li { grid-template-columns: minmax(0, 1fr) max-content; gap: 0 8px; }
+  #backupHistory li > div { grid-column: span 2; }
+  #backupHistory .link { margin-block: -4px; }
+  #backupHistory li > span { margin-top: 2px; }
+  #backupPanel section > button:not(.link) { width: 100%; }
+}
+@media (max-width: 365px) {
+  #schedule label { flex-basis: 100%; }
+  .backupButtons button { flex: auto; }
+  #scheduleState { width: 100%; }
+}

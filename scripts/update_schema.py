@@ -1,16 +1,24 @@
-"""Host-side PostgreSQL 16 transition for the reviewed flag-date revision only.
+"""Host-side PostgreSQL 16 transitions for flag dates and the archive index.
 
 The supervisor stops writers first. No command, SQL or database identifier is
-read from the downloaded release. A downgrade only removes the three new
-columns. Keep their sparse values until the supervisor commits the switch.
+read from the downloaded release. Keep sparse flag values through a switch.
+The disposable synchronization index can be rebuilt from the archived mail.
 """
 from functools import wraps
+import hashlib
+from pathlib import Path
 import re
 import subprocess
 
 
 OLD = "a6c881f20ed3"
 NEW = "f4e3b2ca1100"
+SYNC = "f6b81d430014"
+_SQL_DIR = Path(__file__).resolve().parents[1] / "alembic"
+_SYNC_DIGEST = {
+    "sync_up.sql": "040e4e65f689d7d8e22aad09d082d08288e8f30bddd1ece5eab05f7ac589195f",
+    "sync_down.sql": "1542482f959d84d85ddad6066dda1c57e27a5fbb1282b179ad1ac67e6293907f",
+}
 _LIVE = "mailagent"
 _USER = "mailuser"
 _KEYS = {"emails": ("id",), "live_mail_marks": ("account", "folder", "epoch", "uid")}
@@ -40,7 +48,7 @@ def _container(db):
 def _validate(db, txid, before=OLD, after=NEW):
     _container(db)
     if not (isinstance(txid, str) and re.fullmatch("[0-9a-f]{32}", txid)
-            and (before, after) in ((OLD, NEW), (NEW, OLD))):
+            and (before, after) in ((OLD, NEW), (NEW, OLD), (NEW, SYNC), (SYNC, NEW))):
         raise SchemaError("Недопустимый переход между версиями базы.")
 
 
@@ -65,12 +73,58 @@ def _check_table(table, keys):
         AND (attname::text, format_type(atttypid, atttypmod)) IN ({expected}))
         INTO present, correct FROM pg_attribute
         WHERE attrelid='public.{table}'::regclass AND NOT attisdropped AND attname IN ({columns});
-    IF present <> correct OR present <> (CASE WHEN rev='{NEW}' THEN 3 ELSE 0 END)
+    IF present <> correct OR present <> (CASE WHEN rev IN ('{NEW}','{SYNC}') THEN 3 ELSE 0 END)
         OR EXISTS (SELECT FROM pg_depend d JOIN pg_attribute a
                    ON d.refobjid=a.attrelid AND d.refobjsubid=a.attnum
                    WHERE d.refclassid='pg_class'::regclass AND a.attrelid='public.{table}'::regclass
                    AND NOT a.attisdropped AND a.attname IN ({columns}))
     THEN RAISE EXCEPTION 'Unexpected flag schema or dependencies'; END IF;
+    """
+
+
+def _check_sync():
+    # Never remove an unrelated table with one of the expected names.
+    tables = {
+        "state": ("slot:int4 instance:varchar version:int8 floor:int8 rules:int8 pruned_at:int8", "slot"),
+        "dirty": ("email_id:int4 structural:bool", "email_id"),
+        "log": ("email_id:int4 since:int8 until_rev:int8 structure_rev:int8 recorded_at:int8 payload:text",
+                "since,email_id"),
+    }
+    checks = []
+    for name, (shape, keys) in tables.items():
+        table = f"public.archive_sync_{name}"
+        checks.append(f"""
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid='{table}'::regclass
+            AND relkind='r' AND relpersistence='p' AND NOT relhassubclass AND NOT relrowsecurity)
+            OR (SELECT string_agg(a.attname || ':' || t.typname, ' ' ORDER BY a.attnum)
+                FROM pg_attribute a JOIN pg_type t ON a.atttypid=t.oid
+                WHERE a.attrelid='{table}'::regclass AND a.attnum>0 AND NOT a.attisdropped)
+                IS DISTINCT FROM '{shape}'
+            OR (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                FROM pg_constraint p CROSS JOIN LATERAL unnest(p.conkey) WITH ORDINALITY k(num,ord)
+                JOIN pg_attribute a ON a.attrelid=p.conrelid AND a.attnum=k.num
+                WHERE p.conrelid='{table}'::regclass AND p.contype='p') IS DISTINCT FROM '{keys}'
+        THEN RAISE EXCEPTION 'Unexpected synchronization table'; END IF;
+        """)
+    return f"""
+    IF rev='{SYNC}' THEN
+        {''.join(checks)}
+        IF (SELECT count(*) FROM public.archive_sync_state WHERE slot=1)<>1
+            OR (SELECT count(*) FROM pg_index WHERE indrelid='public.archive_sync_log'::regclass
+                AND indexrelid IN ('public.archive_sync_open'::regclass,'public.archive_sync_expiry'::regclass)
+                AND indisvalid AND indisready)<>2
+            OR (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+                WHERE t.tgfoid='public.archive_sync_mark()'::regprocedure
+                AND c.relnamespace='public'::regnamespace AND t.tgenabled='O' AND NOT t.tgisinternal
+                AND ((t.tgname='archive_sync_structure' AND c.relname IN ('emails','email_mailboxes',
+                       'archived_folder_memberships','email_reader_headers','folder_thread_settings','compose_drafts'))
+                    OR (t.tgname='archive_sync_moved' AND c.relname IN ('email_mailboxes','archived_folder_memberships'))
+                    OR (t.tgname='archive_sync_mark' AND c.relname IN ('emails','email_mailboxes','archived_folder_memberships'))))<>11
+        THEN RAISE EXCEPTION 'Incomplete synchronization index'; END IF;
+    ELSIF to_regprocedure('public.archive_sync_mark()') IS NOT NULL OR EXISTS (
+        SELECT FROM pg_class WHERE relnamespace='public'::regnamespace AND relname IN
+            ('archive_sync_state','archive_sync_dirty','archive_sync_log','archive_sync_open','archive_sync_expiry'))
+    THEN RAISE EXCEPTION 'Unexpected synchronization objects'; END IF;
     """
 
 
@@ -84,8 +138,9 @@ BEGIN
         AND (relkind <> 'r' OR relpersistence <> 'p' OR relhassubclass OR relrowsecurity)
     ) THEN RAISE EXCEPTION 'Unsupported database'; END IF;
     SELECT version_num INTO STRICT rev FROM public.alembic_version;
-    IF rev IS NULL OR rev NOT IN ('{OLD}','{NEW}') THEN RAISE EXCEPTION 'Unsupported revision'; END IF;
+    IF rev IS NULL OR rev NOT IN ('{OLD}','{NEW}','{SYNC}') THEN RAISE EXCEPTION 'Unsupported revision'; END IF;
     {''.join(_check_table(t, k) for t, k in _KEYS.items())}
+    {_check_sync()}
 END $check$;
 """
 _START = """
@@ -99,7 +154,7 @@ _END = "SELECT version_num FROM public.alembic_version; COMMIT;"
 
 def _revision(docker, db, database):
     value = _sql(docker, db, database, _START + "ACCESS SHARE MODE;" + _CHECK + _END)
-    if value not in (OLD.encode(), NEW.encode()):
+    if value not in (OLD.encode(), NEW.encode(), SYNC.encode()):
         raise SchemaError("Версия или структура базы не поддерживается.")
     return value.decode("ascii")
 
@@ -176,20 +231,33 @@ def _restore_flags(txid):
     return restore
 
 
+def _sync_sql(target):
+    name = "sync_up.sql" if target == SYNC else "sync_down.sql"
+    path = _SQL_DIR / name
+    if _SQL_DIR.is_symlink() or path.is_symlink() or not path.is_file():
+        raise SchemaError("Нет проверенного комплекта миграции синхронизации.")
+    content = path.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(content).hexdigest() != _SYNC_DIGEST[name]:
+        raise SchemaError("Файл миграции синхронизации не прошёл проверку.")
+    return "\n".join("EXECUTE $ce_sync$" + stmt.strip() + "$ce_sync$;"
+                     for stmt in content.decode("ascii").split("-- statement"))
+
+
 def _transition(docker, db, database, before, after, txid, recover):
     source, target = (after, before) if recover else (before, after)
     # During recovery the original transaction may never have committed.
     # Decide under the same lock as the DDL, even after a process restart.
     already = f"IF rev='{target}' THEN RETURN; END IF;" if recover else ""
     restore = ""
-    if recover and target == NEW:
+    if recover and target == NEW and source == OLD:
         # Alembic may already have recreated empty columns after a manual
         # restart between downgrade and image switch. Recover the snapshot
         # in that case too. Without either table the downgrade never ran.
         absent = " AND ".join(f"to_regclass('{_shadow(t, txid)}') IS NULL" for t in _KEYS)
         already = f"IF rev='{NEW}' AND {absent} THEN RETURN; END IF;"
         restore = _restore_flags(txid)
-    changes = "".join(_change(t, target, txid, recover) for t in _KEYS)
+    changes = (_sync_sql(target) if SYNC in (source, target)
+               else "".join(_change(t, target, txid, recover) for t in _KEYS))
     sql = _START + "ACCESS EXCLUSIVE MODE;" + _CHECK + f"""
     DO $move$
     DECLARE rev text;

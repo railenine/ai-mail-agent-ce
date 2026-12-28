@@ -315,6 +315,20 @@ async function exercise(page,port,width) {
   await until('Downgrade failed safely',()=>visible('#updatesJob[data-phase=recovered]'));
   assert(!await visible('#updatesResult'));
   assert.equal(posts.filter(p=>p.action==='rollback').length,2);
+  Object.assign(state,{current:'0.14.0',rollback:'0.13.0',job:null,
+    rollback_migration:{direction:'downgrade',from_revision:'f6b81d430014',to_revision:'f4e3b2ca1100'}});
+  await resume();
+  await until('Sync index rollback',async()=>await visible('#updatesRollback:enabled') &&
+    (await text('#updatesRollback')).includes('0.13.0'));
+  await click('#updatesRollback');
+  assert(await visible('#updatesConfirm:disabled'));
+  assert.match(await text('#updatesExplanation'),/Индекс синхронизации будет удалён/);
+  assert.match(await text('#updatesConsentLabel'),/удалением индекса синхронизации/);
+  await shot('migration-sync-rollback');
+  await click('#updatesMigration');
+  assert(await visible('#updatesConfirm:enabled'));
+  await click('#updatesCancel');
+  assert.equal(posts.filter(p=>p.action==='rollback').length,2);
   await click('#mailSettingsClose');
   assert(await visible('[data-thread="archive-701"]'));
   assert.deepEqual(unexpected,[]);

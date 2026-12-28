@@ -16,6 +16,15 @@ from src.db.compose import ComposeDraft
 from src.db.models import FollowUp
 
 
+def legacy_flag_version(key: str, status: FollowUp | None) -> str:
+    """Keep the original task token for untouched rows, including unmarked mail."""
+    return hashlib.sha256(f"legacy-flag:{key}:{status}".encode()).hexdigest()[:32]
+
+
+def task_version(row, key: str | None = None) -> str:
+    return row.flag_version or legacy_flag_version(key or f"archive-{row.id}", row.follow_up)
+
+
 def flag_values(previous: FollowUp | None, status: FollowUp | None):
     """Only real transitions advance the clock and invalidate outstanding proposals."""
     if previous == status:
@@ -23,7 +32,7 @@ def flag_values(previous: FollowUp | None, status: FollowUp | None):
     now = datetime.now(UTC)
     if status is None:
         # A later import of a previously marked copy must respect this removal.
-        return dict(follow_up=None, flagged_at=None, changed_at=now, flag_version=None)
+        return dict(follow_up=None, flagged_at=None, changed_at=now, flag_version=uuid4().hex)
     values = dict(follow_up=status, changed_at=now, flag_version=uuid4().hex)
     if previous is None:
         values["flagged_at"] = now
@@ -51,7 +60,8 @@ async def promote_flag(db, email_id: int, pending: LiveMailMark):
         older &= Email.follow_up.is_distinct_from(pending.follow_up)
     await db.execute(update(Email).where(Email.id == email_id, older).values(
         follow_up=pending.follow_up, flagged_at=pending.flagged_at,
-        changed_at=pending.changed_at, flag_version=pending.flag_version,
+        # A pre-upgrade UID may have no token. Never restore a legacy version.
+        changed_at=pending.changed_at, flag_version=pending.flag_version or uuid4().hex,
     ).execution_options(synchronize_session=False))
 
 

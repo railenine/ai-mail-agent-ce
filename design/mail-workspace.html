@@ -341,7 +341,7 @@
 <link rel="stylesheet" href="/static/mail-reading.css?v=a6-layout-1">
 <link rel="stylesheet" href="/static/mail-theme.css?v=ce-050">
 <link rel="stylesheet" href="/static/mail-assistant.css?v=ce-060">
-<link rel="stylesheet" href="/static/mail-settings.css?v=ce-060">
+<link rel="stylesheet" href="/static/mail-settings.css?v=ce-0130">
 <link rel="stylesheet" href="/static/mail-updates.css?v=ce-0110">
 <link rel="stylesheet" href="/static/mail-redesign.css?v=ce-070">
 <link rel="stylesheet" href="/static/mail-library.css?v=ce-080">
@@ -542,6 +542,7 @@
       <button type="button" role="tab" data-settings-nav="hermes"><span data-icon="spark"></span>Hermes</button>
       <button type="button" role="tab" data-settings-nav="shortcuts"><span data-icon="keyboard"></span>Горячие клавиши</button>
       <button type="button" role="tab" data-settings-nav="sync"><span data-icon="refresh"></span>Синхронизация</button>
+      <button type="button" role="tab" data-settings-nav="devices"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="4" width="16" height="12" rx="2"/><path d="M7 20h6m-3-4v4"/><rect x="15" y="10" width="7" height="11" rx="1.5" fill="var(--panel)"/></svg>Устройства</button>
       <button type="button" role="tab" data-settings-nav="updates"><span data-icon="info"></span>О приложении и обновления</button>
     </div>
     <section role="tabpanel" data-settings-section="appearance" hidden>
@@ -669,6 +670,13 @@
       <h3 id="syncSettingsTitle">Синхронизация</h3>
       <!-- setup-sync -->
       <div id="settingsSync"></div>
+    </section>
+    <section role="tabpanel" data-settings-section="devices" hidden>
+      <h3>Устройства</h3>
+      <p class="settings-help">Здесь показаны входы в Community. На одном устройстве может быть несколько сеансов. Завершение сеанса потребует повторного входа. Скачанная почта останется на устройстве.</p>
+      <div id="deviceList"></div>
+      <p class="settings-status" role="status" id="deviceNotice"></p>
+      <button type="button" class="button" id="deviceRefresh">Обновить список</button>
     </section>
     <section role="tabpanel" data-settings-section="updates" hidden>
       <h3>О приложении и обновления</h3>
@@ -1109,6 +1117,7 @@
 <script src="/static/mail-planner.js?v=ce-050"></script>
 <script src="/static/mail-flag-tasks.js?v=ce-050"></script>
 <script src="/static/mail-flag-bridge.js?v=ce-050"></script>
+<script src="/static/mail-devices.js?v=ce-0130"></script>
 <script src="/static/mail-settings-navigation.js?v=a2-settings-1"></script>
 <script src="/static/mail-signature.js?v=a2-settings-1"></script>
 <script src="/static/mail-delivery.js?v=ce-050"></script>
@@ -1136,7 +1145,7 @@
 <script src="/static/mail-settings.js?v=a6-1"></script>
 <script src="/static/mail-settings-compose.js?v=ce-050"></script>
 <script src="/static/mail-settings-server.js?v=ce-060"></script>
-<script src="/static/mail-updates.js?v=ce-0110"></script>
+<script src="/static/mail-updates.js?v=ce-0140"></script>
 <script src="/static/mail-panel-alignment.js?v=ce-050"></script>
 </body>
 </html>

@@ -292,6 +292,7 @@ async def test_background_loop_survives_unreadable_preferences_and_can_stop(pane
 @pytest.mark.parametrize("action,current,target,direction", [
     ("install", "0.10.0", "0.11.0", "upgrade"),
     ("rollback", "0.11.0-rc.1", "0.10.0", "downgrade"),
+    ("rollback", "0.14.0", "0.13.0", "downgrade"),
 ])
 async def test_schema_consent_is_bound_to_runtime_and_target(panel, monkeypatch, catalog,
                                                            action, current, target, direction):
@@ -307,12 +308,18 @@ async def test_schema_consent_is_bound_to_runtime_and_target(panel, monkeypatch,
     worker(**values)
     view = (await http.get("updates")).json()
     before, after = ("a6c881f20ed3", "f4e3b2ca1100") if direction == "upgrade" else ("f4e3b2ca1100", "a6c881f20ed3")
+    if current == "0.14.0":
+        before, after = "f6b81d430014", "f4e3b2ca1100"
     assert view[action + "_migration"] == dict(from_revision=before, to_revision=after, direction=direction)
     assert view["migration_supported"] is False
     assert (await http.post(endpoint, json=consent)).status_code == 409
     worker(**values, migration_supported="true")
     assert (await http.post(endpoint, json=consent)).status_code == 409
     worker(**values, migration_supported=True)
+    if current == "0.14.0":
+        assert (await http.get("updates")).json()["migration_supported"] is False
+        assert (await http.post(endpoint, json=consent)).status_code == 409
+        worker(**values, migration_supported=True, sync_migration_supported=True)
     assert (await http.get("updates")).json()["migration_supported"] is True
     for bad in (plain, dict(plain, migration=False), dict(consent, version="0.11.1")):
         assert (await http.post(endpoint, json=bad)).status_code == 409

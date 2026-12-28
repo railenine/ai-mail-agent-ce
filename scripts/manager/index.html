@@ -62,6 +62,10 @@
         </button>
       </div>
       <div class="content">
+        <button id="backupBack" class="link" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+          <span>Почтовый сервер</span>
+        </button>
         <div>
           <h1 id="heading" tabindex="-1">Почтовый сервер</h1>
           <p id="message" aria-live="polite"></p>
@@ -72,6 +76,123 @@
           <progress aria-label="Выполнение операции"></progress>
           <p id="waiting"></p>
         </div>
+        <button id="backupOpen" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M4.6 7A9 9 0 1 1 3 14M4 3v5h5m3-1v5l3 2"/>
+          </svg>
+          <span><strong>Резервные копии</strong><small id="backupSummary"></small></span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <div id="backupPanel" hidden>
+          <p id="backupResult" role="status"></p>
+          <div id="backupInstalled" hidden>
+            <div class="backupRow backupIntro">
+              <span>Копия содержит письма, вложения и настройки с паролями. Файлы не зашифрованы.</span>
+              <button data-backup="backup_now" class="primary" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 9V4h14v5M3 9h18v11H3zM10 14h4"/></svg>
+                Создать копию
+              </button>
+            </div>
+            <small id="backupStopped" hidden>Чтобы создать копию, запустите сервер.</small>
+            <section aria-labelledby="storageTitle">
+              <div class="backupRow">
+                <h2 id="storageTitle">Где хранить копии</h2>
+                <button data-backup="backup_pick" hidden>Выбрать папку</button>
+              </div>
+              <div class="backupPath">
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"/>
+                </svg>
+                <bdi id="backupLocation"></bdi>
+              </div>
+              <small id="backupDestinationNote"></small>
+              <button data-backup="backup_default" class="link" hidden>Вернуть папку по умолчанию</button>
+            </section>
+            <section aria-labelledby="scheduleTitle">
+              <div class="backupRow">
+                <h2 id="scheduleTitle">Расписание</h2>
+                <span id="scheduleState" role="status"></span>
+              </div>
+              <form id="schedule" autocomplete="off">
+                <label>Частота
+                  <select id="frequency">
+                    <option value="off">Выключено</option>
+                    <option value="daily">Каждый день</option>
+                    <option value="weekly">Раз в неделю</option>
+                  </select>
+                </label>
+                <label id="weekdayField" hidden>День недели
+                  <select id="weekday">
+                    <option value="0">Понедельник</option>
+                    <option value="1">Вторник</option>
+                    <option value="2">Среда</option>
+                    <option value="3">Четверг</option>
+                    <option value="4">Пятница</option>
+                    <option value="5">Суббота</option>
+                    <option value="6">Воскресенье</option>
+                  </select>
+                </label>
+                <label id="timeField" hidden>Время
+                  <input id="scheduleTime" type="time" required value="03:00">
+                </label>
+                <button data-backup="backup_schedule" type="submit" hidden>Сохранить</button>
+              </form>
+              <small id="scheduleHelp">Время местное. Нужны включённый компьютер, Docker и работающий сервер. Вкладку можно закрыть. После перезагрузки компьютера откройте менеджер снова. Вместо нескольких пропущенных копий создастся одна.</small>
+              <small id="lastBackup" role="status"></small>
+            </section>
+            <section aria-labelledby="historyTitle">
+              <div class="backupRow">
+                <h2 id="historyTitle">Копии в этой папке</h2>
+                <button data-backup="backup_refresh" class="icon" title="Обновить список копий" aria-label="Обновить список копий" hidden>
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M4.6 9a8 8 0 0 1 15.3 1M4.1 14a8 8 0 0 0 15.3 1"/></svg>
+                </button>
+              </div>
+              <ul id="backupHistory" aria-label="Сохранённые копии"></ul>
+              <p id="emptyHistory">В этой папке пока нет резервных копий.</p>
+              <button id="moreCopies" class="link" hidden>Показать ещё</button>
+            </section>
+            <section aria-labelledby="exportTitle">
+              <h2 id="exportTitle">Перенос и восстановление</h2>
+              <p id="exportNote"></p>
+              <button data-backup="backup_export" hidden>Сохранить ключ проверки</button>
+              <details id="recoverySteps">
+                <summary>Как восстановить почту</summary>
+                <ol>
+                  <li>Проверьте нужную копию. Сохраните её папку целиком и отдельно файл ключа проверки.</li>
+                  <li>На нужном компьютере откройте Community.pyw из чистой папки того же выпуска. Выберите «Восстановить из копии».</li>
+                  <li>Укажите папку одной копии, файл ключа и свободный порт. Перед запуском нового сервера остановите старый.</li>
+                </ol>
+              </details>
+            </section>
+          </div>
+          <div id="backupFresh" hidden>
+            <section id="restoreSource" aria-labelledby="sourceTitle">
+              <h2 id="sourceTitle">Источник данных</h2>
+              <p>Выберите папку одной резервной копии, затем сохранённый отдельно файл ключа проверки. Используйте только свою копию и ключ из доверенного источника.</p>
+              <button data-backup="restore_pick" hidden>Выбрать копию и ключ</button>
+              <small id="pickerMissing" hidden>Для выбора файлов установите Python с поддержкой Tk и перезапустите менеджер.</small>
+            </section>
+            <section id="restorePreview" hidden>
+              <h2>Копия проверена</h2>
+              <p id="restoreInfo"></p>
+              <form id="restore" autocomplete="off">
+                <label for="restorePort">Порт нового сервера</label>
+                <div class="address">
+                  <input id="restorePort" inputmode="numeric" pattern="[0-9]{4,5}" maxlength="5" required value="8000" aria-describedby="restoreRange restoreInvalid">
+                  <output for="restorePort"></output>
+                </div>
+                <small id="restoreRange">Выберите свободный порт от 1024 до 65535.</small>
+                <small id="restoreInvalid" role="alert"></small>
+                <p>Новый сервер останется выключенным. Незавершённые отправки вернутся в черновики или потребуют проверки.</p>
+                <div class="backupButtons">
+                  <button type="button" data-backup="restore_cancel" hidden>Отмена</button>
+                  <button type="submit" data-backup="restore_confirm" class="primary" hidden>Восстановить</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+        <p id="restoredNote" role="status" hidden>Сервер восстановлен и остановлен. Перед запуском выключите прежний сервер. После входа проверьте черновики и состояние незавершённых отправок.</p>
         <section id="requirements" hidden>
           <h2>Что понадобится</h2>
           <p>Запустите Docker с Linux-контейнерами и Compose. При первой установке потребуется интернет для загрузки компонентов.</p>
@@ -121,6 +242,7 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.4 8.4 0 1 1 .8 6"/></svg>Перезапустить
         </button>
         <button data-action="start" class="primary" hidden>Запустить сервер</button>
+        <button data-action="start_restored" class="primary" hidden>Запустить восстановленный сервер</button>
         <button type="submit" form="install" data-action="install" class="primary" hidden>Установить сервер</button>
         <a id="open" class="primary" target="_blank" rel="noopener noreferrer" hidden>
           <span>Открыть почту</span>

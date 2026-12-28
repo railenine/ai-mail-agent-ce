@@ -1,6 +1,7 @@
 .git
 .community-updater
 **/.community-updater
+**/Community-backups-*
 .agy
 .opencode
 opencode.jsonc

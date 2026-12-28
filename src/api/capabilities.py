@@ -17,6 +17,8 @@ FEATURES = (
     "hermes.documents.jobs.v1", "hermes.research.consent.v1", "updates",
     "tasks.flag_dates.v1", "imap.sync.check.v1", "hermes.tasks.jobs.v1",
     "hermes.documents.preview.v2", "hermes.sources.v1",
+    "tasks.archive_follow_up.cas.v1", "sessions.devices.v1",
+    "archive.sync.cursor.v1", "archive.sync.threads.v1",
 )
 
 

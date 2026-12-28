@@ -27,6 +27,7 @@ from src.mail.reader_headers import UNKNOWN_HEADERS, read_archived_headers
 # The live reader is also available for archives exceeding the in-process budget.
 MAX_LOCATIONS = 50_000
 MAX_HEADER_BYTES = 32 * 1024 * 1024
+LARGE_INDEX_LIMITS = (120_000, 128 * 1024 * 1024)
 
 
 def account(db, storage, client=None):
@@ -185,7 +186,8 @@ class ArchiveIndex:
         sent = self.sent_dates.get(email_id)
         identity = (email_id, row.subject, row.sender, row.received_at.isoformat(), sent.isoformat() if sent else None,
                     row.raw_archive_path, header.message_id, header.identifiers, aliases, row.follow_up,
-                    getattr(row, "is_favorite", False), getattr(row, "is_important", False))
+                    getattr(row, "is_favorite", False), getattr(row, "is_important", False),
+                    getattr(row, "flag_version", None))
         return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).digest()
 
     def _version(self, ids, partial, fingerprints):
@@ -351,15 +353,20 @@ async def message_read_locations(db, email_ids, *, folder=None):
 
 async def load_index(db, folders, coverage, reported, storage, salt, *, prior=None):
     locations = archive_read_locations()
+    # Keep existing servers within the original memory budget. The larger
+    # profile must be selected by the operator before starting this process.
+    max_rows, header_bytes = (LARGE_INDEX_LIMITS if settings.mail_archive_index_profile == "large"
+                              else (MAX_LOCATIONS, MAX_HEADER_BYTES))
     # Keep is_read and read_sync_pending last for ArchiveIndex._reuse_groups.
     query = select(
         Email.id, Email.subject, Email.sender, Email.received_at, Email.message_id, Email.imap_identifiers,
-        Email.raw_archive_path, Email.archive_trashed_at, Email.follow_up, Email.is_favorite, Email.is_important,
+        Email.raw_archive_path, Email.archive_trashed_at, Email.follow_up, Email.flag_version,
+        Email.is_favorite, Email.is_important,
         locations.c.folder, locations.c.uid, locations.c.uid_validity,
         func.coalesce(locations.c.is_read, Email.is_read).label("is_read"), locations.c.read_sync_pending,
     ).select_from(Email).outerjoin(locations, locations.c.email_id == Email.id).where(
         or_(locations.c.email_id.is_not(None), Email.raw_archive_path.is_not(None)),
-    ).order_by(Email.id, locations.c.folder, locations.c.uid.desc()).limit(MAX_LOCATIONS + 1)
+    ).order_by(Email.id, locations.c.folder, locations.c.uid.desc()).limit(max_rows + 1)
     rows = []
     byte_count = 0
     actual = {}
@@ -372,10 +379,10 @@ async def load_index(db, folders, coverage, reported, storage, salt, *, prior=No
                 return None
             # Include a fixed allowance for Python rows, links and index entries.
             byte_count += 512 + sum(4 * len(value or "") for value in (
-                row.subject, row.sender, row.message_id, row.folder, row.raw_archive_path, *identifiers,
+                row.subject, row.sender, row.message_id, row.folder, row.raw_archive_path, row.flag_version, *identifiers,
             ))
             scanned += 1
-            if scanned > MAX_LOCATIONS or byte_count > MAX_HEADER_BYTES:
+            if scanned > max_rows or byte_count > header_bytes:
                 return None
             if row.uid is not None and coverage is not None:
                 marker = coverage.get(row.folder)

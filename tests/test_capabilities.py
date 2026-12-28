@@ -28,6 +28,10 @@ FEATURES = {
     "hermes.tasks.jobs.v1": ["POST /flag-tasks/assistant/jobs", "POST /flag-tasks/assistant/complete"],
     "hermes.documents.preview.v2": ["POST /mail-chat/documents/preview", "POST /mail-chat/jobs"],
     "hermes.sources.v1": ["GET /mail-chat/jobs/{job_id}"],
+    "sessions.devices.v1": ["GET /devices", "DELETE /devices/{device_id}"],
+    "archive.sync.cursor.v1": ["POST /archive/sync"],
+    "archive.sync.threads.v1": ["POST /archive/sync/threads"],
+    "tasks.archive_follow_up.cas.v1": ["PATCH /api/emails/{email_id}/follow-up/conditional"],
 }
 
 
@@ -80,7 +84,7 @@ async def test_only_public_fields_and_protocols_are_returned(panel, configured, 
     for feature in features:
         for operation in FEATURES[feature]:
             method, path = operation.split()
-            assert (method, "/api/workspace" + path) in routes, feature
+            assert (method, path if path.startswith("/api/") else "/api/workspace" + path) in routes, feature
     assert data == {
         "api_version": 1, "server_version": __version__, "outgoing_configured": True,
         "imap_enabled": False, "hermes_configured": False,

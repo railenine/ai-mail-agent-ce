@@ -222,16 +222,20 @@
     ui('Confirm').disabled = !!plan;
     if (plan) {
       const down = plan.direction==='downgrade';
+      const dropSync = down && plan.from_revision==='f6b81d430014';
       ui('Confirmation').dataset.direction = plan.direction;
       ui('Plan').querySelector('details').open = false;
       ui('Revisions').textContent = plan.from_revision+' → '+plan.to_revision;
-      ui('Explanation').textContent = down ?
+      ui('Explanation').textContent = dropSync ?
+        'Письма, даты и статусы задач сохранятся. Индекс синхронизации будет удалён. После возврата на новую версию aima заново сверит архив.' :
+        down ?
         'Письма и статусы задач сохранятся. Даты установки флагов и смены статусов, а также версии флагов останутся только в резервной копии.' :
         'Для новых функций потребуется обновить структуру базы данных. Письма и статусы задач сохранятся.';
       ui('PlanAction').textContent = down ? 'Вернёт предыдущую схему базы и проверит запуск приложения.' :
         'Обновит рабочую базу и проверит запуск приложения.';
       ui('Downtime').textContent = 'Сохраните изменения. На время копирования и перехода панель отключится. При сбое сервер попробует вернуть рабочую версию.';
-      ui('ConsentLabel').textContent = down ? 'Подтверждаю откат базы с удалением дат и версий флагов' :
+      ui('ConsentLabel').textContent = dropSync ? 'Подтверждаю откат базы с удалением индекса синхронизации' :
+        down ? 'Подтверждаю откат базы с удалением дат и версий флагов' :
         'Подтверждаю обновление базы данных';
     } else {
       delete ui('Confirmation').dataset.direction;

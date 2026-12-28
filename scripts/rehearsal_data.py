@@ -24,7 +24,8 @@ PRE_IMPORTANCE = "a6c14239e8bd"
 IMPORTANCE = "b560a3cd12ff"
 PLANNER = "e813ac50fd67"
 HISTORY = "a6c881f20ed3"
-CURRENT = "f4e3b2ca1100"
+FLAGS = "f4e3b2ca1100"
+CURRENT = "f6b81d430014"
 FLAG_FIELDS = ("flagged_at", "changed_at", "flag_version")
 DRAFT_FIELDS = ("wait_email", "wait_date", "wait_timezone", "scheduled_at", "timezone", "delivery_identity")
 
@@ -78,7 +79,9 @@ async def seed(db, baseline):
 
 async def check_schema(db, revision):
     important = revision != PRE_IMPORTANCE
-    planned = revision in (PLANNER, HISTORY, CURRENT)
+    planned = revision in (PLANNER, HISTORY, FLAGS, CURRENT)
+    for name in ("archive_sync_state", "archive_sync_dirty", "archive_sync_log"):
+        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision == CURRENT)
     for table in ("emails", "live_mail_marks"):
         present = await db.scalar(text(
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' "
@@ -88,7 +91,7 @@ async def check_schema(db, revision):
             "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' "
             f"AND table_name='{table}' AND column_name IN ('flagged_at','changed_at','flag_version')"))).all())
         assert columns == ({"flagged_at": "timestamp with time zone", "changed_at": "timestamp with time zone",
-                           "flag_version": "character varying"} if revision == CURRENT else {}), table
+                           "flag_version": "character varying"} if revision in (FLAGS, CURRENT) else {}), table
     assert await db.scalar(text("SELECT to_regclass('public.ix_emails_important') IS NOT NULL")) == important
     for name in ("mail_plans", "reply_waits", "compose_libraries", "ix_mail_plans_email_id",
                  "ix_reply_waits_owner", "ix_reply_waits_email_id", "ix_compose_queue"):
@@ -98,7 +101,7 @@ async def check_schema(db, revision):
         "WHERE table_schema='public' AND table_name='compose_drafts'")))
     assert fields.intersection(DRAFT_FIELDS) == (set(DRAFT_FIELDS) if planned else set())
     for name in ("chat_exchanges", "ix_chat_exchanges_owner_email_id"):
-        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision in (HISTORY, CURRENT)), name
+        assert await db.scalar(text(f"SELECT to_regclass('public.{name}') IS NOT NULL")) == (revision in (HISTORY, FLAGS, CURRENT)), name
 
 
 async def exercise_flags(db):
@@ -212,7 +215,7 @@ async def exercise_catalog(db):
 
 async def probe(action, baseline):
     assert action in ("seed", "upgraded", "rolled-back", "restored")
-    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, HISTORY, CURRENT)
+    assert baseline in (PRE_IMPORTANCE, IMPORTANCE, PLANNER, HISTORY, FLAGS, CURRENT)
     assert settings.database_use_postgres and settings.postgres_host == "db"
     assert settings.postgres_db == "fixture" and not settings.imap_enabled
     assert settings.mail_storage_path in ("./mail-storage", "/app/mail-storage")
@@ -241,21 +244,21 @@ async def probe(action, baseline):
             await check_schema(db, revision)
             if action == "seed":
                 await seed(db, baseline)
-                if baseline in (PLANNER, HISTORY, CURRENT):
+                if baseline in (PLANNER, HISTORY, FLAGS, CURRENT):
                     await exercise_planner(db)
-                if baseline in (HISTORY, CURRENT):
+                if baseline in (HISTORY, FLAGS, CURRENT):
                     await exercise_history(db)
             counts = dict(threads=24, emails=COUNT, archived_folder_memberships=144, live_mail_marks=1,
                           compose_drafts=1, compose_draft_files=1, compose_signatures=1)
             # Compare every original field, excluding only columns added during this upgrade.
             added = {}
-            if baseline in (HISTORY, CURRENT):
+            if baseline in (HISTORY, FLAGS, CURRENT):
                 counts["chat_exchanges"] = 2
-            if baseline in (PLANNER, HISTORY, CURRENT):
+            if baseline in (PLANNER, HISTORY, FLAGS, CURRENT):
                 counts.update(mail_plans=1, reply_waits=1, compose_libraries=1)
             elif revision != baseline:
                 added["compose_drafts"] = DRAFT_FIELDS
-            if revision != baseline:
+            if revision != baseline and baseline != FLAGS:
                 for table in ("emails", "live_mail_marks"):
                     added[table] = FLAG_FIELDS + (("is_important",) if baseline == PRE_IMPORTANCE else ())
             fingerprint = sha256()
@@ -279,7 +282,7 @@ async def probe(action, baseline):
                 assert await db.scalar(text("SELECT is_important FROM emails WHERE id=1"))
             if "compose_drafts" in added:
                 await exercise_planner(db)
-            if revision != baseline and baseline != HISTORY:
+            if revision != baseline and baseline not in (HISTORY, FLAGS):
                 await exercise_history(db)
             if action == "upgraded":
                 await exercise_flags(db)

@@ -3,7 +3,7 @@
 import asyncio
 import hmac
 import logging
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -13,6 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from src import __version__
+from src.api import panel_login
+from src.api.local_https import local_https
 from src.api.panel_login import COOKIE as PANEL_COOKIE
 from src.api.archive_assist import complete as hermes_complete
 from src.api.mail_chat_jobs import close_jobs
@@ -139,7 +141,8 @@ async def lifespan(app: FastAPI):
     try:
         if not app.state.wizard or app.state.wizard.owner:
             await start_mail_services()
-        yield
+        async with local_https(app, settings):
+            yield
     finally:
         try:
             # Let a claimed SMTP transaction finish before cancelling the worker.
@@ -201,6 +204,7 @@ async def root(request: Request):
         meta = f'<meta name="mail-draft-scope" content="{scope}">'
         meta += '<meta name="mail-personal" content="enabled"><meta name="mail-planner" content="enabled">'
         meta += '<meta name="mail-updates" content="enabled">'
+        meta += '<meta name="mail-devices" content="enabled">'
         meta += '<meta name="mail-delivery" content="enabled"><meta name="mail-saved-searches" content="enabled">'
         html = _workspace_html.replace("<!-- session-controls -->", logout)
         if getattr(request.app.state, "wizard", None):
@@ -245,8 +249,16 @@ async def workspace(request: Request):
 
 
 @app.get("/api/workspace/events")
-async def workspace_events():
-    return StreamingResponse(mail_events.stream(), media_type="text/event-stream",
+async def workspace_events(request: Request):
+    async def events():
+        cookie = getattr(request.state, "panel_cookie_authenticated", False)
+        async with aclosing(mail_events.stream()) as stream:
+            async for event in stream:
+                if cookie and not await panel_login.signed_in(request):
+                    break
+                yield event
+
+    return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 

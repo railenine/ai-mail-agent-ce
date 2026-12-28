@@ -259,7 +259,8 @@ async def test_pending_flag_rechecks_folder_epoch_and_uid_without_mutating_imap(
         record = await db.get(LiveMailMark, (account_key(), "INBOX", 9, 31))
         # Keep the removal until import, but exclude it from both the board and live marks.
         assert record.is_favorite is favorite and record.follow_up is None
-        assert record.flagged_at is record.flag_version is None and record.changed_at is not None
+        assert record.flagged_at is None and record.changed_at is not None
+        assert len(record.flag_version) == 32 and record.flag_version != updated["version"]
         marks = await message_marks.load_marks(db, live=True)
         assert bool(marks.pending) is favorite and not marks.tasks
 
