@@ -11,6 +11,7 @@ TASK = "b" * 32
 TRIAL = "ce_check_" + TASK
 OLD = schema.OLD
 NEW = schema.NEW
+SYNC = schema.SYNC
 
 
 class Fixture:
@@ -53,7 +54,7 @@ class Fixture:
             assert sql.count("DO $check$") == 2 and sql.rstrip().endswith("COMMIT;")
             if self.fault == "move":
                 raise subprocess.TimeoutExpired("private-command", 900)
-            return (NEW if f"SET version_num='{NEW}'" in sql else OLD).encode()
+            return next(r.encode() for r in (OLD, NEW, SYNC) if f"SET version_num='{r}'" in sql)
         if action == "df":
             assert cmd[2:] == ("-Pk", "/var/lib/postgresql/data")
             return b"header\nsda 99000000 1 " + self.free + b" 1% /var/lib/postgresql/data\n"
@@ -89,7 +90,7 @@ def test_invalid_transaction_cannot_send_sql(txid, tmp_path):
 
 def test_unreviewed_routes_and_non_container_rejected_before_io():
     docker = Fixture()
-    for source, target in ((OLD, OLD), (NEW, NEW), ("somewhere", NEW), (OLD, "latest")):
+    for source, target in ((OLD, OLD), (NEW, NEW), ("somewhere", NEW), (OLD, "latest"), (OLD, SYNC), (SYNC, OLD)):
         with pytest.raises(schema.SchemaError):
             schema.transition(docker, DB, source, target, TASK)
     with pytest.raises(schema.SchemaError):
@@ -129,7 +130,7 @@ def test_incomplete_dump_stops_before_creating_database(tmp_path):
     assert "createdb" not in docker.commands
 
 
-@pytest.mark.parametrize("source,target", [(OLD, NEW), (NEW, OLD)])
+@pytest.mark.parametrize("source,target", [(OLD, NEW), (NEW, OLD), (NEW, SYNC), (SYNC, NEW)])
 def test_round_trip_only_touches_temporary_database(tmp_path, source, target):
     docker = Fixture()
     (tmp_path / "database.dump").write_bytes(b"PGDMP" + bytes(16384))
@@ -139,6 +140,33 @@ def test_round_trip_only_touches_temporary_database(tmp_path, source, target):
     assert [database for database, _ in moves] == [TRIAL, TRIAL]
     assert f"SET version_num='{target}'" in moves[0][1]
     assert f"SET version_num='{source}'" in moves[1][1]
+
+
+@pytest.mark.parametrize("target,script", [(SYNC, "sync_up.sql"), (NEW, "sync_down.sql")])
+def test_sync_sql_uses_only_reviewed_host_files(tmp_path, monkeypatch, target, script):
+    source = SYNC if target == NEW else NEW
+    expected = schema._sync_sql(target)
+    if target == NEW:
+        assert expected.count("DROP TABLE public.archive_sync_") == expected.count("DROP TABLE") == 3
+    body = (schema._SQL_DIR / script).read_bytes().replace(b"\r\n", b"\n")
+    monkeypatch.setattr(schema, "_SQL_DIR", tmp_path)
+    with pytest.raises(schema.SchemaError):
+        schema._sync_sql(target)
+    (tmp_path / script).write_bytes(body.replace(b"\n", b"\r\n"))
+    assert schema._sync_sql(target) == expected
+    (tmp_path / script).write_bytes(body + b"\n-- modified")
+    docker = Fixture()
+    with pytest.raises(schema.SchemaError):
+        schema.transition(docker, DB, source, target, TASK)
+    assert not any("$move$" in sql for _, sql in docker.sql)
+
+
+def test_recovering_archive_index_never_restores_or_drops_flags():
+    docker = Fixture()
+    schema.transition(docker, DB, NEW, SYNC, TASK, recover=True)
+    sql = docker.sql[-1][1]
+    assert "DROP TABLE public.archive_sync_state" in sql
+    assert "ce_flags_" not in sql and "DROP COLUMN" not in sql
 
 
 @pytest.mark.parametrize("fault", ["createdb", "pg_restore", "move"])

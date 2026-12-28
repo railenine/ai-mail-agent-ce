@@ -14,7 +14,7 @@ from src.config import settings
 from src.db import Email, ReplyWait
 from src.mail import wait_reply
 from src.mail.compose_service import prepare_outgoing
-from src.mail.message_marks import change_flag
+from src.mail.message_marks import change_flag, task_version
 from src.mail.wait_reply import reconcile_waits
 from test_compose_api import panel  # noqa: F401
 from test_new_compose import new
@@ -150,11 +150,13 @@ async def test_only_selected_person_and_verified_reference_end_wait(panel, tmp_p
         await db.refresh(original)
         assert original.reply_id == msg.id and original.ended_at and original.email_id is None
         outgoing = await imported(db, tmp_path, "owner@example.test", {}, mid=mid)
+        previous = task_version(outgoing)
         await reconcile_waits(db)
         await db.refresh(original)
         await db.refresh(outgoing)
         assert original.email_id == outgoing.id and outgoing.follow_up == "todo"
         assert outgoing.flagged_at and outgoing.flagged_at == outgoing.changed_at and outgoing.flag_version
+        assert task_version(outgoing) != previous
         change_flag(outgoing, None)
         await db.commit()
         await reconcile_waits(db)

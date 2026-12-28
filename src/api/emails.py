@@ -5,15 +5,16 @@ from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from src.api.compose import require_owner_session
 from src.db import get_db
 from src.db.models import Email, FollowUp
 from src.mail.archive_workspace import workspace_archive
 from src.mail.events import mail_events
-from src.mail.message_marks import change_flag
+from src.mail.message_marks import change_flag, flag_values, task_version
 
 router = APIRouter()
 
@@ -145,6 +146,10 @@ class FollowUpUpdate(BaseModel):
     follow_up: FollowUp | None
 
 
+class ConditionalFollowUp(FollowUpUpdate, extra="forbid"):
+    expected_version: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class ImportantUpdate(BaseModel, extra="forbid", strict=True):
     is_important: bool
 
@@ -195,6 +200,38 @@ async def update_follow_up(email_id: ArchiveEmailId, update: FollowUpUpdate, db:
         workspace_archive.follow_up_changed(email_id)
         mail_events.changed()
     return {"id": email_id, "follow_up": update.follow_up}
+
+
+@router.patch("/{email_id}/follow-up/conditional", dependencies=[Depends(require_owner_session)])
+async def conditional_follow_up(
+    email_id: ArchiveEmailId, change: ConditionalFollowUp, db: AsyncSession = Depends(get_db),
+):
+    """Apply one offline edit only to the status observed by the client."""
+    visible = (Email.id == email_id, Email.archive_trashed_at.is_(None))
+    row = (await db.execute(select(Email.id, Email.follow_up, Email.flag_version).where(*visible))).first()
+    if row is None:
+        raise HTTPException(404, detail="Email not found")
+    if change.expected_version != task_version(row):
+        raise HTTPException(409, detail={"code": "stale_follow_up"})
+
+    values = flag_values(row.follow_up, change.follow_up)
+    if not values:
+        return {"id": email_id, "follow_up": row.follow_up, "follow_up_version": change.expected_version}
+
+    # Guard the write itself, even on SQLite where FOR UPDATE does not lock.
+    # Legacy rows have a NULL token, so check the corresponding status too.
+    result = await db.execute(update(Email).where(
+        *visible, Email.follow_up == row.follow_up, Email.flag_version == row.flag_version,
+    ).values(**values).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        await db.rollback()
+        if await db.scalar(select(Email.id).where(*visible)) is None:
+            raise HTTPException(404, detail="Email not found")
+        raise HTTPException(409, detail={"code": "stale_follow_up"})
+    await db.commit()
+    workspace_archive.follow_up_changed(email_id)
+    mail_events.changed()
+    return {"id": email_id, "follow_up": change.follow_up, "follow_up_version": values["flag_version"]}
 
 
 class ArchiveSelection(BaseModel):

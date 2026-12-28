@@ -139,7 +139,7 @@ async def groups_for(db, match: str, rules: list[dict]):
         return [], matched
     rows = (await db.execute(select(
         Email.id, Email.subject, Email.sender, Email.received_at, archived_read_state().label("is_read"),
-        Email.message_id, Email.imap_identifiers, Email.follow_up, Email.is_favorite, Email.is_important,
+        Email.message_id, Email.imap_identifiers, Email.follow_up, Email.flag_version, Email.is_favorite, Email.is_important,
     ).where(Email.archive_trashed_at.is_(None)))).all()
     by_email = {row.id: row for row in rows}
     matched.intersection_update(by_email)
@@ -209,8 +209,8 @@ async def preview(data: Filter, db: AsyncSession = Depends(get_db)):
 
 
 def follow_up_revision(members):
-    flags = sorted((row.id, row.follow_up, row.is_favorite, row.is_important) for row in members
-                   if row.follow_up or row.is_favorite or row.is_important)
+    flags = sorted((row.id, row.follow_up, getattr(row, "flag_version", None), row.is_favorite, row.is_important)
+                   for row in members if row.follow_up or row.is_favorite or row.is_important)
     if not flags:
         return ""
     return hashlib.blake2b(json.dumps(flags).encode(), digest_size=16).hexdigest()
@@ -219,7 +219,8 @@ def follow_up_revision(members):
 def branch_revision(config, members):
     if not config:
         return follow_up_revision(members)
-    identities = sorted((r.id, r.is_read, r.follow_up, r.is_favorite, r.is_important) for r in members)
+    identities = sorted((r.id, r.is_read, r.follow_up, getattr(r, "flag_version", None),
+                         r.is_favorite, r.is_important) for r in members)
     return hashlib.blake2b(json.dumps([config.revision, identities]).encode(), digest_size=16).hexdigest()
 
 

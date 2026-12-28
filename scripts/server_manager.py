@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import community_updater as updater  # noqa: E402
+import backup_service as backups  # noqa: E402
 from server_control import Control  # noqa: E402
 
 ASSETS = {
@@ -40,8 +41,17 @@ try:
     if sys.argv[1] == "verify":
         path = filedialog.askopenfilename(title="Выберите ZIP выпуска Community", parent=root,
                                          filetypes=[("Community", "*.zip")])
+    elif sys.argv[1] == "backup_export":
+        path = filedialog.asksaveasfilename(title="Сохраните ключ отдельно от резервных копий", parent=root,
+                                           initialfile="Community-Recovery.key", defaultextension=".key",
+                                           filetypes=[("Ключ проверки Community", "*.key")])
+    elif sys.argv[1] == "restore_key":
+        path = filedialog.askopenfilename(title="Выберите сохранённый ключ проверки", parent=root,
+                                         filetypes=[("Ключ проверки Community", "*.key")])
     else:
-        path = filedialog.askdirectory(title="Папка установленного сервера Community", parent=root, mustexist=True)
+        title = {"backup_pick": "Где хранить резервные копии", "restore_pick": "Папка конкретной копии Community"}
+        path = filedialog.askdirectory(title=title.get(sys.argv[1], "Папка установленного сервера Community"),
+                                       parent=root, mustexist=True)
     sys.stdout.buffer.write(path.encode("utf8"))
 finally:
     root.destroy()
@@ -57,6 +67,10 @@ def pick(action):
         return None
     path = Path(result.stdout.decode("utf8"))
     if not path.is_absolute() or path.drive.startswith("\\\\"):
+        raise ValueError
+    if action == "backup_export":
+        return path.parent.resolve(strict=True) / path.name
+    if action in ("restore_key", "backup_pick", "restore_pick") and path.resolve(strict=True) != path:
         raise ValueError
     return path.resolve(strict=True)
 
@@ -89,6 +103,12 @@ class Updates:
                 self.ready.set()
                 while not self.stop.wait(8):
                     service.tick()
+                    # The manager's updater owns worker.lock for this entire loop.
+                    # Check the schedule here as well, never alongside an update.
+                    try:
+                        backups.Library(control.root).due(caller_locked=True)
+                    except Exception:
+                        pass
         except (Exception, SystemExit):
             self.failed.set()
         finally:
@@ -111,6 +131,8 @@ class Updates:
 class Manager:
     def __init__(self, root=ROOT):
         self.control = Control(root)
+        self.backups = backups.Desktop(root)
+        self.progress = ""
         self.lock = threading.Lock()
         self.busy = None
         self.closed = False
@@ -125,25 +147,47 @@ class Manager:
         self.verification_failed = False
 
     def _snapshot(self):
-        view = dict(self.view, busy=self.busy, updates=self.updates is not None, verified=self.verified,
+        view = dict(self.view, busy=self.busy, progress=self.progress, updates=self.updates is not None, verified=self.verified,
                     folder=self.control.root.name, closed=self.closed)
         if self.updates:
             view["actions"] = ["updates_off"]
+            view.pop("backups", None)
+        elif self.backups.preview:
+            view["actions"] = ["restore_confirm", "restore_cancel"]
         elif view["state"] == "running" and not view["setup"]:
             view["actions"] = [*view["actions"], "updates_on"]
-        elif self.picker and view["state"] in ("fresh", "blocked", "offline"):
+        elif self.picker and (view["state"] in ("blocked", "offline") or "install" in view["actions"]):
             view["actions"] = [*view["actions"], "choose"]
             if view["state"] == "fresh":
                 view["actions"].append("verify")
                 if self.verification_failed:
-                    view["actions"].remove("install")
+                    view["actions"] = [item for item in view["actions"] if item not in ("install", "restore_pick")]
                     view["error"] = "Сначала повторите проверку подписи с исправленным комплектом файлов."
         return view
 
     def _update(self, action, port):
-        if action == "install" and port in BLOCKED_PORTS:
+        if action in ("install", "restore_confirm") and port in BLOCKED_PORTS:
             raise updater.Stop("Браузер блокирует этот порт. Выберите другой, например 8000.")
-        if action == "choose":
+        if action == "verify" or (action in ("install", "restore_confirm") and self.archive):
+            try:
+                self.verified = False
+                archive = pick("verify") if action == "verify" else self.archive
+                if archive:
+                    verify_copy(archive)
+                    self.archive = archive
+                    self.verification_failed = False
+                    self.verified = True
+            except Exception:
+                self.backups.preview = None
+                self.verification_failed = True
+                return dict(self.control.status(), error=True, message=(
+                    "Проверка не пройдена. Не запускайте установку. Проверьте ZIP, оба файла SHA256SUMS, "
+                    "OpenSSH и содержимое распакованной папки."))
+            if action == "verify":
+                return self.control.status()
+        if action in backups.ACTIONS:
+            self.backups.perform(action, self.fields, pick, self._progress)
+        elif action == "choose":
             try:
                 root = pick("choose")
                 if root:
@@ -154,26 +198,11 @@ class Manager:
                     if result["state"] not in ("running", "stopped", "partial") and "updates_on" not in result["actions"]:
                         raise ValueError
                     self.control = candidate
+                    self.backups = backups.Desktop(root)
                     self.verified = False
                     return result
             except Exception:
                 raise updater.Stop("Выберите исходную папку установленного сервера с рабочей конфигурацией Docker.") from None
-        elif action == "verify" or (action == "install" and self.archive):
-            try:
-                self.verified = False
-                archive = pick("verify") if action == "verify" else self.archive
-                if archive:
-                    verify_copy(archive)
-                    self.archive = archive
-                    self.verification_failed = False
-                    self.verified = True
-            except Exception:
-                self.verification_failed = True
-                return dict(self.control.status(), error=True, message=(
-                    "Проверка не пройдена. Не запускайте установку. Проверьте ZIP, оба файла SHA256SUMS, "
-                    "OpenSSH и содержимое распакованной папки."))
-            if action == "install":
-                return self.control.perform(action, port)
         elif action == "updates_on":
             helper = Updates()
             helper.start(self.control)
@@ -181,13 +210,32 @@ class Manager:
         elif action == "updates_off":
             self.updates.close()
             self.updates = None
+        elif action == "status" and not self.updates:
+            lib = self.backups.home
+            if lib.interrupted.exists():
+                try:
+                    lib.control._layout()
+                    with updater.exclusive(updater.private(lib.folder)):
+                        lib.recover()
+                except (BlockingIOError, PermissionError):
+                    # A second manager may be actively copying. Do not start
+                    # the app until the active worker releases worker.lock.
+                    return dict(self.view, state="partial", actions=[], message=backups.BUSY, error=True)
+                except Exception:
+                    return dict(self.control.status(), message=backups.START_ERROR, error=True)
         elif action != "status":
             return self.control.perform(action, port)
         return self.control.status()
 
+    def _progress(self, message):
+        with self.lock:
+            self.progress = message
+
     def _run(self, action, port=None):
         try:
             result = self._update(action, port)
+            if not self.updates:
+                result = self.backups.decorate(result, self.picker, not self.verification_failed)
         except (Exception, SystemExit) as exc:
             result = dict(self.view, message=str(exc) if isinstance(exc, updater.Stop) else UNAVAILABLE, error=True)
         code = result.pop("code", None)
@@ -195,6 +243,7 @@ class Manager:
             result["error"] = result["message"]
         with self.lock:
             self.view = result
+            self.progress = ""
             self.busy = None
             self.checked = time.monotonic()
             self.unread = action != "code"
@@ -204,7 +253,7 @@ class Manager:
                 data["code"] = code
             return data
 
-    def request(self, action, port=None):
+    def request(self, action, port=None, fields=None):
         with self.lock:
             self.seen = time.monotonic()
             if self.closed or self.busy:
@@ -224,6 +273,7 @@ class Manager:
             elif action not in self._snapshot()["actions"]:
                 return dict(self._snapshot(), error="Действие недоступно. Проверьте состояние сервера.")
             self.busy = action
+            self.fields = fields or {}
             if action != "code":
                 self.view.pop("error", None)
                 threading.Thread(target=self._run, args=(action, port), daemon=False).start()
@@ -286,14 +336,17 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict) or not isinstance(data.get("action"), str):
                 raise ValueError
             action = data["action"]
+            fields = None
             if action == "install":
                 if set(data) != {"action", "port"} or type(data["port"]) is not int or not 1024 <= data["port"] <= 65535:
                     raise ValueError
+            elif action in backups.ACTIONS:
+                fields = backups.arguments(action, data)
             elif set(data) != {"action"}:
                 raise ValueError
         except ValueError:
             return self.respond(400)
-        result = self.server.manager.request(action, data.get("port"))
+        result = self.server.manager.request(action, data.get("port"), fields)
         self.respond(200, json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
 

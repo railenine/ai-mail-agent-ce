@@ -170,15 +170,22 @@ class Control:
         self.folder = self.root / ".community-updater"
         self.pending = self.folder / "transaction.json"
         self.creating = self.folder / "installing.json"
+        self.restoring = self.folder / "restore.json"
+        self.restored = self.folder / "restored.json"
 
     def _layout(self):
         check(not any(name.upper().startswith(("DOCKER_", "BUILDKIT_", "BUILDX_", "COMPOSE_"))
                       or name.upper() in {"APP_ENV_FILE", "APP_SETUP_KEY"} for name in os.environ),
               "Уберите переопределения Docker, Compose и настроек установки из окружения.")
-        check(updater.installed_layout(self.root) == updater.LAYOUT[updater.update_plan.NEW])
+        layout = updater.installed_layout(self.root)
+        # An image upgrade deliberately keeps the original host directory.
+        # Only allow the older pinned layouts for existing, selected installations.
+        check(layout == updater.LAYOUT[updater.update_plan.SYNC] or
+              (self.root != ROOT and (self.root / ".env").is_file() and layout == updater.LAYOUT[updater.update_plan.NEW]))
         if os.path.lexists(self.folder):
             updater.private(self.folder)
-            for path in (self.pending, self.creating, self.folder / "worker.lock", self.folder / "state.json"):
+            for path in (self.pending, self.creating, self.restoring, self.restored,
+                         self.folder / "worker.lock", self.folder / "state.json"):
                 if os.path.lexists(path):
                     regular(path)
 
@@ -202,6 +209,12 @@ class Control:
 
     def _snapshot(self):
         self._layout()
+        if self.restoring.exists():
+            check(self.root == ROOT and not self.pending.exists())
+            port = json.loads(self.restoring.read_bytes())["port"]
+            check(type(port) is int and 1024 <= port <= 65535)
+            return (report("fresh", "Восстановление прервано. Повторно укажите ту же копию и порт.",
+                           port=port), None, {}, {})
         if self.pending.exists():
             docker = self.validated_docker()
             return report("blocked", PENDING, "updates_on"), docker, {}, {}
@@ -215,6 +228,12 @@ class Control:
 
         config, docker, found = self._existing()
         port = int(config["APP_PORT"])
+        if self.restored.exists():
+            from backup_restore import check_ready
+            check(self.root == ROOT and self.creating.is_file() and not self.pending.exists())
+            check_ready(docker, self.restored)
+            return (dict(report("stopped", "Данные восстановлены. Остановите прежний сервер перед запуском.",
+                                "start_restored", port=port), restored=True), docker, found, config)
         if len(found) != 2:
             # Only resume a build started here. A missing container in an older
             # installation may reflect a changed context or a newer image.
@@ -279,7 +298,8 @@ class Control:
                     docker.run("stop", "--time", "90", found[name][0], timeout=120)
         if action != "stop":
             if len(found) != 2:
-                docker.run(*docker.compose, "up", "-d", "--build", "--no-recreate", "--wait",
+                build = "--no-build" if action == "start_restored" else "--build"
+                docker.run(*docker.compose, "up", "-d", build, "--no-recreate", "--wait",
                            "--wait-timeout", "180", timeout=1440, output=subprocess.DEVNULL)
             else:
                 # Restart the exact containers, preserving any image selected by the updater.
@@ -291,6 +311,9 @@ class Control:
                     while docker.inspect(cid, "State.Health.Status") != "healthy":
                         check(time.monotonic() < end, ACTION_FAILED)
                         time.sleep(2)
+        if action == "start_restored":
+            docker.live()
+            self.restored.unlink()
         result = self._snapshot()[0]
         if action == "stop" and len(found) < 2:
             check("stop" not in result["actions"], ACTION_FAILED)
@@ -301,7 +324,7 @@ class Control:
 
     def perform(self, action, port=None):
         try:
-            check(action in ("install", "start", "stop", "restart", "code"), UNKNOWN)
+            check(action in ("install", "start", "start_restored", "stop", "restart", "code"), UNKNOWN)
             self._layout()
             with updater.exclusive(updater.private(self.folder)):
                 return self._operate(action, port)

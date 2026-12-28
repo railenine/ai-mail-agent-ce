@@ -33,14 +33,14 @@ from src.api.workspace_reader import (
 from src.mail import thread_move
 from src.mail import conditional_threads as grouping
 from src.mail.archive_workspace import archived_read_state, confirmed_sent_links, message_read_locations, workspace_archive
-from src.mail.message_marks import account_key, load_marks, owner_key
+from src.mail.message_marks import account_key, load_marks, owner_key, task_version
 from src.db.followup import MailPlan
 from src.db import get_db
 from src.db.models import Email, FollowUp
 from src.db.archive_models import ArchivedFolderMembership, EmailMailbox, ExcludedMailbox
 from src.db.reader_models import EmailReaderHeaders
 from src.mail.folder_browse import BODY_LIMIT, FOLDER_WINDOW, FolderHeader, ReaderBodyUnavailable, group_headers, normalize_subject
-from src.mail.archive_threads import ArchiveIndexLimit, resolve_archive_group
+from src.mail.archive_threads import ArchiveIndexLimit, _html_text, resolve_archive_group
 from src.mail.folders import MailboxFolder, is_move_target, move_source_state
 from src.mail.physical_folders import local_folders, reconcile_folder_names
 from src.db.archive_models import PhysicalArchiveFolder
@@ -155,6 +155,7 @@ class ConversationMessage(BaseModel):
     folder: str | None = None
     archive_folder_detached: bool = False
     follow_up: FollowUp | None = None
+    follow_up_version: str | None = None
     sender: str
     subject: str | None = None
     thread_subject: str | None = None
@@ -282,6 +283,7 @@ class FolderMessage(LiveAttachmentFields):
     read_binding: str | None = None
     uid: int | None
     follow_up: FollowUp | None = None
+    follow_up_version: str | None = None
     sender: str
     subject: str | None = None
     to: list[str] | None = None
@@ -1596,20 +1598,48 @@ def _archive_presentation(root, stored_path, metadata, body_html, budget):
     return names, downloads, formatted
 
 
-async def _present_email(email: Email, *, budget: ImageBudget | None = None):
+def _mirror_presentation(root, path, metadata, _html, budget):
+    # Older indices do not identify their MIME source. Never bind a stale
+    # filename / part ordinal to a different original with the same mail ID.
+    original = stored_original(root, path)
+    if original and metadata and all(
+        isinstance(m, dict) and m.get("original_sha256") == original.stem
+        and isinstance(m.get("filename"), str) and "download_part_id" in m
+        for m in metadata
+    ):
+        downloads = [
+            {"part_id": m["download_part_id"], "filename": m["filename"], "original_sha256": original.stem}
+            for m in metadata if type(m["download_part_id"]) is int and m["download_part_id"] >= 0
+        ]
+        return [m["filename"] for m in metadata], downloads, None
+    return _archive_presentation(root, path, metadata, None, budget)
+
+
+async def _present_email(email: Email, *, budget: ImageBudget | None = None, mirror=False):
     return await to_thread.run_sync(
-        _archive_presentation, settings.mail_storage_path, email.raw_archive_path,
-        email.attachments_metadata, email.body_html, budget, limiter=_archive_reader_limit,
+        _mirror_presentation if mirror else _archive_presentation, settings.mail_storage_path, email.raw_archive_path,
+        email.attachments_metadata, None if mirror else email.body_html, budget, limiter=_archive_reader_limit,
     )
 
 
-async def archived_reader_content(email: Email, headers: ReaderHeaders, *, budget: ImageBudget | None = None):
-    attachments, downloads, formatted = await _present_email(email, budget=budget)
+async def archived_reader_content(email: Email, headers: ReaderHeaders, *, budget: ImageBudget | None = None, mirror=False):
+    if mirror and not email.attachments_metadata:
+        attachments, downloads, formatted = [], [], None
+    elif mirror:
+        attachments, downloads, formatted = await _present_email(email, budget=budget, mirror=True)
+    else:
+        attachments, downloads, formatted = await _present_email(email, budget=budget)
+    body = email.body_text or ""
+    truncated = False
+    if mirror and not body.strip() and email.body_html:
+        body, source = await asyncio.to_thread(_html_text, email.body_html)
+        truncated = source == "html_unreadable"
     return {
         "archive_id": email.id, "sender": email.sender, "received_at": email.received_at,
-        "body_text": email.body_text or "", "formatted": formatted, "truncated": False,
+        "body_text": body, "formatted": formatted, "truncated": truncated,
         "attachments": attachments, "attachment_downloads": downloads,
         "follow_up": email.follow_up, "is_favorite": email.is_favorite, "is_important": email.is_important,
+        "follow_up_version": task_version(email),
         **_reader_fields(email, headers),
     }
 
@@ -1628,7 +1658,8 @@ def membership_read_states(email_ids):
     )
 
 
-async def archived_messages(db, locations, *, aliases=None, chronological=False, sent_dates=None, selected=None) -> list[dict]:
+async def archived_messages(db, locations, *, aliases=None, chronological=False, sent_dates=None, selected=None,
+                            mirror=False) -> list[dict]:
     # Spend the response budget on the requested message, then newest mail.
     # Chronological display order is restored below after preparation.
     order = (Email.received_at.desc(), Email.id.desc())
@@ -1651,7 +1682,7 @@ async def archived_messages(db, locations, *, aliases=None, chronological=False,
         mailbox = locations[email.id]
         headers = reader_headers.get(email.id, UNKNOWN_HEADERS)
         messages.append({
-            **await archived_reader_content(email, headers, budget=budget),
+            **await archived_reader_content(email, headers, budget=budget, mirror=mirror),
             "uid": mailbox.uid,
             "sent_at": (headers.sent_at or (sent_dates or {}).get(email.id)) if chronological else email.received_at,
             "unread": not mailbox.is_read and (email.id, mailbox.folder) not in pending,
@@ -1672,15 +1703,17 @@ async def archived_messages(db, locations, *, aliases=None, chronological=False,
 async def read_archive_thread(
     email_id: int = Query(gt=0), path: str = Query(min_length=1, max_length=1024),
     db: AsyncSession = Depends(get_db), cursor: str | None = None, order: grouping.PageOrder = "newest",
+    mirror: bool = False,
 ):
-    snapshot = await folder_archive_for_read(db, path)
+    snapshot = (await workspace_archive.for_read(db, allow_cold=True, require_committed=True)
+                if mirror else await folder_archive_for_read(db, path))
     if snapshot is None or snapshot.index is None:
         raise HTTPException(503, detail="Archive folder index is unavailable")
     index = snapshot.index
     folder = find_server_folder(index.folders, path)
     if email_id not in index.by_folder.get(path, {}):
         raise HTTPException(404, detail="Archive message not found in folder")
-    return await indexed_conversation(db, index, folder, email_id, cursor, order)
+    return await indexed_conversation(db, index, folder, email_id, cursor, order, mirror=mirror)
 
 
 async def folder_archive_for_read(db, path):
@@ -1704,7 +1737,7 @@ async def indexed_branch(db, index, folder, email_id):
             index.revision(folder, email_id), None, 0)
 
 
-async def indexed_conversation(db, index, folder, email_id, cursor, order):
+async def indexed_conversation(db, index, folder, email_id, cursor, order, *, mirror=False):
     ids, partial, version, name, revision = await indexed_branch(db, index, folder, email_id)
     size = len(ids)
     title = name or thread_subject(index.title_headers[i] for i in ids)
@@ -1719,7 +1752,7 @@ async def indexed_conversation(db, index, folder, email_id, cursor, order):
         raise HTTPException(409, detail={"code":"grouping_changed"})
     locations = {row.id: row for row in index.members(folder.path, ids)}
     messages = await archived_messages(db, locations, aliases=index.aliases(ids), selected=email_id,
-                                       chronological=True, sent_dates=index.sent_dates)
+                                       chronological=True, sent_dates=index.sent_dates, mirror=mirror)
     return {
         "messages": grouping.page_messages(messages, ids) if name else messages,
         "partial": partial, "archive_revision": version, "thread_subject": title,
@@ -1971,6 +2004,7 @@ async def get_conversation(key: str, archived: bool = False, db: AsyncSession = 
             archive_folder_detached=location.folder is not None and location.uid is None,
             read_sync_pending=location.read_sync_pending,
             follow_up=email.follow_up, is_favorite=email.is_favorite, is_important=email.is_important,
+            follow_up_version=task_version(email),
             sender=email.sender,
             thread_subject=subject,
             received_at=email.received_at,

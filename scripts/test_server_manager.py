@@ -221,5 +221,16 @@ def test_timeout_and_only_known_schema_transition(manager):
     assert plan.migration("0.11.0", "0.12.0") is None
     assert plan.migration("0.10.0", "0.12.0")["to_revision"] == plan.NEW
     assert plan.migration("0.12.0", "0.9.0")["direction"] == "downgrade"
-    assert plan.expected("0.13.0") is None
+    assert plan.expected("0.16.0") is None
+    assert plan.expected("0.15.0") == plan.SYNC
+    assert plan.migration("0.14.0", "0.15.0") is None
+    assert plan.expected("0.14.0") == plan.SYNC
+    assert plan.expected("0.14.1-rc.1") == plan.SYNC
+    assert plan.skips_revision("0.10.0", "0.14.0")
+    assert plan.migration("0.10.0", "0.14.0") is None
+    assert plan.migration("0.13.0", "0.14.0")["direction"] == "upgrade"
+    assert plan.migration("0.14.0", "0.13.0")["direction"] == "downgrade"
+    assert plan.expected("0.13.0") == plan.NEW
+    assert plan.migration("0.12.0", "0.13.0") is None
+    assert plan.migration("0.13.0", "0.12.0") is None
     assert plan.expected("0.12.0") == plan.NEW

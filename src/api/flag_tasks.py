@@ -22,7 +22,9 @@ from src.mail.archive_workspace import archive_read_locations, read_location_ord
 from src.mail.attachment_indicators import attachment_ids
 from src.mail.events import mail_events
 from src.mail.imap_move import IMAPMoveError, listed_mailbox
-from src.mail.message_marks import account_key, batches, change_flag, flag_values, load_marks, unlinked_mark
+from src.mail.message_marks import (
+    account_key, batches, change_flag, flag_values, legacy_flag_version, load_marks, task_version, unlinked_mark,
+)
 
 router = APIRouter(prefix="/flag-tasks", route_class=workspace.MoveRoute, dependencies=[Depends(require_owner_session)])
 
@@ -31,16 +33,10 @@ def _utc(value):
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def _legacy_version(key, status):
-    # Stable for an untouched pre-upgrade flag without modifying rows on GET.
-    # Every subsequent assignment (including remove/re-add) writes a fresh UUID.
-    return sha256(f"legacy-flag:{key}:{status}".encode()).hexdigest()[:32]
-
-
 def _flag_details(row, key):
     return dict(flagged_at=_utc(row.flagged_at) if row.flagged_at else None,
                 changed_at=_utc(row.changed_at) if row.changed_at else None,
-                version=row.flag_version or _legacy_version(key, row.follow_up))
+                version=task_version(row, key))
 
 
 def _live_key(folder, epoch, uid):
@@ -300,7 +296,7 @@ async def complete_if_current(db: AsyncSession, task: dict, expected_version: st
         return False
 
     async def complete(model, *identity):
-        version = (model.flag_version.is_(None) if expected_version == _legacy_version(key, status)
+        version = (model.flag_version.is_(None) if expected_version == legacy_flag_version(key, status)
                    else model.flag_version == expected_version)
         result = await db.execute(update(model).where(
             *identity, model.follow_up == status, version,

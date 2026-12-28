@@ -454,6 +454,10 @@ def test_reviewed_layout_pinned_and_unknown_files_rejected(root, monkeypatch):
                if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"}
     files = {path: (host / path).read_bytes().replace(b"\r\n", b"\n")
              for path in tracked | updater.LOCKED}
+    complete = files
+    sync = {"alembic/versions/f6b81d430014_sync.py", "alembic/sync_up.sql", "alembic/sync_down.sql"}
+    assert updater.layout_digest(complete) == updater.LAYOUT[updater.schema.SYNC]
+    files = {k: v for k, v in complete.items() if k not in sync}
     old = {k: v for k, v in files.items() if k != migration}
     assert updater.layout_digest(old) == updater.LAYOUT[updater.schema.OLD]
     assert updater.layout_digest(files) == updater.LAYOUT[updater.schema.NEW]
@@ -482,6 +486,17 @@ def test_reviewed_layout_pinned_and_unknown_files_rejected(root, monkeypatch):
     verify.return_value = old
     with pytest.raises(updater.Stop):
         updater.verified_stage(None, "0.11.1", root / "regression", base, current="0.11.0")
+    plan = updater.update_plan.migration("0.13.0", "0.14.0")
+    for path in sync:
+        verify.return_value = complete | {path: b"unreviewed"}
+        with pytest.raises(updater.Stop):
+            updater.verified_stage(None, "0.14.0", root / "blocked", base, current="0.13.0", plan=plan)
+    verify.return_value = complete
+    with pytest.raises(updater.Stop):
+        updater.verified_stage(None, "0.14.0", root / "blocked", base, current="0.10.0")
+    assert not (root / "blocked").exists()
+    updater.verified_stage(None, "0.14.0", root / "sync", base, current="0.13.0", plan=plan)
+    assert updater.installed_layout(root / "sync") == updater.LAYOUT[updater.schema.SYNC]
 
 
 @pytest.fixture
@@ -517,6 +532,73 @@ def migrating(cli, monkeypatch):
 
     monkeypatch.setattr(updater.schema, "transition", transition)
     return cli
+
+
+@pytest.fixture
+def syncing(migrating, monkeypatch):
+    cli = migrating
+    monkeypatch.setitem(globals(), "CURRENT", "0.13.0")
+    monkeypatch.setitem(globals(), "TARGET", "0.14.0")
+    cli.discover.return_value = {"version": TARGET}
+    cli.rev = updater.schema.NEW
+    monkeypatch.setattr(updater, "installed_layout", lambda root: updater.LAYOUT[updater.schema.NEW])
+    monkeypatch.setattr(updater, "layout_digest", lambda files: updater.LAYOUT[updater.schema.SYNC])
+    cli.restart()
+    return cli
+
+
+def test_old_panel_cannot_approve_sync_migration_and_rollback_needs_consent(syncing):
+    cli = syncing
+    cli.command(migration=True)
+    assert cli.status["job"]["phase"] == "failed" and cli.events == []
+    cli.agent.allow_legacy_migration = True
+    cli.command(id="e"*32)
+    assert cli.status["job"]["phase"] == "failed" and cli.events == []
+    cli.agent.allow_sync_migration = True
+    cli.command(id="a"*32)
+    assert cli.rev == updater.schema.SYNC and cli.running == NEW
+    assert cli.status["sync_migration_supported"] and not cli.agent.allow_sync_migration
+    saved = json.loads(cli.agent.state.read_bytes())
+    assert not saved.get("migration_previous") and not saved.get("previous")
+    assert saved["sync_previous"]["version"] == CURRENT
+    cli.restart()
+    cli.command(id="f"*32, action="rollback", version=CURRENT)
+    assert cli.status["job"]["phase"] == "failed" and cli.rev == updater.schema.SYNC
+    cli.command(id="5"*32, action="rollback", version=CURRENT, migration=True)
+    assert cli.rev == updater.schema.NEW and cli.running == OLD
+    assert cli.status["job"]["phase"] == "completed" and cli.status["rollback"] is None
+    assert len(cli.moves) == cli.trial.call_count == cli.cleanup.call_count == 2
+
+
+def test_helper_version_accepts_windows_line_endings(tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/__init__.py").write_bytes(b'__version__ = "0.14.0"\r\n')
+    monkeypatch.setattr(updater, "ROOT", tmp_path)
+    assert updater._helper_version() == "0.14.0"
+
+
+def test_sync_migration_only_matches_exact_kit(syncing, monkeypatch):
+    monkeypatch.setattr(updater.trusted, "version", lambda source: "0.14.1")
+    syncing.agent.allow_sync_migration = True
+    syncing.command()
+    assert syncing.status["job"]["phase"] == "failed" and syncing.events == []
+
+
+def test_skipping_flags_is_blocked_before_any_mutation(migrating, monkeypatch):
+    monkeypatch.setitem(globals(), "TARGET", "0.14.0")
+    migrating.agent.allow_sync_migration = True
+    migrating.command()
+    assert migrating.status["job"]["phase"] == "failed" and migrating.events == []
+    assert not migrating.moves and not migrating.trial.called
+
+
+def test_failed_sync_image_rolls_back_index(syncing):
+    syncing.bad_start = True
+    syncing.agent.allow_sync_migration = True
+    syncing.command()
+    assert syncing.status["job"]["phase"] == "recovered"
+    assert syncing.rev == updater.schema.NEW and syncing.running == OLD
+    assert [r for _, _, r in syncing.moves] == [False, True]
 
 
 def test_migration_requires_consent_and_can_return_to_last_image(migrating):

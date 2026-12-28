@@ -48,12 +48,21 @@ upgrade() {
     local library=alembic/versions/e813ac50fd67_compose_library.py
     local history=alembic/versions/a6c881f20ed3_chat_history.py
     local flags=alembic/versions/f4e3b2ca1100_flag_times.py
-    local delta additions baseline_revision=f4e3b2ca1100
+    local sync=alembic/versions/f6b81d430014_sync.py
+    local up=alembic/sync_up.sql down=alembic/sync_down.sql
+    local delta additions baseline_revision=f6b81d430014
     delta=$(git diff --name-status "$baseline" HEAD -- alembic/ alembic.ini)
-    # git diff sorts paths lexically. History sorts first, flag times last.
+    # git diff sorts paths lexically. Require the exact three-file sync extension.
     additions=$(printf 'A\t%s\n' "$planner" "$queue" "$library" "$flags")
     if [[ -n "$delta" ]]; then
-        if [[ "$delta" == $'A\t'"$flags" ]]; then
+        local prefix=$'A\t'"$down"$'\nA\t'"$up"$'\n' suffix=$'A\t'"$sync"
+        [[ "$delta" == "$prefix"*"$suffix" ]] || { echo 'Unreviewed sync migration'; exit 1; }
+        delta=${delta#"$prefix"}
+        delta=${delta%"$suffix"}
+        delta=${delta%$'\n'}
+        if [[ -z "$delta" ]]; then
+            baseline_revision=f4e3b2ca1100
+        elif [[ "$delta" == $'A\t'"$flags" ]]; then
             baseline_revision=a6c881f20ed3
         elif [[ "$delta" == $'A\t'"$history"$'\nA\t'"$flags" ]]; then
             baseline_revision=e813ac50fd67
@@ -70,7 +79,10 @@ upgrade() {
            "$(git rev-parse "HEAD:$queue")" == 2847331d89cd7e763d7ed8ca313fa843377c3cf0 &&
            "$(git rev-parse "HEAD:$library")" == defe6e9f9e0e205b4ec74f27012825ee7858966d &&
            "$(git rev-parse "HEAD:$history")" == 2ca78c54afecc17b53da23402a30f7773ef842d2 &&
-           "$(git rev-parse "HEAD:$flags")" == e40b516bb67ccb63ae9ac1f2e84fd374ef73cdac ]] || {
+           "$(git rev-parse "HEAD:$flags")" == e40b516bb67ccb63ae9ac1f2e84fd374ef73cdac &&
+           "$(git rev-parse "HEAD:$down")" == 90ec949c23623731474afff7682949e1a0362c19 &&
+           "$(git rev-parse "HEAD:$up")" == 6637b2edce741eba5fb9f2b866c5fdb549bbde48 &&
+           "$(git rev-parse "HEAD:$sync")" == 53fb7722aef35acde1bfab6e81e672c4e0b24121 ]] || {
             echo 'Migration content differs from the reviewed version.'
             exit 1
         }
@@ -86,7 +98,7 @@ upgrade() {
     for phase in upgraded rolled-back; do
         local dir=$root
         if [[ "$phase" == rolled-back ]]; then
-            if [[ -n "$delta" ]]; then
+            if [[ "$baseline_revision" != f6b81d430014 ]]; then
                 panel "$root" stop app
                 panel "$root" run --rm --no-deps -T app python -m alembic downgrade "$baseline_revision"
             fi

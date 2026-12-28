@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     imap_password: str = "changeme"
     mail_storage_path: str = "./mail-storage"
     mail_sync_on_start: bool = False
+    mail_archive_index_profile: Literal["standard", "large"] = "standard"
     smtp_host: str = "smtp.example.com"
     smtp_port: int = 587
     smtp_user: str = "user@example.com"
@@ -50,6 +51,9 @@ class Settings(BaseSettings):
     app_totp_required: bool = False
     app_allowed_hosts: list[str] = ["127.0.0.1", "localhost"]
     app_trusted_proxies: list[str] = []
+    app_aima_tls_dir: str = ""
+    app_aima_tls_port: int = 18443
+    app_aima_tls_container: bool = False
     secret_key: str = "changeme_secret_key"
     debug: bool = False
 

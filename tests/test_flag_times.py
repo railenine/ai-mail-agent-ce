@@ -93,7 +93,9 @@ async def test_sqlite_startup_without_alembic(tmp_path):
     url = f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}"
     engine = get_engine(url)
     try:
-        await init_db(engine)
+        # Reconstruct the pre-sync schema. It predates triggers referencing flag_version.
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
         async with AsyncSession(engine) as db:
             db.add_all(legacy_rows())
             await db.commit()

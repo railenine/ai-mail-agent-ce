@@ -17,13 +17,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from src.api import workspace
 from src.api.mail_search import Search
 from src.api.workspace_reader import LiveCard, issue_read_selector
-from src.db import ArchivedFolderMembership, Email, EmailMailbox, init_db, get_engine
+from src.db import ArchivedFolderMembership, Base, Email, EmailMailbox, init_db, get_engine
 from src.db.archive_models import LiveMailMark
 from src.db.models import Thread
 from src.mail.archive_workspace import workspace_archive
 from src.mail.folders import MailboxFolder
 from src.mail.imap_search import live_page
-from src.mail.message_marks import account_key, change_flag
+from src.mail.message_marks import account_key, change_flag, task_version
 from test_archive_first_workspace import panel as archive_panel  # noqa: F401
 from test_workspace_marks import marked_panel  # noqa: F401
 from test_workspace_search import SearchSession
@@ -173,7 +173,12 @@ async def test_server_only_click_then_linked_uid_and_search(marked_panel, monkey
         client.browse_folder_uid_headers.return_value = [SimpleNamespace(uid=6)]
         result = await http.patch(url, json=dict(read_binding=linked, is_important=False))
         assert result.json()["id"] == 1 and not result.json()["is_important"] and result.json()["is_favorite"]
+        async with sessions() as db:
+            previous = task_version(await db.get(Email, 1))
         assert (await http.patch(url, json=dict(read_binding=linked, follow_up="todo"))).status_code == 200
+        stale = await http.patch("/api/emails/1/follow-up/conditional",
+                                 json={"follow_up": "done", "expected_version": previous})
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_follow_up"
         row, = (await http.get("/api/workspace/flag-tasks")).json()["items"]
         assert row["archive_id"] == 1 and row["flagged_at"] and row["flagged_at"] == row["changed_at"]
         current = (await http.get("/api/workspace/important?live_only=true")).json()
@@ -263,7 +268,9 @@ async def test_old_schema_upgrade_preserves_flags_and_does_not_restore_retired_l
 
     engine = get_engine("sqlite+aiosqlite:///:memory:")
     try:
-        await init_db(engine)
+        # Before is_important was added SQLite did not yet have sync triggers.
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
         async with async_sessionmaker(engine)() as db:
             db.add(Email(message_id="a", sender="a", follow_up="todo", is_favorite=True, importance="high"))
             db.add(pending(1))

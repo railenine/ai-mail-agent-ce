@@ -1,2 +1,4 @@
 *.sh text eol=lf
+alembic/*.sql text eol=lf
+alembic/versions/f6b81d430014_sync.py text eol=lf
 scripts/rehearsal_data.py text eol=lf

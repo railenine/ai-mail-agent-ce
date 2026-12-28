@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.db.models import Base, Email, Task, Thread
+from src.db.archive_changes import install_sqlite
 from src.db.archive_models import AgentFolder, ArchivedFolderMembership, EmailMailbox
 from src.db.compose import ComposeDraft
 from src.db.followup import MailPlan, ReplyWait
@@ -76,6 +77,7 @@ async def init_db(target_engine: Optional[AsyncEngine] = None) -> None:
                 "UPDATE emails SET classification = NULL, category = NULL, importance = NULL, is_classified = false "
                 "WHERE classification IS NOT NULL OR category IS NOT NULL OR importance IS NOT NULL OR is_classified"
             )
+            await install_sqlite(conn)
 
 
 __all__ = [

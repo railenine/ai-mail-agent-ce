@@ -126,6 +126,12 @@ def _online(state):
             and re.fullmatch("[0-9a-f]{32}", str(state.get("lease"))) is not None)
 
 
+def _migration_capable(state):
+    return (state.get("migration_supported") is True
+            and (update_plan.expected(__version__) != update_plan.SYNC
+                 or state.get("sync_migration_supported") is True))
+
+
 def _view():
     prefs, state, pending = _prefs(), _read("status"), _read("request")
     online = _online(state)
@@ -142,7 +148,7 @@ def _view():
     rollback = state.get("rollback") if state.get("current") == __version__ else None
     return dict(current=__version__, **{key: prefs[key] for key in DEFAULTS},
                 worker=online, job=job, history=state.get("history", []),
-                rollback=rollback, migration_supported=online and state.get("migration_supported") is True,
+                rollback=rollback, migration_supported=online and _migration_capable(state),
                 install_migration=update_plan.migration(__version__, (prefs["available"] or {}).get("version")),
                 rollback_migration=update_plan.migration(__version__, rollback))
 
@@ -217,13 +223,15 @@ def _queue(target, action):
             raise HTTPException(409, "Снова проверьте доступные версии.")
     elif target.version != current["rollback"]:
         raise HTTPException(409, "Эта версия недоступна для отката.")
+    if update_plan.skips_revision(__version__, target.version):
+        raise HTTPException(409, "Сначала установите выпуск 0.11–0.13 с его компонентом обновления.")
     plan = current[action + "_migration"]
     if plan and not current["migration_supported"]:
         raise HTTPException(409, "Для изменения базы нужен новый компонент обновления.")
     if target.migration != bool(plan):
         raise HTTPException(409, "Повторно проверьте версию и подтвердите изменение структуры базы.")
     state = _read("status")
-    if (not _online(state) or (plan and state.get("migration_supported") is not True)
+    if (not _online(state) or (plan and not _migration_capable(state))
             or (action == "rollback" and state.get("rollback") != target.version)):
         raise HTTPException(409, "Проверьте подключение компонента обновления.")
     _write("request", dict(action=action, current=__version__, version=target.version,

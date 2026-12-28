@@ -633,9 +633,11 @@ async def test_each_native_move_rechecks_source_role_and_destination_epoch(
 async def test_dovecot_special_use_with_application(tmp_path, monkeypatch):
     """Opt-in: a disposable TLS mailbox, no Compose config, volumes or external services."""
     import httpx
+    from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from src.api.workspace import _move_account_key
     from src.config import settings
+    from src.db import get_db, get_engine, init_db
     from src.main import app
 
     name = "test-thread-move-" + secrets.token_hex(8)
@@ -680,7 +682,19 @@ log_path = /dev/stderr
             ["docker", *args], capture_output=True, text=True, check=check, timeout=20,
         )
 
+    # Preview checks reserved archive folders even for a server-only move.
+    # ASGITransport skips startup. Never consult a developer's local database.
+    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def database():
+        async with sessions() as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, database)
+    monkeypatch.setattr(settings, "mail_storage_path", str(tmp_path))
     try:
+        await init_db(engine)
         docker(
             "run", "-d", "--pull=never", "--name", name, "-p", "127.0.0.1::993",
             "--tmpfs", "/srv/mail:rw,uid=1000,gid=1000,mode=0700",
@@ -818,3 +832,4 @@ log_path = /dev/stderr
             assert ids == {MID, LEAF}
     finally:
         docker("rm", "-f", name, check=False)
+        await engine.dispose()

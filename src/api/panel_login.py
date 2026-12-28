@@ -1,5 +1,6 @@
 """Owner sign-in for the mail workspace."""
 import asyncio
+import base64
 import hmac
 import re
 import secrets
@@ -68,12 +69,23 @@ def digest(raw: str) -> str:
     return hmac.digest(key, message, "sha256").hex()
 
 
-async def signed_in(request: Request) -> bool:
+def aima_key(key: str) -> str:
+    # Keep all 32 digest bytes. Existing sessions stay hex. The label is
+    # informational only and never grants privileges or changes the cookie.
+    return "aima:" + base64.urlsafe_b64encode(bytes.fromhex(key)).decode("ascii")
+
+
+def stored_keys(request: Request) -> tuple[str, ...]:
     key = session_digest(request)
-    if not key:
+    return (key, aima_key(key)) if key else ()
+
+
+async def signed_in(request: Request) -> bool:
+    keys = stored_keys(request)
+    if not keys:
         return False
     async with AsyncSessionLocal() as db:
-        expires = await db.scalar(select(PanelSession.expires_at).where(PanelSession.digest == key))
+        expires = await db.scalar(select(PanelSession.expires_at).where(PanelSession.digest.in_(keys)))
     return expires is not None and expires > time.time()
 
 
@@ -164,10 +176,13 @@ async def verify_code(request, raw, code):
 
 async def grant_session(db, request, target, now):
     token = secrets.token_urlsafe(32)
-    previous = session_digest(request)
+    previous = stored_keys(request)
     await db.execute(delete(PanelSession).where(
-        (PanelSession.expires_at <= now) | (PanelSession.digest == previous)))
-    db.add(PanelSession(digest=digest(token), expires_at=now + LIFETIME))
+        (PanelSession.expires_at <= now) | PanelSession.digest.in_(previous)))
+    key = digest(token)
+    if request.headers.get("x-community-client") == "aima":
+        key = aima_key(key)
+    db.add(PanelSession(digest=key, expires_at=now + LIFETIME))
     response = RedirectResponse(target, status_code=303)
     response.set_cookie(COOKIE, token, max_age=LIFETIME, secure=True, httponly=True, samesite="lax", path="/")
     return response
@@ -176,10 +191,10 @@ async def grant_session(db, request, target, now):
 async def logout(request: Request):
     if request.method != "POST":
         return Response(status_code=405, headers={"Allow": "POST"})
-    key = session_digest(request)
-    if key:
+    keys = stored_keys(request)
+    if keys:
         async with AsyncSessionLocal.begin() as db:
-            await db.execute(delete(PanelSession).where(PanelSession.digest == key))
+            await db.execute(delete(PanelSession).where(PanelSession.digest.in_(keys)))
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response

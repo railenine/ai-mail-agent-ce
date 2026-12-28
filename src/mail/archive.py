@@ -85,10 +85,14 @@ def attachment_name(value, index):
 
 def _decoded_parts(message, raw, *, consume=False):
     part_ids = download_ids(message, raw)
+    original_digest = None
     for item in attachment_parts(message, bounded=False):
+        if original_digest is None:
+            original_digest = hashlib.sha256(raw).hexdigest()
         payload = item.part.get_payload(decode=True)
         yield attachment_name(item.part.get_filename(), item.walk_index), payload or b"", {
             "filename": item.filename,
+            "original_sha256": original_digest,
             "is_attachment": item.is_attachment,
             "content_type": item.part.get_content_type(),
             "size": len(payload or b""),

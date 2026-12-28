@@ -92,6 +92,12 @@
 }
 .settings-row { font-weight: 600; }
 .settings-row > span { min-width: 0; }
+#deviceList .settings-row { flex-wrap: wrap; gap: 8px; }
+#deviceList .device-info { flex: 1 1 216px; }
+#deviceList .device-current { color: var(--brand); font-size: var(--font-xs); }
+#deviceList .device-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#deviceList .device-question { width: 100%; font-size: var(--font-sm); }
+#deviceRefresh { margin-top: 16px; }
 #composeSendDelay { flex: none; }
 .settings-help, .settings-status, #mailSettingsDialog [data-server-info], #filingStatus {
   display: block;
